@@ -53,6 +53,11 @@ pub struct RemeshOptions {
     pub rim_size: Option<f64>,
     /// Size from the local thickness (gaps and thin walls); `None`: off.
     pub thickness: Option<ThicknessSizing>,
+    /// The surface is a complex: sheets may meet three or more at an edge
+    /// (the shared faces of the bodies of an assembly). Such an edge is a
+    /// line of the mesh, split and shortened along its length with all its
+    /// facets. Off, an edge without exactly two facets is left as it is.
+    pub complex: bool,
 }
 
 /// Wall edges follow the local thickness t of the gap or solid wall at
@@ -78,6 +83,7 @@ impl Default for RemeshOptions {
             iterations: 10,
             rim_size: None,
             thickness: None,
+            complex: false,
         }
     }
 }
@@ -159,6 +165,41 @@ pub struct ExactSource<'a> {
     /// start mesh turns sharply also inside smooth faces (near singular
     /// points), so its angles do not tell these edges.
     pub relaxed: &'a [(usize, usize)],
+    /// Groups whose edges are measured stretched ([`Stretch`]), by the
+    /// number of the group; `None`: all lengths as they are.
+    pub stretch: Option<&'a std::collections::HashMap<usize, Stretch>>,
+    /// Groups with a chord tolerance of their own, by the number of the
+    /// group; the others (and all with `None`) take
+    /// [`RemeshOptions::tolerance`]. A group with a smaller one is meshed
+    /// finer where it is curved, and so are its border lines: the source
+    /// facets of its neighbours that touch it are sized for its tolerance
+    /// too, from where the sizes grow at [`RemeshOptions::rate`].
+    pub tolerance: Option<&'a std::collections::HashMap<usize, f64>>,
+}
+
+/// A measure of length for the facets of one group: what runs across
+/// `axis` (a unit vector) counts `across` times its length, what runs
+/// along it as it is. The edges of the group meet their target length in
+/// that measure, so with `across` below 1 they come out longer across the
+/// axis than along it, by 1 / `across`.
+///
+/// It is the constant metric tensor of anisotropic remeshing, for the one
+/// case that is needed: the start end of a swept tube wall, whose image on
+/// the other end is pressed together (or drawn apart) round the axis
+/// ([`crate::assembly_sweep`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stretch {
+    pub axis: Vec3,
+    pub along: f64,
+    pub across: f64,
+}
+
+impl Stretch {
+    /// The length of `d` in this measure.
+    pub fn length(&self, d: Vec3) -> f64 {
+        let along = self.axis * d.dot(self.axis);
+        (along * self.along + (d - along) * self.across).length()
+    }
 }
 
 /// Closest-point queries on triangles or segments.
@@ -215,9 +256,13 @@ impl ClosestSet {
         if self.nodes.is_empty() {
             return None;
         }
-        let mut stack = vec![0usize];
-        while let Some(i) = stack.pop() {
-            let node = self.nodes[i];
+        // the halves of a tree over n items lie at most log2(n) deep, and
+        // one box waits per level: no heap in the innermost loop
+        let mut stack = [0usize; usize::BITS as usize + 1];
+        let mut waiting = 1;
+        while waiting > 0 {
+            waiting -= 1;
+            let node = self.nodes[stack[waiting]];
             if box_sq(p, node.min, node.max) >= best_sq {
                 continue;
             }
@@ -237,13 +282,10 @@ impl ClosestSet {
                         box_sq(p, self.nodes[l].min, self.nodes[l].max),
                         box_sq(p, self.nodes[r].min, self.nodes[r].max),
                     );
-                    if dl <= dr {
-                        stack.push(r);
-                        stack.push(l);
-                    } else {
-                        stack.push(l);
-                        stack.push(r);
-                    }
+                    let (near, far) = if dl <= dr { (l, r) } else { (r, l) };
+                    stack[waiting] = far;
+                    stack[waiting + 1] = near;
+                    waiting += 2;
                 }
             }
         }
@@ -330,6 +372,8 @@ struct Work<'a> {
     t: Vec<[usize; 3]>,
     alive: Vec<bool>,
     keep: Vec<bool>,
+    /// The group of every facet: no operation crosses a group border.
+    group: Vec<usize>,
     vf: Vec<Vec<usize>>,
     locked: Vec<bool>,
     corner: Vec<bool>,
@@ -349,12 +393,21 @@ struct Work<'a> {
     /// The source edges sharper than the feature angle that are not
     /// feature lines (see [`remesh_features`]): the wall goes over them.
     relaxed: Option<&'a ClosestSet>,
+    /// The groups whose lengths are measured stretched.
+    stretch: Option<&'a std::collections::HashMap<usize, Stretch>>,
+    /// The groups with a chord tolerance of their own.
+    finer: Option<&'a std::collections::HashMap<usize, f64>>,
     opts: RemeshOptions,
     stats: RemeshStats,
 }
 
 fn key(a: usize, b: usize) -> (usize, usize) {
     (a.min(b), a.max(b))
+}
+
+fn sorted(mut t: [usize; 3]) -> [usize; 3] {
+    t.sort_unstable();
+    t
 }
 
 fn normal(t: [Vec3; 3]) -> Vec3 {
@@ -412,7 +465,7 @@ fn release_stub_corners(w: &mut Work<'_>) {
             if !w.corner[b] || (w.p[a] - w.p[b]).length() >= SHORT * w.edge_target(a, b) {
                 continue;
             }
-            if segment_distance(w.p[a], w.p[u], w.p[b]) <= w.opts.tolerance {
+            if segment_distance(w.p[a], w.p[u], w.p[b]) <= w.tolerance_near(a) {
                 w.corner[a] = false;
                 w.stats.released_corners += 1;
                 break;
@@ -423,6 +476,80 @@ fn release_stub_corners(w: &mut Work<'_>) {
 
 /// Edges below this share of their target length count as not converged.
 const SHORT: f64 = 0.25;
+
+/// A split nearer to an end of a feature edge than this share of it
+/// leaves a short piece. Tried at a third, a quarter and a fifth on the
+/// test assemblies: a fifth mends the heat exchanger's rim edge (foot at
+/// 0.13) and leaves the polyhedral meshes that have no such foot as they
+/// were (research/thin-swept-prisms.md).
+const SHORT_PIECE: f64 = 0.2;
+
+/// Where the segment rule splits the feature edge from `pa` to `pb` for
+/// the apex `pc` in its diametral ball, as a share of the edge from `pa`:
+/// at the foot of the apex, which leaves the apex in the ball of neither
+/// piece. A foot in an outer fifth would leave a piece much shorter than
+/// its neighbours on the line, and whatever is built on the line carries
+/// it (the strips of a swept plate, the columns of the tube beside it):
+/// there the edge is split in its middle, where that frees both halves
+/// too (the split of Ruppert 1995 and Chew 1993). The foot is kept a
+/// twentieth off the ends.
+fn ball_split(pa: Vec3, pb: Vec3, pc: Vec3) -> f64 {
+    let ab = pb - pa;
+    let frees = |m: Vec3| (pa - pc).dot(m - pc) >= 0.0 && (pb - pc).dot(m - pc) >= 0.0;
+    let foot = (pc - pa).dot(ab) / ab.dot(ab);
+    let near_end = !(SHORT_PIECE..=1.0 - SHORT_PIECE).contains(&foot);
+    if near_end && frees(pa + ab * 0.5) {
+        0.5
+    } else {
+        foot.clamp(0.05, 0.95)
+    }
+}
+
+/// Share of the way from the foot of the apex to the last split point that
+/// still frees it, which a split of the segment rule may go. Short of the
+/// whole way, so that the apex stays out of both balls after the new
+/// point is put on its curve and rounded.
+const FREE_SHARE: f64 = 0.9;
+
+/// Where the segment rule splits a feature edge of an assembly (a wall
+/// of several sheets, `RemeshOptions::complex`) from `pa` to `pb` for the
+/// apex `pc` in its diametral ball, as a share of the edge from `pa`: at
+/// the point nearest to the middle of the edge that leaves the apex in
+/// the ball of neither piece (the split of Ruppert 1995 and Chew 1993 is
+/// the middle; the foot of the apex always frees it). With the apex at
+/// the share `f` along the edge and `h` edge lengths off it, the pieces
+/// are free for a split between `f - h²/(1 - f)` and `f + h²/f`.
+///
+/// In an assembly the lines are the rims of contacts, and what is built
+/// on a line carries its pieces: the strips of a swept plate, the columns
+/// of the tube beside it, the fluid in its bore. [`ball_split`] keeps
+/// the foot wherever it is off the outer fifth, and a foot at 0.34 and at
+/// 0.22 of two rim edges of a tube sheet left strips a third and a fifth
+/// as wide as their neighbours, each with 30 to 120 water cells with a
+/// face above 70 degrees in its sector of the bore. The wall of a single
+/// part keeps [`ball_split`]: nothing is built on its lines, and a
+/// changed split there moved meshes that were settled (a forked duct
+/// whose scaffold turned over at one shift of its test, the proposal of
+/// a furnace chamber; research/thin-swept-prisms.md). The split is kept
+/// a twentieth off the ends.
+fn even_split(pa: Vec3, pb: Vec3, pc: Vec3) -> f64 {
+    let ab = pb - pa;
+    let length = ab.dot(ab);
+    let foot = ((pc - pa).dot(ab) / length).clamp(0.0, 1.0);
+    let off = pc - (pa + ab * foot);
+    let height = FREE_SHARE * off.dot(off) / length;
+    let low = if foot < 1.0 {
+        foot - height / (1.0 - foot)
+    } else {
+        foot
+    };
+    let high = if foot > 0.0 {
+        foot + height / foot
+    } else {
+        foot
+    };
+    0.5_f64.clamp(low, high).clamp(0.05, 0.95)
+}
 
 /// New facets must not be worse than this, or than the worst they replace.
 const MIN_SHAPE: f64 = 0.1;
@@ -462,25 +589,59 @@ impl Work<'_> {
     /// facet's longest edge) `RELAXED_CHORD` of that edge, since a facet
     /// that goes over a sharp edge cuts its corner by a share of its own
     /// size however small it is.
-    fn tolerance_at(&self, t: [Vec3; 3]) -> f64 {
+    fn tolerance_at(&self, group: usize, t: [Vec3; 3]) -> f64 {
         /// 0.35 of its length is what an edge straddling a right angle
         /// cuts off; 0.5 leaves room for sharper ones.
         const RELAXED_CHORD: f64 = 0.5;
+        let tolerance = self.tolerance_of(group);
         let Some(relaxed) = self.relaxed else {
-            return self.opts.tolerance;
+            return tolerance;
         };
         let longest = (0..3)
             .map(|i| (t[i] - t[(i + 1) % 3]).length())
             .fold(0.0, f64::max);
         let centre = (t[0] + t[1] + t[2]) * (1.0 / 3.0);
         match relaxed.closest(centre) {
-            Some((_, d)) if d < longest => self.opts.tolerance.max(RELAXED_CHORD * longest),
-            _ => self.opts.tolerance,
+            Some((_, d)) if d < longest => tolerance.max(RELAXED_CHORD * longest),
+            _ => tolerance,
         }
+    }
+
+    /// The chord tolerance of the facets of `group`.
+    fn tolerance_of(&self, group: usize) -> f64 {
+        (self.finer.and_then(|t| t.get(&group)).copied()).unwrap_or(self.opts.tolerance)
+    }
+
+    /// The smallest chord tolerance of the facets at vertex `v`.
+    fn tolerance_near(&self, v: usize) -> f64 {
+        let Some(table) = self.finer else {
+            return self.opts.tolerance;
+        };
+        (self.vf[v].iter())
+            .filter_map(|&f| table.get(&self.group[f]).copied())
+            .fold(self.opts.tolerance, f64::min)
     }
 
     fn edge_target(&self, a: usize, b: usize) -> f64 {
         0.5 * (self.h[a] + self.h[b])
+    }
+
+    /// The length of the edge (a, b) that is held against its target:
+    /// its length, or its length in the measure of the group of one of
+    /// its facets ([`Stretch`]).
+    fn length(&self, a: usize, b: usize) -> f64 {
+        self.span(a, b, self.p[a] - self.p[b])
+    }
+
+    /// The length of `d` in the measure of the facets at the edge (a, b).
+    fn span(&self, a: usize, b: usize, d: Vec3) -> f64 {
+        let Some(table) = self.stretch else {
+            return d.length();
+        };
+        (self.vf[a].iter())
+            .filter(|&&f| self.t[f].contains(&b))
+            .find_map(|&f| table.get(&self.group[f]))
+            .map_or_else(|| d.length(), |s| s.length(d))
     }
 
     fn refresh(&mut self, v: usize) {
@@ -562,11 +723,19 @@ impl Work<'_> {
         set.closest(x).map_or(x, |(q, _)| q)
     }
 
-    fn add_face(&mut self, t: [usize; 3]) -> usize {
+    /// Whether the edge (a, b) with these facets can be split or
+    /// shortened: two facets, or in a complex a line of three or more.
+    fn workable(&self, a: usize, b: usize, faces: &[usize]) -> bool {
+        faces.len() == 2
+            || (self.opts.complex && faces.len() > 2 && self.feature.contains(&key(a, b)))
+    }
+
+    fn add_face(&mut self, t: [usize; 3], group: usize) -> usize {
         let f = self.t.len();
         self.t.push(t);
         self.alive.push(true);
         self.keep.push(false);
+        self.group.push(group);
         for v in t {
             self.vf[v].push(f);
         }
@@ -589,7 +758,7 @@ impl Work<'_> {
     /// Split edge (a, b) at `mid` projected onto the source; the new vertex.
     fn split_at(&mut self, a: usize, b: usize, mid: Vec3) -> Option<usize> {
         let faces = self.edge_faces(a, b);
-        if faces.len() != 2 || self.touches_keep(&faces) {
+        if !self.workable(a, b, &faces) || self.touches_keep(&faces) {
             return None;
         }
         let is_feature = self.feature.contains(&key(a, b));
@@ -611,9 +780,10 @@ impl Work<'_> {
             let t = self.t[f];
             let i = (0..3).find(|&i| t[i] != a && t[i] != b).unwrap_or(0);
             let (u, v, w) = (t[(i + 1) % 3], t[(i + 2) % 3], t[i]);
+            let g = self.group[f];
             self.remove_face(f);
-            self.add_face([u, m, w]);
-            self.add_face([m, v, w]);
+            self.add_face([u, m, w], g);
+            self.add_face([m, v, w], g);
         }
         let q = self.project(m, mid);
         self.p[m] = q;
@@ -625,9 +795,12 @@ impl Work<'_> {
     /// Keep the diametral ball of every feature edge free of the apexes of
     /// its two facets (the segment rule of Ruppert 1995 and Chew 1993 on
     /// the surface): an apex that sees the edge under more than 90° lies
-    /// in the ball, so the edge is split at the foot of the apex, and an
-    /// apex nearer to the foot than `SNAP` of the shorter half is merged
-    /// into it. A wall vertex just beside a long sharp edge would
+    /// in the ball, so the edge is split where neither piece has the apex
+    /// in its ball: at the foot of the apex, or in the middle where the
+    /// foot is near an end and the middle frees both halves (`ball_split`);
+    /// in an assembly in the middle or as near to it as the apex allows
+    /// (`even_split`). An apex nearer to the new point than `SNAP`
+    /// of the shorter half is merged into it. A wall vertex just beside a long sharp edge would
     /// otherwise keep that edge out of every Delaunay tetrahedralization
     /// of the wall vertices. Returns the number of edges split.
     fn clear_feature_balls(&mut self) -> usize {
@@ -642,7 +815,7 @@ impl Work<'_> {
                 continue;
             }
             let faces = self.edge_faces(a, b);
-            if faces.len() != 2 || self.touches_keep(&faces) {
+            if !self.workable(a, b, &faces) || self.touches_keep(&faces) {
                 continue;
             }
             let (pa, pb) = (self.p[a], self.p[b]);
@@ -660,7 +833,11 @@ impl Work<'_> {
                 }
             }
             let Some((_, c)) = worst else { continue };
-            let s = ((self.p[c] - pa).dot(ab) / ab.dot(ab)).clamp(0.05, 0.95);
+            let s = if self.opts.complex {
+                even_split(pa, pb, self.p[c])
+            } else {
+                ball_split(pa, pb, self.p[c])
+            };
             let Some(m) = self.split_at(a, b, pa + ab * s) else {
                 continue;
             };
@@ -684,7 +861,7 @@ impl Work<'_> {
             return false;
         }
         let faces = self.edge_faces(a, b);
-        if faces.len() != 2 || self.touches_keep(&faces) {
+        if !self.workable(a, b, &faces) || self.touches_keep(&faces) {
             return false;
         }
         let edge_feature = self.feature.contains(&key(a, b));
@@ -698,9 +875,20 @@ impl Work<'_> {
         let na = self.neighbours(a);
         let nb = self.neighbours(b);
         let common = na.iter().filter(|v| nb.contains(v)).count();
-        if common != 2 {
+        if common != faces.len() {
             return false;
         }
+        // in a complex a moved facet must not fall onto a facet of another
+        // sheet at b
+        let taken: HashSet<[usize; 3]> = if self.opts.complex {
+            self.vf[b]
+                .iter()
+                .filter(|f| !self.vf[a].contains(f))
+                .map(|&f| sorted(self.t[f]))
+                .collect()
+        } else {
+            HashSet::default()
+        };
         let target = self.p[b];
         let mut new_faces = Vec::new();
         for &f in &self.vf[a] {
@@ -709,6 +897,9 @@ impl Work<'_> {
             }
             let old = self.corners_of(f);
             let t = self.t[f].map(|v| if v == a { b } else { v });
+            if taken.contains(&sorted(t)) {
+                return false;
+            }
             let new = t.map(|v| self.p[v]);
             let (n0, n1) = (normal(old), normal(new));
             if n1.length() <= 1e-12 * old[0].length().max(1.0)
@@ -718,7 +909,7 @@ impl Work<'_> {
                 return false;
             }
             for v in t {
-                if v != b && (self.p[v] - target).length() > hi * self.edge_target(v, b) {
+                if v != b && self.span(a, v, self.p[v] - target) > hi * self.edge_target(v, b) {
                     return false;
                 }
             }
@@ -743,8 +934,9 @@ impl Work<'_> {
             self.remove_face(f);
         }
         for (f, t) in new_faces {
+            let g = self.group[f];
             self.remove_face(f);
-            self.add_face(t);
+            self.add_face(t, g);
         }
         self.stats.collapses += 1;
         true
@@ -808,10 +1000,11 @@ impl Work<'_> {
                 return false;
             }
         }
+        let g = self.group[f0];
         self.remove_face(f0);
         self.remove_face(f1);
-        self.add_face(t0);
-        self.add_face(t1);
+        self.add_face(t0, g);
+        self.add_face(t1, g);
         self.stats.flips += 1;
         true
     }
@@ -868,7 +1061,7 @@ impl Work<'_> {
             if n.length() <= 0.0 || unit(n).dot(m) < 0.8 {
                 return false;
             }
-            let limit = self.tolerance_at(p);
+            let limit = self.tolerance_at(self.group[f0], p);
             if samples(p)
                 .iter()
                 .any(|&x| self.surface.closest(x).is_some_and(|(_, d)| d > limit))
@@ -876,10 +1069,11 @@ impl Work<'_> {
                 return false;
             }
         }
+        let g = self.group[f0];
         self.remove_face(f0);
         self.remove_face(f1);
-        self.add_face(t0);
-        self.add_face(t1);
+        self.add_face(t0, g);
+        self.add_face(t1, g);
         self.stats.delaunay_flips += 1;
         true
     }
@@ -940,6 +1134,20 @@ impl Work<'_> {
                 self.refresh(v);
             }
         }
+    }
+
+    /// The distance from the source that facet `f` has from the rim of the
+    /// kept facets: the straight edges there cut across the round rim of an
+    /// exact face, and as they stay, no split of the facet takes that away
+    /// (it only made needles beside the rim, down to the last pass).
+    fn rim_deviation(&self, f: usize) -> f64 {
+        let t = self.t[f];
+        (0..3)
+            .map(|i| (t[i], t[(i + 1) % 3]))
+            .filter(|&(a, b)| self.locked[a] && self.locked[b])
+            .filter_map(|(a, b)| self.surface.closest((self.p[a] + self.p[b]) * 0.5))
+            .map(|(_, d)| d)
+            .fold(0.0, f64::max)
     }
 
     fn facet_deviation(&self, f: usize) -> f64 {
@@ -1007,6 +1215,19 @@ pub fn remesh_lines(
         None,
         &[],
     )
+}
+
+/// The target length on the exact line behind the source edge from `a` to
+/// `b` for pieces that turn by about
+/// [`RIM_TURN`](crate::cap_mesh::RIM_TURN); `None` on a straight one. An arc
+/// that turns by t stands t / 8 of its chord off the chord. Edges stay up
+/// to 4/3 of their target long, which is why it asks for four fifths.
+fn round_size(a: Vec3, b: Vec3, lines: &dyn Closest) -> Option<f64> {
+    let length = (b - a).length();
+    let (_, off) = lines.closest((a + b) * 0.5)?;
+    let turn = 8.0 * off / length;
+    let size = 0.8 * length * crate::cap_mesh::RIM_TURN / turn;
+    (turn < 1.0 && size.is_finite()).then_some(size)
 }
 
 /// The wall spacing the chord tolerance asks for on every source facet
@@ -1098,15 +1319,37 @@ pub fn remesh_exact(
     {
         return Err("invalid remesh options".into());
     }
+    let clock = std::time::Instant::now();
     let geometry = SurfaceGeometry::from_triangles(vertices.to_vec(), triangles.to_vec());
     // curvature sizes on wall facets
     let kappa = normal_cycle_curvature(&geometry, opts.feature_angle);
+    // the chord tolerance at every source vertex: the smallest of the
+    // groups that meet there, so the border of a finer group is as fine
+    let own = exact.and_then(|e| e.tolerance).filter(|t| !t.is_empty());
+    if own.is_some_and(|t| t.values().any(|&x| x <= 0.0 || !x.is_finite())) {
+        return Err("invalid remesh options".into());
+    }
+    let near: Option<Vec<f64>> = own.map(|table| {
+        let mut near = vec![opts.tolerance; vertices.len()];
+        for (t, g) in triangles.iter().zip(group) {
+            if let Some(&x) = table.get(g) {
+                for &v in t {
+                    near[v] = near[v].min(x);
+                }
+            }
+        }
+        near
+    });
+    let tolerance_on = |f: usize| match &near {
+        Some(near) => (triangles[f].iter()).fold(opts.tolerance, |x, &v| x.min(near[v])),
+        None => opts.tolerance,
+    };
     let mut sizes: Vec<Weighted> = Vec::new();
     for (f, &k) in kappa.iter().enumerate() {
         if keep[f] || !k.is_finite() {
             continue;
         }
-        let h = chord_length(k, opts.tolerance).clamp(opts.min_size, opts.max_size);
+        let h = chord_length(k, tolerance_on(f)).clamp(opts.min_size, opts.max_size);
         if h < opts.max_size {
             sizes.push(Weighted {
                 primitive: Primitive::Triangle(geometry.corners(f)),
@@ -1140,6 +1383,21 @@ pub fn remesh_exact(
             line_items.push(Primitive::Segment([vertices[a], vertices[b]]));
             // a group border is a rim too: an opening flush with the wall
             // keeps its outline (and area) as a kept cap would
+            // the area of a patch of exact faces is held to theirs: a round
+            // border between two patches gets pieces short enough for it (the
+            // bodies of an assembly are held to no area: their lines stay
+            // as long as the cells)
+            if let Some(h) = exact
+                .filter(|_| group[f] != group[g] && !opts.complex)
+                .and_then(|x| round_size(vertices[a], vertices[b], x.lines))
+                && h < opts.max_size
+            {
+                sizes.push(Weighted {
+                    primitive: Primitive::Segment([vertices[a], vertices[b]]),
+                    size: h.max(opts.min_size),
+                    reach: 0.0,
+                });
+            }
             let flush = group[f] != group[g] && e.angle <= opts.feature_angle;
             if let (true, Some(h)) = (flush, opts.rim_size) {
                 sizes.push(Weighted {
@@ -1157,6 +1415,26 @@ pub fn remesh_exact(
             && !feature.contains(&key(a, b))
         {
             relaxed_items.push(Primitive::Segment([vertices[a], vertices[b]]));
+        }
+    }
+    if opts.complex {
+        // the lines where three or more sheets meet
+        let mut count: HashMap<(usize, usize), usize> = HashMap::default();
+        for t in triangles {
+            for k in 0..3 {
+                *count.entry(key(t[k], t[(k + 1) % 3])).or_default() += 1;
+            }
+        }
+        let mut shared: Vec<(usize, usize)> = count
+            .into_iter()
+            .filter(|&(_, n)| n > 2)
+            .map(|(e, _)| e)
+            .collect();
+        shared.sort_unstable();
+        for (a, b) in shared {
+            if feature.insert((a, b)) {
+                line_items.push(Primitive::Segment([vertices[a], vertices[b]]));
+            }
         }
     }
     let mut marked = HashMap::default();
@@ -1254,6 +1532,7 @@ pub fn remesh_exact(
         t: triangles.to_vec(),
         alive: vec![true; triangles.len()],
         keep: keep.to_vec(),
+        group: group.to_vec(),
         vf,
         corner: vec![false; vertices.len()],
         h: Vec::new(),
@@ -1267,6 +1546,8 @@ pub fn remesh_exact(
         thin: thin.as_ref(),
         local: local.as_ref(),
         relaxed: relaxed.as_ref(),
+        stretch: exact.and_then(|e| e.stretch),
+        finer: exact.and_then(|e| e.tolerance),
         opts,
         stats: RemeshStats::default(),
     };
@@ -1306,12 +1587,18 @@ pub fn remesh_exact(
     // The rounds go on past `iterations` while edges far below their
     // target remain (a strongly graded target needs more rounds than a
     // uniform one), up to four times as many.
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: set up at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     let mut round = 0;
     loop {
         let short = w
             .edges()
             .iter()
-            .filter(|&&(a, b)| (w.p[a] - w.p[b]).length() < SHORT * w.edge_target(a, b))
+            .filter(|&&(a, b)| w.length(a, b) < SHORT * w.edge_target(a, b))
             .count();
         if crate::trace_enabled() {
             eprintln!(
@@ -1327,19 +1614,19 @@ pub fn remesh_exact(
         round += 1;
 
         for (a, b) in w.edges() {
-            if w.vf[a].is_empty() || w.vf[b].is_empty() || w.edge_faces(a, b).len() != 2 {
+            if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
                 continue;
             }
-            let l = (w.p[a] - w.p[b]).length();
+            let l = w.length(a, b);
             if l > hi * w.edge_target(a, b) {
                 w.split(a, b);
             }
         }
         for (a, b) in w.edges() {
-            if w.vf[a].is_empty() || w.vf[b].is_empty() || w.edge_faces(a, b).len() != 2 {
+            if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
                 continue;
             }
-            let l = (w.p[a] - w.p[b]).length();
+            let l = w.length(a, b);
             if l < lo * w.edge_target(a, b) && !w.collapse(a, b, hi) {
                 w.collapse(b, a, hi);
             }
@@ -1351,12 +1638,18 @@ pub fn remesh_exact(
         }
         w.smooth();
     }
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: rounds done at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     // flips can leave long diagonals after the last split pass
     for (a, b) in w.edges() {
-        if w.vf[a].is_empty() || w.vf[b].is_empty() || w.edge_faces(a, b).len() != 2 {
+        if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
             continue;
         }
-        let l = (w.p[a] - w.p[b]).length();
+        let l = w.length(a, b);
         if l > hi * w.edge_target(a, b) {
             w.split(a, b);
         }
@@ -1364,34 +1657,55 @@ pub fn remesh_exact(
     // sliver cleanup: collapse edges far below the target that survived
     // (needles left by the source triangulation) and flip towards valence
     for (a, b) in w.edges() {
-        if w.vf[a].is_empty() || w.vf[b].is_empty() || w.edge_faces(a, b).len() != 2 {
+        if w.vf[a].is_empty() || w.vf[b].is_empty() || !w.workable(a, b, &w.edge_faces(a, b)) {
             continue;
         }
-        let l = (w.p[a] - w.p[b]).length();
+        let l = w.length(a, b);
         if l < 0.25 * w.edge_target(a, b) && !w.collapse(a, b, hi) {
             w.collapse(b, a, hi);
         }
     }
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: cleanup done at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     // deviation pass: split the longest edge of each facet still too far
+    // a facet within its tolerance stays there: a split moves no vertex
+    // and gives its new facets new numbers, so each facet is measured once
+    let mut within = vec![false; w.t.len()];
     for _ in 0..8 {
-        let bad: Vec<(usize, usize)> = (0..w.t.len())
-            .filter(|&f| {
-                w.alive[f] && !w.keep[f] && w.facet_deviation(f) > w.tolerance_at(w.corners_of(f))
-            })
-            .map(|f| {
-                let t = w.t[f];
-                let k = (0..3)
-                    .max_by(|&i, &j| {
-                        let li = (w.p[t[i]] - w.p[t[(i + 1) % 3]]).length();
-                        let lj = (w.p[t[j]] - w.p[t[(j + 1) % 3]]).length();
-                        li.total_cmp(&lj)
-                    })
-                    .unwrap_or(0);
-                key(t[k], t[(k + 1) % 3])
-            })
-            .collect::<HashSet<_>>()
-            .into_iter()
-            .collect();
+        within.resize(w.t.len(), false);
+        let mut far = Vec::new();
+        for (f, done) in within.iter_mut().enumerate() {
+            if !w.alive[f] || w.keep[f] || *done {
+                continue;
+            }
+            if w.facet_deviation(f)
+                > w.tolerance_at(w.group[f], w.corners_of(f)) + w.rim_deviation(f)
+            {
+                far.push(f);
+            } else {
+                *done = true;
+            }
+        }
+        // The splits run in the order of this set. It grows from empty, as
+        // it always has: reserving room for all of `far` would change its
+        // order, and with it the numbers of the new vertices.
+        let mut longest = HashSet::default();
+        for f in far {
+            let t = w.t[f];
+            let k = (0..3)
+                .max_by(|&i, &j| {
+                    let li = (w.p[t[i]] - w.p[t[(i + 1) % 3]]).length();
+                    let lj = (w.p[t[j]] - w.p[t[(j + 1) % 3]]).length();
+                    li.total_cmp(&lj)
+                })
+                .unwrap_or(0);
+            longest.insert(key(t[k], t[(k + 1) % 3]));
+        }
+        let bad: Vec<(usize, usize)> = longest.into_iter().collect();
         if bad.is_empty() {
             break;
         }
@@ -1400,6 +1714,12 @@ pub fn remesh_exact(
                 w.stats.deviation_splits += 1;
             }
         }
+    }
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: deviation pass done at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
     }
     // Delaunay flips (see `delaunay_flip`), then sharp edges: no facet apex
     // in a feature edge's diametral ball; a split can ask for new flips
@@ -1419,11 +1739,20 @@ pub fn remesh_exact(
             break;
         }
     }
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: flips and sharp edges done at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     // compact
     let mut map = vec![usize::MAX; w.p.len()];
     let mut out_v = Vec::new();
     let mut out_t = Vec::new();
     let mut source = Vec::new();
+    // the group of a new triangle is that of the facet it came from: the
+    // group borders are feature lines, so no operation crosses one
+    let mut out_group = Vec::new();
     let mut origin: HashMap<[usize; 3], usize> = HashMap::default();
     for (f, t) in triangles.iter().enumerate() {
         if keep[f] {
@@ -1442,6 +1771,7 @@ pub fn remesh_exact(
             map[v]
         });
         out_t.push(tt);
+        out_group.push(w.group[f]);
         source.push(if w.keep[f] {
             origin.get(t).copied()
         } else {
@@ -1483,45 +1813,12 @@ pub fn remesh_exact(
     }
     stats.min_edge = min_e;
     stats.max_edge = max_e;
-    // the group of a new triangle: that of the nearest source facet to its
-    // centroid (the group borders are feature lines, so no triangle crosses
-    // one)
-    let mut ids: Vec<usize> = group.to_vec();
-    ids.sort_unstable();
-    ids.dedup();
-    let by_group: Vec<ClosestSet> = ids
-        .iter()
-        .map(|&g| {
-            ClosestSet::new(
-                triangles
-                    .iter()
-                    .enumerate()
-                    .filter(|&(f, _)| !keep[f] && group[f] == g)
-                    .map(|(_, t)| Primitive::Triangle(t.map(|v| vertices[v])))
-                    .collect(),
-            )
-        })
-        .collect();
-    let out_group = out_t
-        .iter()
-        .zip(&source)
-        .map(|(t, s)| match s {
-            Some(f) => group[*f],
-            None if ids.len() == 1 => ids[0],
-            None => {
-                let c = (out_v[t[0]] + out_v[t[1]] + out_v[t[2]]) / 3.0;
-                let mut best = (f64::INFINITY, ids[0]);
-                for (set, &g) in by_group.iter().zip(&ids) {
-                    if let Some((_, d)) = set.closest(c)
-                        && d < best.0
-                    {
-                        best = (d, g);
-                    }
-                }
-                best.1
-            }
-        })
-        .collect();
+    if crate::trace_enabled() {
+        eprintln!(
+            "kofl trace: remesh: measured at {:.2} s",
+            clock.elapsed().as_secs_f64()
+        );
+    }
     Ok(Remeshed {
         vertices: out_v,
         triangles: out_t,
@@ -1580,6 +1877,127 @@ pub(crate) mod tests {
             ..Default::default()
         };
         remesh(&v, &t, &keep, opts).unwrap()
+    }
+
+    // Keep rule (SW-18, MD-24). Invariant: the segment rule splits a
+    // feature edge so that the apex in its ball lies in the ball of
+    // neither piece, at the foot of the apex, and in the middle of the
+    // edge where the foot is in an outer fifth and the middle frees both
+    // halves: no piece is then shorter than a fifth of the edge unless
+    // the apex is too near the edge for the middle. The rim edge of a
+    // baffle of the heat exchanger (2.49 mm, apex 0.84 mm off it, foot
+    // 0.33 mm from its end) is halved. Breaks when such an edge is split
+    // at the foot again: the piece of 0.33 mm beside edges of 2.1 mm
+    // gives the swept baffle strips of 0.33 mm by 2 mm, the tube beside
+    // it stands on those needles, and six of its columns are cut into
+    // sectors with 35 faces above 70 degrees. The surface tests of the
+    // heat exchanger see the short rim edge, not the choice that made it.
+    #[test]
+    fn a_line_edge_is_split_in_its_middle_where_the_foot_is_near_an_end() {
+        let (pa, pb) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.49, 0.0, 0.0));
+        let frees = |pc: Vec3, s: f64| {
+            let m = pa + (pb - pa) * s;
+            (pa - pc).dot(m - pc) >= 0.0 && (pb - pc).dot(m - pc) >= 0.0
+        };
+        // the baffle's rim edge
+        let apex = Vec3::new(2.49 - 0.33, 0.84, 0.0);
+        assert_eq!(ball_split(pa, pb, apex), 0.5);
+        // a foot off the ends: the foot, as before
+        let s = ball_split(pa, pb, Vec3::new(1.0, 0.5, 0.0));
+        assert!((s - 1.0 / 2.49).abs() < 1e-12, "{s}");
+        // near an end and near the edge: the middle would not free it
+        let low = Vec3::new(0.4, 0.1, 0.0);
+        let s = ball_split(pa, pb, low);
+        assert!((s - 0.4 / 2.49).abs() < 1e-12 && !frees(low, 0.5), "{s}");
+        // never at an end
+        assert_eq!(ball_split(pa, pb, Vec3::new(0.01, 0.05, 0.0)), 0.05);
+        // every apex in the ball is freed, and a piece under a fifth of
+        // the edge only where the middle does not free it
+        let centre = (pa + pb) * 0.5;
+        for i in 1..40 {
+            for j in 1..20 {
+                let pc = Vec3::new(2.49 * i as f64 / 40.0, 1.245 * j as f64 / 20.0, 0.0);
+                if (pc - centre).length() >= 1.245 {
+                    continue;
+                }
+                let s = ball_split(pa, pb, pc);
+                // (a foot at an end is kept a twentieth off it, and the
+                // apex is then merged into the new point)
+                let off_end = (0.05..=0.95).contains(&(pc.x / 2.49));
+                assert!(frees(pc, s) || !off_end, "{pc:?}: {s}");
+                let long = (0.2..=0.8).contains(&s);
+                assert!(long || !frees(pc, 0.5), "{pc:?}: {s}");
+            }
+        }
+    }
+
+    // Keep rule (SW-18, MD-24). Invariant: in an assembly the segment
+    // rule splits a feature edge so that the apex in its ball lies in
+    // the ball of neither piece, and as near to the middle of the edge
+    // as that allows: in the middle where the middle frees both halves,
+    // else at the freeing point nearest to it, which is nearer than the
+    // foot of the apex. Two rim edges of the heat exchanger are halved:
+    // a baffle's (2.49 mm, apex 0.84 mm off it, foot 0.33 mm from its
+    // end) and a tube sheet's (0.96 mm, apex 0.33 mm off it, foot at a
+    // third). Breaks when the second is split at its foot again, as the
+    // rule of a single part does: the piece of 0.32 mm in the tube sheet
+    // gave a strip of 0.23 mm on the bore with 30 to 120 water cells
+    // with a face above 70 degrees in its sector, and a cut column in
+    // the tube. The test of `ball_split` holds the other rule; the
+    // surface tests of the heat exchanger see the short rim edge, not
+    // the choice that made it.
+    #[test]
+    fn a_line_edge_is_split_as_near_to_its_middle_as_frees_the_apex() {
+        let (pa, pb) = (Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.49, 0.0, 0.0));
+        let frees = |pc: Vec3, s: f64| {
+            let m = pa + (pb - pa) * s;
+            (pa - pc).dot(m - pc) >= 0.0 && (pb - pc).dot(m - pc) >= 0.0
+        };
+        // the baffle's rim edge
+        let apex = Vec3::new(2.49 - 0.33, 0.84, 0.0);
+        assert_eq!(even_split(pa, pb, apex), 0.5);
+        // the tube sheet's rim edge: a foot at a third was kept before
+        let sheet = Vec3::new(0.96, 0.0, 0.0);
+        assert_eq!(even_split(pa, sheet, Vec3::new(0.326, 0.33, 0.0)), 0.5);
+        // near an end and near the edge: the middle would not free it,
+        // and the split goes from the foot towards the middle as far as
+        // the apex allows
+        let low = Vec3::new(0.4, 0.1, 0.0);
+        let s = even_split(pa, pb, low);
+        let foot = 0.4 / 2.49;
+        assert!(!frees(low, 0.5) && frees(low, s), "{s}");
+        assert!(
+            s > foot + 0.005 && s < foot + 0.1 * 0.1 / (0.4 * 2.49),
+            "{s}"
+        );
+        // never nearer to an end than a twentieth
+        assert_eq!(even_split(pa, pb, Vec3::new(0.01, 0.001, 0.0)), 0.05);
+        // every apex in the ball is freed; the split lies between the
+        // foot and the middle, nearer to the middle than the foot, and
+        // where the middle frees the apex it is the middle or within a
+        // tenth of the way to it (the split stops short of the last
+        // point that frees)
+        let centre = (pa + pb) * 0.5;
+        for i in 1..40 {
+            for j in 1..20 {
+                let pc = Vec3::new(2.49 * i as f64 / 40.0, 1.245 * j as f64 / 20.0, 0.0);
+                if (pc - centre).length() >= 1.245 {
+                    continue;
+                }
+                let s = even_split(pa, pb, pc);
+                let foot = pc.x / 2.49;
+                // (a foot at an end is kept a twentieth off it, and the
+                // apex is then merged into the new point)
+                if !(0.05..=0.95).contains(&foot) {
+                    continue;
+                }
+                assert!(frees(pc, s), "{pc:?}: {s}");
+                let (left, way) = ((s - 0.5).abs(), (foot - 0.5).abs());
+                let between = (foot.min(0.5)..=foot.max(0.5)).contains(&s);
+                assert!(between && (left < way || way == 0.0), "{pc:?}: {s}");
+                assert!(!frees(pc, 0.5) || left <= 0.1 * way + 1e-12, "{pc:?}: {s}");
+            }
+        }
     }
 
     // Keep rule (SW-18): the remeshed sphere is closed and every sampled
@@ -1815,5 +2233,270 @@ pub(crate) mod tests {
             )
             .is_err()
         );
+    }
+    /// The exact round bar behind [`faceted_bar`]: its side and its caps.
+    struct RoundBar;
+    /// The two rim circles of [`RoundBar`].
+    struct BarRims;
+
+    impl Closest for RoundBar {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+            let r = p.x.hypot(p.y);
+            let (ux, uy) = if r > 0.0 {
+                (p.x / r, p.y / r)
+            } else {
+                (1.0, 0.0)
+            };
+            let side = Vec3::new(ux, uy, p.z.clamp(0.0, 4.0));
+            let k = r.min(1.0);
+            let cap = Vec3::new(ux * k, uy * k, if p.z < 2.0 { 0.0 } else { 4.0 });
+            let (ds, dc) = ((side - p).length(), (cap - p).length());
+            Some(if ds <= dc { (side, ds) } else { (cap, dc) })
+        }
+    }
+
+    impl Closest for BarRims {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+            let r = p.x.hypot(p.y);
+            let (ux, uy) = if r > 0.0 {
+                (p.x / r, p.y / r)
+            } else {
+                (1.0, 0.0)
+            };
+            let q = Vec3::new(ux, uy, if p.z < 2.0 { 0.0 } else { 4.0 });
+            Some((q, (q - p).length()))
+        }
+    }
+
+    /// Invariant (MD-24): the edges of a group with a [`Stretch`] meet
+    /// their target in its measure. The side of a round bar (radius 1,
+    /// length 4) with lengths along the axis counted twice gets edges
+    /// that are shorter along the axis than round it (by a fifth here;
+    /// the pass that splits facets too far from the round side works on
+    /// plain lengths and takes part of the stretch back), where the free
+    /// mesh has them alike; the caps (another group) are meshed as
+    /// before. Breaks when a split or a collapse measures the plain
+    /// length again, or when the stretch of one group is used for all.
+    /// The sweep test asks for a few per cent only, which a remesher
+    /// that ignores the stretch could miss by little.
+    #[test]
+    fn the_edges_of_a_stretched_group_are_shorter_along_its_axis() {
+        let (v, t, rims) = faceted_bar();
+        let keep = vec![false; t.len()];
+        // the side facets are the first two of every four
+        let group: Vec<usize> = (0..t.len()).map(|f| usize::from(f % 4 >= 2)).collect();
+        let opts = RemeshOptions {
+            tolerance: 0.01,
+            min_size: 0.1,
+            max_size: 0.4,
+            ..Default::default()
+        };
+        let axis = Vec3::new(0.0, 0.0, 1.0);
+        let table: std::collections::HashMap<usize, Stretch> = [(
+            0,
+            Stretch {
+                axis,
+                along: 2.0,
+                across: 1.0,
+            },
+        )]
+        .into();
+        let run = |stretch| {
+            let source = ExactSource {
+                surface: &RoundBar,
+                lines: &BarRims,
+                relaxed: &[],
+                stretch,
+                tolerance: None,
+            };
+            remesh_exact(
+                &v,
+                &t,
+                &keep,
+                &group,
+                opts,
+                None,
+                &[],
+                Some(&rims),
+                &[],
+                Some(source),
+            )
+            .unwrap()
+        };
+        // mean length along the axis over mean length round it, and the
+        // number of triangles, of one group
+        let shape = |r: &Remeshed, g: usize| {
+            let (mut along, mut round, mut n) = (0.0, 0.0, 0);
+            for (tri, _) in r.triangles.iter().zip(&r.group).filter(|x| *x.1 == g) {
+                n += 1;
+                for k in 0..3 {
+                    let d = r.vertices[tri[(k + 1) % 3]] - r.vertices[tri[k]];
+                    along += d.z.abs();
+                    round += d.x.hypot(d.y);
+                }
+            }
+            (along / round, n)
+        };
+        let (free, stretched) = (run(None), run(Some(&table)));
+        assert_closed(&stretched.triangles);
+        let (was, _) = shape(&free, 0);
+        let (now, _) = shape(&stretched, 0);
+        assert!((0.8..1.25).contains(&was), "free side: {was}");
+        assert!(now < 0.9 * was, "side: {was} free, {now} stretched");
+        let ((_, n_was), (_, n_now)) = (shape(&free, 1), shape(&stretched, 1));
+        assert!(
+            (n_now as f64 / n_was as f64 - 1.0).abs() < 0.25,
+            "caps: {n_was} triangles free, {n_now} stretched"
+        );
+    }
+
+    /// The rims of [`RoundBar`] and the two lines along its side at y = 0,
+    /// where the two halves of its side meet.
+    struct HalvedBarLines;
+
+    impl Closest for HalvedBarLines {
+        fn closest(&self, p: Vec3) -> Option<(Vec3, f64)> {
+            let (rim, d) = BarRims.closest(p)?;
+            let x = if p.x < 0.0 { -1.0 } else { 1.0 };
+            let line = Vec3::new(x, 0.0, p.z.clamp(0.0, 4.0));
+            let dl = (line - p).length();
+            Some(if d <= dl { (rim, d) } else { (line, dl) })
+        }
+    }
+
+    /// Invariant (MD-14): a group with a chord tolerance of its own
+    /// ([`ExactSource::tolerance`]) is meshed to it, and the other groups
+    /// keep theirs. Of the two halves of a round bar's side (radius 1)
+    /// the one with an eighth of the tolerance gets several times the
+    /// triangles and lies within its tolerance of the round side; the
+    /// other half has far fewer triangles (more than free only beside
+    /// the finer half, from where the sizes grow) and is as far off the
+    /// side as the tolerance of all allows. Breaks when the table is not
+    /// read (both halves alike), when it is read for all groups (both
+    /// fine), or when the pass that splits facets too far off measures
+    /// against the tolerance of all. The assembly tests see a zone
+    /// volume move by a tenth of a per cent, which does not tell where
+    /// the triangles went.
+    #[test]
+    fn a_group_with_a_tolerance_of_its_own_is_meshed_finer_alone() {
+        let (v, t, rims) = faceted_bar();
+        let keep = vec![false; t.len()];
+        // the side facets are the first two of every four; the strips
+        // with y > 0 are group 0, those with y < 0 group 2, the caps 1
+        let group: Vec<usize> = (0..t.len())
+            .map(|f| match (f % 4 >= 2, f / 4 < 4) {
+                (true, _) => 1,
+                (false, true) => 0,
+                (false, false) => 2,
+            })
+            .collect();
+        let opts = RemeshOptions {
+            tolerance: 0.02,
+            min_size: 0.05,
+            max_size: 0.6,
+            ..Default::default()
+        };
+        let own = 0.0025;
+        let table: std::collections::HashMap<usize, f64> = [(2, own)].into();
+        let run = |tolerance| {
+            let source = ExactSource {
+                surface: &RoundBar,
+                lines: &HalvedBarLines,
+                relaxed: &[],
+                stretch: None,
+                tolerance,
+            };
+            remesh_exact(
+                &v,
+                &t,
+                &keep,
+                &group,
+                opts,
+                None,
+                &[],
+                Some(&rims),
+                &[],
+                Some(source),
+            )
+            .unwrap()
+        };
+        // the number of triangles of one group, and how far the middle
+        // of the worst is off the round side
+        let shape = |r: &Remeshed, g: usize| {
+            let (mut n, mut off) = (0, 0.0f64);
+            for (tri, _) in r.triangles.iter().zip(&r.group).filter(|x| *x.1 == g) {
+                n += 1;
+                let c = tri.iter().fold(Vec3::default(), |s, &i| s + r.vertices[i]) * (1.0 / 3.0);
+                off = off.max(1.0 - c.x.hypot(c.y));
+            }
+            (n, off)
+        };
+        let (free, fine) = (run(None), run(Some(&table)));
+        assert_closed(&fine.triangles);
+        let ((n_free, off_free), (n_fine, off_fine)) = (shape(&free, 2), shape(&fine, 2));
+        assert!(off_free > 2.0 * own, "free: {off_free} off the side");
+        assert!(off_fine <= own, "fine: {off_fine} off the side");
+        assert!(
+            n_fine > 3 * n_free,
+            "the half that asks: {n_free} free, {n_fine}"
+        );
+        let (n_other, off_other) = shape(&fine, 0);
+        assert!(off_other > 2.0 * own, "the other half: {off_other} off");
+        assert!(
+            2 * n_other < n_fine,
+            "the other half: {n_other} triangles beside {n_fine}"
+        );
+        let (n_other_free, _) = shape(&free, 0);
+        assert!(
+            5 * n_other < 6 * n_other_free,
+            "the other half: {n_other_free} triangles free, {n_other}"
+        );
+    }
+
+    /// Invariant: in a complex no collapse puts a facet onto a facet of
+    /// another sheet. Here a low cap of three facets lies over one flat
+    /// facet with the same three corners (a thin pocket between two
+    /// bodies); every edge is far below its target, and merging the cap's
+    /// top into a corner would leave the cap as a second facet on the same
+    /// three points. Broken by dropping the test for a facet that is
+    /// taken: the link test passes (the two neighbours shared by the top
+    /// and a corner are the apexes of their edge), so nothing else stops
+    /// it, and the assembly tests have no pocket this small.
+    #[test]
+    fn a_cap_is_not_folded_onto_the_sheet_below_it() {
+        let v = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.5, 0.87, 0.0),
+            Vec3::new(0.5, 0.29, 0.05),
+        ];
+        let t = [[3, 0, 1], [3, 1, 2], [3, 2, 0], [0, 2, 1]];
+        let opts = RemeshOptions {
+            tolerance: 0.5,
+            min_size: 2.0,
+            max_size: 4.0,
+            complex: true,
+            ..Default::default()
+        };
+        let r = remesh_exact(
+            &v,
+            &t,
+            &[false; 4],
+            &[0, 0, 0, 1],
+            opts,
+            None,
+            &[],
+            None,
+            &[],
+            None,
+        )
+        .unwrap();
+        // folded, two facets are left on the same three points
+        assert!(r.triangles.len() >= 4, "{}", r.triangles.len());
+        let mut seen: Vec<[usize; 3]> = r.triangles.iter().map(|&t| sorted(t)).collect();
+        seen.sort_unstable();
+        seen.dedup();
+        assert_eq!(seen.len(), r.triangles.len());
+        assert!(r.group.contains(&0) && r.group.contains(&1));
     }
 }

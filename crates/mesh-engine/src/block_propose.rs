@@ -13,7 +13,8 @@
 //! the smallest scaled Jacobian (0.4 good, 0.2 to 0.4 kept and flagged,
 //! below 0.2 the next layout or route).
 //!
-//! This first step blocks sweeps. Junctions, chambers and bodies in the
+//! This first step blocks sweeps, and a T of two round pipes by its
+//! template ([`tee`]). Other junctions, chambers and bodies in the
 //! flow are listed as not blocked, each with its reason (AG-08); their
 //! routes (templates, split pieces, polyhedra) are the next steps.
 //!
@@ -51,6 +52,7 @@ use crate::regions::{Analysis, RegionOptions, analyse_surface};
 use crate::{EngineError, ErrorCode};
 
 mod passage;
+mod tee;
 
 pub const PROPOSAL_FORMAT: &str = "koflcraft.block-proposal";
 pub const PROPOSAL_FORMAT_VERSION: &str = "1.0";
@@ -275,9 +277,11 @@ pub fn patch_map(map: &Value, facets: usize, sha256: &str) -> Result<PatchMap, E
             facet_patch.len()
         )));
     }
+    let resolution = crate::patches::resolution_in(map)?;
     Ok(PatchMap {
         format: PATCH_MAP_FORMAT.into(),
-        format_version: crate::patches::version_of(&patches).into(),
+        format_version: crate::patches::version_of(&patches, resolution).into(),
+        resolution,
         source_sha256: sha256.into(),
         facet_count: facets,
         patches,
@@ -606,7 +610,7 @@ fn gate_file(
     };
     let checked = match block::check(file) {
         Ok(v) => v,
-        Err(e) => return failed("block.check", e),
+        Err(e) => return failed("block.check", e.into()),
     };
     let (grid, smoother) = match block::grid(file, &crate::settings::default_block_algorithm()) {
         Ok(g) => g,
@@ -896,6 +900,8 @@ fn write_graded(joined: &mut TopologyFile, g: &grade::Graded) {
                 vertices: *v,
                 curve: CurveFile::Line,
                 distribution: file,
+                way: None,
+                must_pass: Vec::new(),
             }),
         }
     }
@@ -1143,7 +1149,7 @@ fn why_not(kind: Kind) -> &'static str {
     match kind {
         Kind::Sweep => "",
         Kind::Junction => {
-            "a junction has no block route yet (junction templates are the next step of the rough blocking)"
+            "a junction has no block route yet, except a T of two round pipes at a right angle, whole or half, without a step or a taper (further junction templates are a later step of the rough blocking)"
         }
         Kind::Obstacle => {
             "a body in the flow has no block route yet (O-grid around the body, H blocks beside it: a later step of the rough blocking)"
@@ -2256,6 +2262,7 @@ fn propose_stretch(
         let piece_map = PatchMap {
             format: PATCH_MAP_FORMAT.into(),
             format_version: PATCH_MAP_FORMAT_VERSION.into(),
+            resolution: None,
             source_sha256: sha.into(),
             facet_count: p.triangles.len(),
             facet_patch: p
@@ -2519,7 +2526,8 @@ pub fn propose(
     // axis: no scaffold needed
     let mut half_note = None;
     let start = Instant::now();
-    let (surface, sha) = crate::surface::import_closed(stl, None)?;
+    let (surface, sha) =
+        crate::surface::import_closed_at(stl, crate::patches::resolution_in(map)?, None)?;
     let roles = crate::regions::facet_roles(map, surface.facets().len(), &sha)?;
     {
         match sector_of(&surface, &roles, opts.axis)? {
@@ -2593,6 +2601,11 @@ pub fn propose(
             }
             Cut::Other => {}
         }
+    }
+    // two round pipes that meet at a right angle, whole or half: blocked
+    // whole by the junction template (BS-28)
+    if let Some(p) = tee::propose_tee(&surface, &sha, &roles, map, opts, choice, start)? {
+        return Ok(p);
     }
     // one passage of a vaned wheel, its cut faces a turned pair: blocked
     // as a stack from hub to shroud (BS-24, BS-26)
@@ -3232,6 +3245,7 @@ pub fn picture(p: &Proposed, title: &str, notes: &[String]) -> String {
             "sector" if row["half_model"] == true => "half model blocked round its axis",
             "sector" => "sector blocked round its axis",
             "revolved_stretch" => "stretch along the axis cut off and blocked round it",
+            tee::KIND => "round T blocked by the junction template",
             passage::KIND => "blade passage stacked from hub to shroud",
             other => other,
         };

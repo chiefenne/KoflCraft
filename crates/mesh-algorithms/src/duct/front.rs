@@ -27,15 +27,27 @@ pub(crate) const PORT_NORMAL_SLACK: f64 = 1e-6;
 
 /// The triangles that may not collide: `triangles` with every vertex copy
 /// replaced by its original (`twins`, see [`advance`]), each coincident
-/// pair kept once.
-pub(super) fn contact_triangles(triangles: &[[usize; 3]], twins: &[usize]) -> Vec<[usize; 3]> {
-    if twins.is_empty() {
+/// pair kept once. A closed piece that never moves (`passive`, see
+/// [`still_pieces`]) is left out: its side of a contact lies on the
+/// layered side of the region beside it and would count as a collision
+/// with it.
+pub(super) fn contact_triangles(
+    triangles: &[[usize; 3]],
+    twins: &[usize],
+    patches: &[usize],
+    passive: &[usize],
+) -> Vec<[usize; 3]> {
+    let still = still_pieces(triangles, twins, patches, passive);
+    if twins.is_empty() && still.is_empty() {
         return triangles.to_vec();
     }
+    let canon = |v: usize| twins.get(v).copied().unwrap_or(v);
     let mut seen = std::collections::BTreeSet::new();
     triangles
         .iter()
-        .map(|t| t.map(|v| twins[v]))
+        .enumerate()
+        .filter(|(f, _)| !still.get(*f).copied().unwrap_or(false))
+        .map(|(_, t)| t.map(canon))
         .filter(|t| {
             let mut k = *t;
             k.sort_unstable();
@@ -44,10 +56,84 @@ pub(super) fn contact_triangles(triangles: &[[usize; 3]], twins: &[usize]) -> Ve
         .collect()
 }
 
+/// For each facet, whether it lies on a closed piece that never moves:
+/// a piece with a facet of a `passive` side (a solid region beside a
+/// fluid, MD-13), without a layered facet and without vertex copies.
+/// Empty when there is no such piece.
+pub(super) fn still_pieces(
+    triangles: &[[usize; 3]],
+    twins: &[usize],
+    patches: &[usize],
+    passive: &[usize],
+) -> Vec<bool> {
+    if passive.is_empty() {
+        return Vec::new();
+    }
+    let n = triangles.iter().flatten().max().map_or(0, |&m| m + 1);
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find(p: &mut [usize], mut x: usize) -> usize {
+        while p[x] != x {
+            p[x] = p[p[x]];
+            x = p[x];
+        }
+        x
+    }
+    for t in triangles {
+        let a = find(&mut parent, t[0]);
+        for &v in &t[1..] {
+            let b = find(&mut parent, v);
+            parent[b] = a;
+        }
+    }
+    // 0: nothing seen, 1: moves (a layered facet or a vertex copy)
+    let mut moves = vec![false; n];
+    for (v, &o) in twins.iter().enumerate().take(n) {
+        if o != v && o < n {
+            let (a, b) = (find(&mut parent, v), find(&mut parent, o));
+            moves[a] = true;
+            moves[b] = true;
+        }
+    }
+    for (t, &patch) in triangles.iter().zip(patches) {
+        if is_wall(patch) {
+            let r = find(&mut parent, t[0]);
+            moves[r] = true;
+        }
+    }
+    // roots may have changed while marking: settle them
+    let mut moving = vec![false; n];
+    for (v, _) in moves.iter().enumerate().filter(|(_, m)| **m) {
+        let r = find(&mut parent, v);
+        moving[r] = true;
+    }
+    let mut named = vec![false; n];
+    for (t, patch) in triangles.iter().zip(patches) {
+        if passive.contains(patch) {
+            named[find(&mut parent, t[0])] = true;
+        }
+    }
+    let still: Vec<bool> = triangles
+        .iter()
+        .map(|t| {
+            let r = find(&mut parent, t[0]);
+            named[r] && !moving[r]
+        })
+        .collect();
+    if !still.iter().any(|&s| s) {
+        return Vec::new();
+    }
+    still
+}
+
 /// The wall layers. `twins` (empty, or the original of every surface
 /// vertex) names the vertex copies of a cracked zero-thickness shell
 /// (SHL-01): a copy and its original lie at one place and move as one
-/// vertex, with the wall normals of both sides.
+/// vertex, with the wall normals of both sides. `passive` names the patch
+/// tags of sides on pieces that never move (see [`still_pieces`]). With
+/// `fixed_rims` the rim of a cap keeps its whole stack (the cut of a sweep
+/// fill, whose layer rows are placed before this mesh exists); without,
+/// a rim gives way with the wall beside it (see [`squeeze`]).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
     surface: &ClosedSurface,
     patches: &[usize],
@@ -56,6 +142,8 @@ pub(super) fn advance(
     steps: &[f64],
     limit: Option<&[f64]>,
     twins: &[usize],
+    passive: &[usize],
+    fixed_rims: bool,
 ) -> Result<Front, String> {
     let original = surface.vertices();
     if !twins.is_empty() && twins.len() != original.len() {
@@ -165,6 +253,16 @@ pub(super) fn advance(
             &on_wall,
             &mut direction,
             &mut slip_rim,
+            &still_pieces(
+                &surface
+                    .facets()
+                    .iter()
+                    .map(|f| f.triangle.vertices)
+                    .collect::<Vec<_>>(),
+                twins,
+                patches,
+                passive,
+            ),
         )?
     };
     let mut frames: Vec<(Vec3, Vec3, f64, Vec<usize>)> = Vec::new();
@@ -209,25 +307,20 @@ pub(super) fn advance(
                     // A single in-plane similarity preserves every original cap triangle.
                     direction[v] = (normal * r.dot(normal) - r) / radius;
                     port_vertex[v] = true;
-                    if !on_wall[v] {
-                        points[v] = original[v] + direction[v] * total;
-                    }
                 }
             }
         }
     }
+    // the sideways shift a wall vertex next to a cap takes with the cap
+    let mut slide = vec![Vec3::ZERO; original.len()];
     if !steps.is_empty() {
-        fade_cap_shift(
-            surface,
-            patches,
-            &frames,
-            total,
-            &normals,
-            &port_vertex,
-            &mut direction,
-        );
+        let shift = fade_cap_shift(surface, patches, &frames, total, &normals, &port_vertex);
+        for v in 0..original.len() {
+            direction[v] = direction[v] + shift[v];
+        }
         for v in 0..original.len() {
             direction[v] = direction[canon(v)];
+            slide[v] = shift[canon(v)];
         }
     }
     let mut inner: Vec<_> = (0..original.len()).collect();
@@ -255,7 +348,8 @@ pub(super) fn advance(
             .filter(|&c| {
                 !port_vertex[c]
                     && !slip_rim[c]
-                    && (projection[c] < POOR_ADVANCE || direction[c].length() > LONG_MITER)
+                    && (projection[c] < POOR_ADVANCE
+                        || (direction[c] - slide[c]).length() > LONG_MITER)
             })
             .collect();
         if !poor.is_empty() {
@@ -279,10 +373,13 @@ pub(super) fn advance(
                 // where a sliver runs out on a kept line) travels far
                 // sideways: the centre of the cone is taken when it is
                 // less than half as long for the same advance
-                let long = direction[*c].length() > LONG_MITER
-                    && advance * direction[*c].length() > 2.0 * projection[*c].max(1e-10);
+                // (the shift with a cap is not part of the miter: a wall
+                // vertex beside a sharp corner of a cap keeps it, as its
+                // neighbours do)
+                let miter = (direction[*c] - slide[*c]).length();
+                let long = miter > LONG_MITER && advance * miter > 2.0 * projection[*c].max(1e-10);
                 if long || advance > projection[*c].max(1e-10) {
-                    direction[*c] = d;
+                    direction[*c] = d + slide[*c];
                     projection[*c] = advance;
                 }
             }
@@ -354,20 +451,30 @@ pub(super) fn advance(
         .map(|f| f.triangle.vertices)
         .collect();
     let extent = surface.bounds().extent().max_abs_component();
-    let contact = contact_triangles(&triangles, twins);
+    let contact = contact_triangles(&triangles, twins, patches, passive);
+    let still = still_pieces(&triangles, twins, patches, passive);
     let mut scale = squeeze(
         surface,
         patches,
         &triangles,
+        &still,
         &contact,
         &direction,
         &on_wall,
         &port_vertex,
         &slip_rim,
+        &slide,
         steps,
         limit,
+        fixed_rims,
     )?;
     unify_min(&mut scale);
+    // a point inside a cap moves by its share of the cap's similarity
+    for v in 0..original.len() {
+        if port_vertex[v] && !on_wall[v] {
+            points[v] = original[v] + direction[v] * (total * scale[v].clamp(0.0, 1.0));
+        }
+    }
     let mut distance = 0.0;
     for (level, &step) in steps.iter().enumerate() {
         distance += step;
@@ -479,7 +586,11 @@ const CAP_FADE: f64 = 4.0;
 /// `CAP_FADE` layer stacks of the plane, on walls across the plane, takes
 /// the tangential part of the similarity at its place, times a smoothstep
 /// from one at the plane to zero at that distance. The part along the wall
-/// normals is taken out, so the layer heights do not change.
+/// normals is taken out, so the layer heights do not change. Returns the
+/// shift of every vertex; it is no part of a vertex's miter (beside a
+/// corner of a cap sharper than 39° it is longer than `LONG_MITER`, and
+/// a vertex that lost it there for that length stood still between
+/// neighbours that slid).
 fn fade_cap_shift(
     surface: &ClosedSurface,
     patches: &[usize],
@@ -487,8 +598,7 @@ fn fade_cap_shift(
     total: f64,
     normals: &[Vec<Vec3>],
     port_vertex: &[bool],
-    direction: &mut [Vec3],
-) {
+) -> Vec<Vec3> {
     let points = surface.vertices();
     let mut neighbours: Vec<Vec<usize>> = vec![Vec::new(); points.len()];
     for (f, &patch) in surface.facets().iter().zip(patches) {
@@ -544,9 +654,7 @@ fn fade_cap_shift(
             }
         }
     }
-    for v in 0..points.len() {
-        direction[v] = direction[v] + shift[v];
-    }
+    shift
 }
 
 /// The caps of the cap id `id`: each connected set of its facets (over
@@ -710,6 +818,10 @@ type LineVertex = (usize, Vec3, Vec<usize>);
 /// its area; on a border between two planes it slides along their line,
 /// spread from the line's ends ([`spread_on_lines`]), so that the half
 /// disc of an opening keeps its straight edge on the symmetry plane.
+///
+/// The facets of a piece that never moves (`still`, see [`still_pieces`]:
+/// a solid body beside a fluid) are left out: no layers run into them, so
+/// they need no plane and may have any shape.
 fn slip_patches(
     surface: &ClosedSurface,
     patches: &[usize],
@@ -717,10 +829,13 @@ fn slip_patches(
     on_wall: &[bool],
     direction: &mut [Vec3],
     slip_rim: &mut [bool],
+    still: &[bool],
 ) -> Result<(Vec<SlipPatch>, Vec<LineVertex>), String> {
     let original = surface.vertices();
     let facets = surface.facets();
-    let slip: Vec<usize> = (0..facets.len()).filter(|&f| is_slip(patches[f])).collect();
+    let slip: Vec<usize> = (0..facets.len())
+        .filter(|&f| is_slip(patches[f]) && !still.get(f).copied().unwrap_or(false))
+        .collect();
     if slip.is_empty() {
         return Ok((Vec::new(), Vec::new()));
     }
@@ -991,10 +1106,23 @@ const GAP_SHARE: f64 = 0.3;
 /// Largest change of the layer height per unit length along the wall.
 const HEIGHT_RATE: f64 = 0.3;
 /// Factor on the height of the vertices of colliding front facets.
+/// Along an edge with a cap vertex the height changes by at most this
+/// share of the edge's length, over the length of the longer of the two
+/// march directions: the similarity of a cap moves its vertices along the
+/// cap (by nearly three heights beside a corner of 40°), and two
+/// neighbours whose shares differed by more would pass each other.
+const CAP_RATE: f64 = 0.5;
+/// Sweeps that blend the shares of the rim of a cap over its inside, and
+/// the change of share below which they stop.
+const CAP_SWEEPS: usize = 200;
+const CAP_SETTLED: f64 = 1e-4;
 const COLLISION_FACTOR: f64 = 0.7;
 const COLLISION_ROUNDS: usize = 60;
 /// Layers are not squeezed below this share of their height.
 const MIN_SCALE: f64 = 0.02;
+/// A gap below this share of the shortest wall edge at a vertex is no gap
+/// in front of the vertex: the other wall begins at the vertex itself.
+const TIP_GAP: f64 = 0.05;
 
 /// The share of the layer height each wall vertex gets (1: all of it).
 ///
@@ -1005,20 +1133,42 @@ const MIN_SCALE: f64 = 0.02;
 /// `sizing::thickness`), then the vertices of front facets that still
 /// intersect are scaled by `COLLISION_FACTOR` until every front is
 /// embedded. The height changes by at most `HEIGHT_RATE` per unit length
-/// along the wall. Vertices on the port rims keep the full height, so the
-/// caps stay similar to themselves.
+/// along the wall.
+///
+/// The rim of a cap gives way with the wall beside it, unless
+/// `fixed_rims`. A cap shrinks about its centre, so a vertex on its rim
+/// also slides along the wall, by nearly three heights per height beside
+/// a corner of 40°, and the wall vertices beside the rim slide with it
+/// (`slide`, see [`fade_cap_shift`]). For these vertices the whole of the
+/// way is held to the share of the gap, the height changes along an edge
+/// by no more than `CAP_RATE` of its length over that way, and a vertex
+/// inside a cap takes no more than the mean of the shares around it: the
+/// cap stays similar to itself where its rim keeps the height, and
+/// shrinks with the rim where the rim is squeezed. A rim that kept its
+/// height beside a wall squeezed to the gap ran into its neighbours at
+/// the tip of a wedge of fluid.
+///
+/// At the tip of a sharp wedge of fluid (a plug on its seat, two walls
+/// that meet at 45° or less) the other wall begins at the wall vertex
+/// itself, and the gap in front of it reads zero. Its layers would get no
+/// height and its cells would be flat. Such a vertex marches along the
+/// bisector, into the open wedge, so it takes the smallest share of its
+/// neighbours along the walls instead ([`TIP_GAP`]).
 #[allow(clippy::too_many_arguments)]
 fn squeeze(
     surface: &ClosedSurface,
     patches: &[usize],
     triangles: &[[usize; 3]],
+    still: &[bool],
     contact: &[[usize; 3]],
     direction: &[Vec3],
     on_wall: &[bool],
     port_vertex: &[bool],
     slip_rim: &[bool],
+    slide: &[Vec3],
     steps: &[f64],
     start: Option<&[f64]>,
+    fixed_rims: bool,
 ) -> Result<Vec<f64>, String> {
     use crate::sizing::surface::SurfaceGeometry;
     use crate::sizing::thickness::OrientedSet;
@@ -1029,43 +1179,141 @@ fn squeeze(
         return Ok(scale);
     }
     let free = |v: usize| on_wall[v] && !port_vertex[v] && !slip_rim[v];
+    // a vertex of a cap, on its rim or inside, that gives way with the wall
+    let cap = |v: usize| port_vertex[v] && !slip_rim[v] && !fixed_rims;
+    // a vertex that slides along the wall with a cap: on its rim, inside
+    // it, or on the wall beside it
+    let slides = |v: usize| cap(v) || (!fixed_rims && slide[v] != Vec3::ZERO);
+    // Such a vertex travels farther than the layers are high (nearly three
+    // heights per height beside a corner of 40°): the whole of its way is
+    // held to the gap, and gaps that much wider are looked for.
+    let way = |v: usize| {
+        if slides(v) {
+            direction[v].length().max(1.0)
+        } else {
+            1.0
+        }
+    };
     let geometry = SurfaceGeometry::new(surface);
-    let set = OrientedSet::new(&geometry);
+    // gaps are measured to the walls that bound the layers: a piece that
+    // never moves (a solid behind a contact) lies on the wall itself
+    let set = if still.is_empty() {
+        OrientedSet::new(&geometry)
+    } else {
+        let moving: Vec<[usize; 3]> = triangles
+            .iter()
+            .zip(still)
+            .filter(|(_, s)| !**s)
+            .map(|(t, _)| *t)
+            .collect();
+        OrientedSet::new(&SurfaceGeometry::from_triangles(original.to_vec(), moving))
+    };
     let wedge = 45f64.to_radians();
-    let cap = 1.01 * total / GAP_SHARE;
+    let reach = 1.01 * total / GAP_SHARE;
+    // the neighbours along the wall, and those over every facet
+    let mut neighbours = vec![Vec::new(); original.len()];
+    let mut around = vec![Vec::new(); original.len()];
+    for (f, t) in triangles.iter().enumerate() {
+        for (a, b) in edges(*t) {
+            around[a].push(b);
+            around[b].push(a);
+            if is_wall(patches[f]) {
+                neighbours[a].push(b);
+                neighbours[b].push(a);
+            }
+        }
+    }
+    // the smallest gap in front of each wall vertex
+    let mut gap = vec![f64::INFINITY; original.len()];
     for (f, t) in triangles.iter().enumerate() {
         if !is_wall(patches[f]) {
             continue;
         }
         let n = geometry.normals[f];
         for &v in t {
-            if !free(v) {
+            if !free(v) && !(on_wall[v] && cap(v)) {
                 continue;
             }
-            if let Some(gap) = set.thickness(original[v], n, n * -1.0, wedge, cap) {
-                scale[v] = scale[v].min(GAP_SHARE * gap / total);
+            if let Some(g) = set.thickness(original[v], n, n * -1.0, wedge, reach * way(v)) {
+                gap[v] = gap[v].min(g);
             }
         }
     }
-    let mut neighbours = vec![Vec::new(); original.len()];
-    for (f, t) in triangles.iter().enumerate() {
-        if !is_wall(patches[f]) {
-            continue;
-        }
-        for (a, b) in edges(*t) {
-            neighbours[a].push(b);
-            neighbours[b].push(a);
+    // a vertex at the tip of a wedge: the other wall begins at it
+    let tip: Vec<bool> = (0..original.len())
+        .map(|v| {
+            let shortest = (neighbours[v].iter())
+                .map(|&u| (original[u] - original[v]).length())
+                .fold(f64::INFINITY, f64::min);
+            gap[v] < TIP_GAP * shortest
+        })
+        .collect();
+    for v in 0..original.len() {
+        if gap[v].is_finite() && !tip[v] {
+            scale[v] = scale[v].min(GAP_SHARE * gap[v] / (total * way(v)));
         }
     }
+    let beside: Vec<f64> = (0..original.len())
+        .map(|v| {
+            (neighbours[v].iter())
+                .filter(|&&u| !tip[u])
+                .map(|&u| scale[u])
+                .fold(f64::INFINITY, f64::min)
+        })
+        .collect();
+    for v in 0..original.len() {
+        if !tip[v] {
+            continue;
+        }
+        scale[v] = scale[v].min(if beside[v].is_finite() {
+            beside[v].max(MIN_SCALE)
+        } else {
+            // walls that nearly touch over a whole patch: a gap after all
+            GAP_SHARE * gap[v] / total
+        });
+    }
+    // the vertices inside the caps that give way
+    let inside: Vec<usize> = (0..original.len())
+        .filter(|&v| cap(v) && !on_wall[v])
+        .collect();
     let limit = |scale: &mut Vec<f64>| {
+        // A point inside a cap takes no more than the mean of the shares
+        // around it: where its rim is squeezed the cap shrinks with the
+        // rim, and where the rim keeps its height the cap stays similar
+        // to itself. Each sweep only lowers, so stopping early is safe.
+        if (0..original.len()).any(|v| cap(v) && scale[v] < 1.0) {
+            for _ in 0..CAP_SWEEPS {
+                let mut step = 0.0_f64;
+                for &v in &inside {
+                    let sum: f64 = around[v].iter().map(|&u| scale[u]).sum();
+                    let mean = sum / around[v].len().max(1) as f64;
+                    if mean < scale[v] {
+                        step = step.max(scale[v] - mean);
+                        scale[v] = mean;
+                    }
+                }
+                if step < CAP_SETTLED {
+                    break;
+                }
+            }
+        }
         let mut queue: std::collections::VecDeque<usize> =
             (0..original.len()).filter(|&v| scale[v] < 1.0).collect();
         while let Some(v) = queue.pop_front() {
-            for &u in &neighbours[v] {
-                if !free(u) {
+            for &u in &around[v] {
+                if !free(u) && !cap(u) {
                     continue;
                 }
-                let bound = scale[v] + HEIGHT_RATE * (original[u] - original[v]).length() / total;
+                // two vertices of a cap move along it by their shares of
+                // the similarity: their shares differ by less than would
+                // let one pass the other
+                let rate = if slides(u) || slides(v) {
+                    let longest = direction[u].length().max(direction[v].length());
+                    HEIGHT_RATE.min(CAP_RATE / longest.max(1.0))
+                } else {
+                    HEIGHT_RATE
+                };
+                let bound = scale[v] + rate * (original[u] - original[v]).length() / total;
                 if scale[u] > bound {
                     scale[u] = bound;
                     queue.push_back(u);
@@ -1329,5 +1577,82 @@ mod direction_tests {
         assert!((d.length() - 1.0).abs() < 1e-9);
         assert!(advance > 0.9 * m.cos(), "{advance}");
         assert!(advance * miter.length() > 2.0);
+    }
+}
+
+#[cfg(test)]
+mod still_tests {
+    use super::*;
+    use mesh_core::geometry::PatchId;
+    use mesh_geometry::SurfaceTriangle;
+
+    // Keep rule (MD-13, M5b step 3): a wall without layers must be flat
+    // or bend gently in each piece, because layers run into it and its
+    // points slide in it. A piece that never moves (a solid body beside a
+    // fluid: no layered facet, no point copies) takes no layers and may
+    // have any shape: a prism whose side wall bends by 20 degrees or less
+    // from edge to edge and folds by 80 at one edge (a drop: an arc and
+    // its two tangents) is refused as a moving wall and left out as a
+    // still one. Breaks when the still pieces go through the
+    // fold check again (the outside of a coarse tube or housing of an
+    // assembly then stops the build). The assembly tests have boxes only,
+    // whose faces are flat.
+    #[test]
+    fn a_piece_that_never_moves_may_fold() {
+        // the tip of the drop, then its arc from 40 to 320 degrees
+        let tip = Vec3::new(1.0 / 40f64.to_radians().cos(), 0.0, 0.0);
+        let ring: Vec<Vec3> = std::iter::once(tip)
+            .chain((2..=16).map(|k| {
+                let a = std::f64::consts::TAU * k as f64 / 18.0;
+                Vec3::new(a.cos(), a.sin(), 0.0)
+            }))
+            .collect();
+        let n = ring.len();
+        let mut points = ring.clone();
+        points.extend(ring.iter().map(|&p| p + Vec3::new(0.0, 0.0, 1.0)));
+        let mut triangles: Vec<[usize; 3]> = Vec::new();
+        for i in 0..n {
+            let j = (i + 1) % n;
+            triangles.push([i, j, j + n]);
+            triangles.push([i, j + n, i + n]);
+        }
+        for k in 1..n - 1 {
+            triangles.push([0, k + 1, k]);
+            triangles.push([n, n + k, n + k + 1]);
+        }
+        let tag = WALL + SLIP;
+        let patches = vec![tag; triangles.len()];
+        let surface = ClosedSurface::new(
+            points.clone(),
+            triangles
+                .iter()
+                .map(|&vertices| SurfaceTriangle {
+                    vertices,
+                    patch: PatchId(0),
+                })
+                .collect(),
+            vec!["solid".to_string()],
+        )
+        .unwrap();
+        let on_wall = vec![false; points.len()];
+        let run = |still: &[bool]| {
+            let mut direction = vec![Vec3::ZERO; points.len()];
+            let mut rim = vec![false; points.len()];
+            slip_patches(
+                &surface,
+                &patches,
+                1e-9,
+                &on_wall,
+                &mut direction,
+                &mut rim,
+                still,
+            )
+        };
+        let refused = run(&[]).err().unwrap_or_default();
+        assert!(refused.contains("but not fold"), "{refused}");
+        let still = still_pieces(&triangles, &[], &patches, &[tag]);
+        assert!(still.len() == triangles.len() && still.iter().all(|&s| s));
+        let (pieces, lines) = run(&still).unwrap();
+        assert!(pieces.is_empty() && lines.is_empty());
     }
 }

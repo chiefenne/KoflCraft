@@ -52,13 +52,15 @@ pub fn open(data: &[u8], patches: Option<&PatchMap>) -> Result<SurfaceFile, Engi
     let mut file = if crate::surface::is_surface_file(data) {
         crate::surface::read_surface_file(data)?
     } else {
-        let (surface, digest) = crate::surface::import_closed(data, None)?;
+        let (surface, digest) =
+            crate::surface::import_closed_at(data, patches.and_then(|m| m.resolution), None)?;
         SurfaceFile {
             format_version: "1.0".into(),
             writer_version: None,
             stl_sha256: Some(digest),
             stl_name: None,
             stl_format: None,
+            units: crate::step_input::is_step(data).then_some(mesh_core::units::Units::Metres),
             points: surface.vertices().iter().map(|p| [p.x, p.y, p.z]).collect(),
             triangles: surface
                 .facets()
@@ -73,6 +75,7 @@ pub fn open(data: &[u8], patches: Option<&PatchMap>) -> Result<SurfaceFile, Engi
             }],
             patch_colors: None,
             features: None,
+            heal_log: None,
         }
     };
     if let Some(map) = patches {
@@ -837,8 +840,11 @@ pub fn cap_gaps(
         .iter()
         .map(|p| Vec3::new(p[0], p[1], p[2]))
         .collect();
-    let closed =
-        mesh_geometry::ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec())
-            .map_err(|e| invalid(format!("the capped surface is not closed: {e}")))?;
+    let closed = mesh_geometry::ClosedSurface::with_hollows(
+        vertices,
+        triangles,
+        surface.patch_names().to_vec(),
+    )
+    .map_err(|e| invalid(format!("the capped surface is not closed: {e}")))?;
     Ok((closed, new_patches, report))
 }

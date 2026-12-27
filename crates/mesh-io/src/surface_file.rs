@@ -12,7 +12,9 @@
 //!
 //! - `/VTKHDF` attributes `Type` (`PolyData`), `murmelcraft_surface`
 //!   (major version 1), and the source STL's `stl_sha256`, `stl_name`,
-//!   `stl_format` when present;
+//!   `stl_format` when present, the unit of the points (`length_unit`: `mm`,
+//!   `cm`, `m` or `in`) and `step_sha256` of a surface cut from a STEP file,
+//!   which is in metres;
 //! - `NumberOfPoints`, `Points [n, 3]`;
 //! - `Polygons`: `NumberOfCells`, `NumberOfConnectivityIds`, `Offsets`,
 //!   `Connectivity`, one partition of triangles in the STL's facet order;
@@ -33,8 +35,13 @@
 //!   `edge_reason` (i16, the reason code; -1 on a facet);
 //! - `FieldData/feature_settings` and `small_features`: one JSON string
 //!   each.
+//!
+//! A healed surface of either version holds `FieldData/heal_log`, the
+//! repairs done on it as one JSON string (HEAL-08, HEAL-14).
 
 use std::collections::BTreeSet;
+
+use mesh_core::units::Units;
 
 use crate::handoff::{Patch, PatchRole, handoff_name};
 use crate::hdf5::{Element, H5File};
@@ -56,6 +63,10 @@ pub struct SurfaceFile {
     pub stl_sha256: Option<String>,
     pub stl_name: Option<String>,
     pub stl_format: Option<String>,
+    /// The unit of the points: `length_unit` where the file says it, metres
+    /// for a surface cut from a STEP file (`step_sha256`), else unsaid: then
+    /// millimetres are taken, as for the STL it came from.
+    pub units: Option<Units>,
     pub points: Vec<[f64; 3]>,
     /// Corner indices of each facet, wound outward, in the STL's order.
     pub triangles: Vec<[usize; 3]>,
@@ -66,6 +77,8 @@ pub struct SurfaceFile {
     pub patch_colors: Option<Vec<String>>,
     /// The feature lines of a 1.1 file.
     pub features: Option<FeatureLines>,
+    /// The repairs done on the surface (JSON, HEAL-08), when recorded.
+    pub heal_log: Option<String>,
 }
 
 /// The feature lines of a surface file 1.1 (FE-07), as stored.
@@ -402,18 +415,31 @@ pub fn read(data: &[u8]) -> Result<SurfaceFile, SurfaceFileError> {
     } else {
         None
     };
+    let units = match text("length_unit")? {
+        Some(name) => match Units::of(&name) {
+            Some(u) => Some(u),
+            None => {
+                return fail(format!(
+                    "the length unit of the file is {name:?}; KoflCraft knows mm, cm, m and in"
+                ));
+            }
+        },
+        None => text("step_sha256")?.map(|_| Units::Metres),
+    };
     Ok(SurfaceFile {
         format_version,
         writer_version: text("murmelcraft_version")?,
         stl_sha256: text("stl_sha256")?,
         stl_name: text("stl_name")?,
         stl_format: text("stl_format")?,
+        units,
         points,
         triangles,
         facet_patch,
         patches: kept,
         patch_colors,
         features,
+        heal_log: Some(text_field("heal_log")?).filter(|t| !t.is_empty()),
     })
 }
 
@@ -469,6 +495,9 @@ pub fn write(
         if let Some(v) = value.as_ref().filter(|v| !v.is_empty()) {
             h.attr_str(vtk, key, v);
         }
+    }
+    if let Some(u) = file.units {
+        h.attr_str(vtk, "length_unit", u.name());
     }
     let number_of_points = h.dataset(vtk, "NumberOfPoints", Element::I64, &[1]);
     let points = h.dataset(vtk, "Points", Element::F64, &[n as u64, 3]);
@@ -539,6 +568,9 @@ pub fn write(
         ] {
             strings.push(h.var_strings(field_data, name, std::slice::from_ref(text)));
         }
+    }
+    if let Some(log) = file.heal_log.as_ref().filter(|t| !t.is_empty()) {
+        strings.push(h.var_strings(field_data, "heal_log", std::slice::from_ref(log)));
     }
     let mut w = h.write(out)?;
     w.begin(number_of_points)?;

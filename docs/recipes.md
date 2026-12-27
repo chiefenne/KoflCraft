@@ -14,8 +14,9 @@ its gallery entry.
 
 | Page | What it covers | Recipes |
 |---|---|---|
-| [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft, let KoflCraft propose the blocks of a pipe and confirm them, take over an ICEM CFD blocking | 37, 44b, 48, 71, 76, 176, 232 |
-| [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates, give a rotor its own cell zone, mesh a STEP part on its exact faces | 30, 57, 60, 62, 64, 70, 146, STEP |
+| [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft, let KoflCraft propose the blocks of a pipe and confirm them, take over an ICEM CFD blocking | 37, 44b, 48, 71, 76, 176, 232, 293 |
+| [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates, give a rotor its own cell zone, mesh a fluid and a solid in one mesh, see how the bodies of a STEP assembly touch and mesh them as regions, mesh a heat exchanger with its materials, mesh a STEP part on its exact faces | 30, 57, 60, 62, 64, 70, 146, 247, 249, 252, 254, 290, STEP |
+| [Porous structures](recipes/porous.md) | make a TPMS or honeycomb unit cell and read its numbers; join a structure into a housing; let walls and cells change across the part | 237, 243, 271 |
 | [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report, hand over between two mesh files, change the whole mesh at an event, move a body in a mesh file of any geometry, let KoflCraft choose the meshes of a cycle | 134, 134b, 134c, 134d, 136, 136b, 140, 144 |
 
 ## All recipes by number
@@ -41,6 +42,7 @@ its gallery entry.
 | 136b | [Change the whole mesh at an event](recipes/motion.md#motion-polyhedral) | [Meshes that move](recipes/motion.md) |
 | 140 | [Move a body in a mesh file of any geometry](recipes/motion.md#motion-mesh-file) | [Meshes that move](recipes/motion.md) |
 | 144 | [Let KoflCraft choose the meshes of a cycle](recipes/motion.md#motion-plan) | [Meshes that move](recipes/motion.md) |
+| 307 | [Close a valve](recipes/motion.md#motion-close) | [Meshes that move](recipes/motion.md) |
 | 146 | [Give a rotor its own cell zone](recipes/polyhedral.md#zones) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
 | 176 | [Let KoflCraft propose the blocks of a pipe, look, confirm](recipes/block.md#propose-blocks) | [Block-structured meshes](recipes/block.md) |
 | 180 | [Block a coil or a ring that has no opening](recipes/block.md#propose-coil) | [Block-structured meshes](recipes/block.md) |
@@ -56,3 +58,18 @@ its gallery entry.
 | 213 | [See how the cells of a revolved stretch were graded along its axis](recipes/block.md#propose-graded-stretch) | [Block-structured meshes](recipes/block.md) |
 | 214 | [See how the cells of a revolved stretch were graded across its axis](recipes/block.md#propose-graded-across) | [Block-structured meshes](recipes/block.md) |
 | 232 | [Take over an ICEM CFD blocking](recipes/block.md#icem-import) | [Block-structured meshes](recipes/block.md) |
+| 234 | [Connect ready-made meshes of a machine's parts (a whole turbine)](recipes/block.md#mesh-connect) | [Block-structured meshes](recipes/block.md) |
+| 237 | [Make a TPMS or honeycomb unit cell and read its numbers](recipes/porous.md#porous-cell) | [Porous structures](recipes/porous.md) |
+| 242 | [Mesh a finned pipe with water, metal and air, and solve it](recipes/block.md#finned-pipe-cht) | [Block-structured meshes](recipes/block.md) |
+| 243 | [Join a structure into a housing](recipes/porous.md#porous-housing) | [Porous structures](recipes/porous.md) |
+| 247 | [Mesh a fluid and a solid in one mesh](recipes/polyhedral.md#domains) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 249 | [See how the bodies of a STEP assembly touch](recipes/polyhedral.md#bodies) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 252 | [Mesh a STEP assembly of solids and fluids](recipes/polyhedral.md#assembly) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 253 | [Mesh the flow inside a housing drawn as metal](recipes/polyhedral.md#flow-space) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 254 | [Mesh a shell and tube heat exchanger with its materials](recipes/polyhedral.md#heat-exchanger) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 256 | [Mesh the air side and the water side of an assembly](recipes/polyhedral.md#flow-assembly) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 259 | [Set kinds and materials of an assembly with the table of regions](recipes/polyhedral.md#region-table) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 271 | [Let walls and cells change across the part](recipes/porous.md#porous-grading) | [Porous structures](recipes/porous.md) |
+| 290 | [Keep the wall layers when you refine the inside](recipes/polyhedral.md#same-layers) | [Polyhedral and layered meshes](recipes/polyhedral.md) |
+| 293 | [Block a round T-junction from its STL](recipes/block.md#tee-proposed) | [Block-structured meshes](recipes/block.md) |
+| 302 | [Repair a broken STL and mesh it](recipes/polyhedral.md#heal) | [Polyhedral and layered meshes](recipes/polyhedral.md) |

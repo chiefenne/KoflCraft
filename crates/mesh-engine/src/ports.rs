@@ -20,9 +20,7 @@ use mesh_core::geometry::Vec3;
 use serde::Serialize;
 
 use crate::artifact::point;
-use crate::patches::{
-    PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap, PatchRole, PatchSurface,
-};
+use crate::patches::{PATCH_MAP_FORMAT, PatchDef, PatchMap, PatchRole, PatchSurface, version_of};
 use crate::{EngineError, ErrorCode};
 
 /// Default largest angle between a facet and the seed of its planar region.
@@ -276,7 +274,8 @@ impl PatchSurface {
         };
         let map = PatchMap {
             format: PATCH_MAP_FORMAT.into(),
-            format_version: PATCH_MAP_FORMAT_VERSION.into(),
+            format_version: version_of(&[], self.resolution).into(),
+            resolution: self.resolution,
             source_sha256: self.sha256.clone(),
             facet_count: self.facet_count(),
             patches: vec![

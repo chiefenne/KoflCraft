@@ -9,6 +9,7 @@ mod merge;
 pub mod opening_slab;
 mod polyhedral;
 pub(crate) mod shell;
+pub mod swept;
 mod symbolic;
 mod verify;
 mod volume_dual;
@@ -17,7 +18,8 @@ mod wall_seeds;
 mod yield_layers;
 pub use merge::{MAX_PARTS as MAX_MERGED_PARTS, MergeStats};
 pub use volume_dual::{
-    CrackStats, Scaffold, build_volume_dual, build_volume_dual_hex, crack_shells, prism_sectors,
+    CrackStats, Scaffold, WallLift, build_volume_dual, build_volume_dual_hex, crack_shells,
+    prism_sectors,
 };
 pub use voronoi_core::{
     DEFAULT_LLOYD_ITERATIONS, VoronoiOptions, VoronoiStats, WallJoin, build_voronoi_core,
@@ -27,11 +29,12 @@ use mesh_core::geometry::Vec3;
 use mesh_geometry::ClosedSurface;
 use std::collections::{BTreeMap, BTreeSet};
 
-pub use polyhedral::Polyhedron;
+pub use polyhedral::{Face, Faces, MOST_POINTS, Polyhedron};
 pub use shell::{PlanarShell, ShellStats, imprint_planar_shell};
 pub use verify::{FaceKey, KeyHasher, KeyMap, KeySet, Measurements};
 pub use yield_layers::{YieldPlane, extrude as extrude_yielding, shorten as shorten_yielding};
 
+#[derive(Clone)]
 pub enum Element {
     Tet([usize; 4]),
     Wedge([usize; 6]),
@@ -49,7 +52,7 @@ impl Element {
 
     pub(crate) fn faces(&self) -> Vec<Vec<usize>> {
         match *self {
-            Self::Polyhedron(ref p) => p.faces.clone(),
+            Self::Polyhedron(ref p) => p.faces.to_vecs(),
             Self::Tet([a, b, c, d]) => {
                 vec![vec![a, c, b], vec![a, b, d], vec![b, c, d], vec![c, a, d]]
             }
@@ -64,12 +67,14 @@ impl Element {
     }
 }
 
+#[derive(Clone)]
 pub struct Cell {
     pub element: Element,
     pub layer: usize,
     pub region: usize,
 }
 
+#[derive(Clone)]
 pub struct BoundaryFace {
     pub nodes: Vec<usize>,
     /// 1 inlet, 2 outlet (port caps), 3 and above: wall layers (see
@@ -77,6 +82,7 @@ pub struct BoundaryFace {
     pub patch: usize,
     pub owner: usize,
 }
+#[derive(Clone)]
 pub struct DuctMesh {
     pub points: Vec<Vec3>,
     pub cells: Vec<Cell>,

@@ -11,11 +11,12 @@
 
 use std::path::Path;
 
-use mesh_engine::ErrorCode;
 use mesh_engine::block::{self, TOPOLOGY_FORMAT, TopologyFile, VolumeAlgorithm};
 use mesh_engine::duct::{self, PatchMap};
+use mesh_engine::{ErrorCode, Resolution};
 use std::collections::BTreeMap;
 
+use mesh_engine::Units;
 use mesh_engine::fill::{self, RegionMesher};
 use mesh_engine::handoff::HandoffFormat;
 use mesh_engine::patches::{PatchRole, PatchSurface};
@@ -34,6 +35,9 @@ pub struct BuildInput {
     pub geometry: String,
     /// The new bundle directory.
     pub output: String,
+    /// The one space of a flow space file that holds several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     /// The patch map; default: `<name>.patches.json` or `patches.json`
     /// beside the geometry when it belongs to it, else the STL solid names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -53,6 +57,10 @@ pub struct BuildInput {
     /// Overrides `size.max`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_size: Option<f64>,
+    /// Overrides `units`: the unit of an STL's numbers and of the lengths
+    /// of the settings, `min_size` and `max_size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<Units>,
     /// Overrides `output.handoff`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handoff: Option<HandoffFormat>,
@@ -68,6 +76,10 @@ pub struct BuildInput {
     /// `blocks.svg`, `proposal.json`; `block.propose`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<bool>,
+    /// Overrides `resolution` of the settings: how finely the faces of a
+    /// STEP file are cut into the start mesh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
     /// A proposed blocking as the geometry: the person has looked at its
     /// picture and confirms it, so it is gridded (BS-30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -81,6 +93,9 @@ pub(crate) struct Prepared {
     /// Where the patch map came from.
     pub patches_from: String,
     pub resolved: Resolved,
+    /// The repairs without which the surface could not be meshed; `stl` is
+    /// then the healed surface file.
+    pub healed: Option<Value>,
 }
 
 pub(crate) fn has_extension(path: &str, extension: &str) -> bool {
@@ -89,13 +104,15 @@ pub(crate) fn has_extension(path: &str, extension: &str) -> bool {
         .is_some_and(|e| e.eq_ignore_ascii_case(extension))
 }
 
-/// A closed STL or a MurmelCraft surface file (`.vtkhdf`, facets and
-/// patches in one file).
+/// A closed STL, a MurmelCraft surface file (`.vtkhdf`, facets and patches
+/// in one file), a STEP file or the flow space of a part in one
+/// (`.flow.toml`).
 pub(crate) fn is_surface(path: &str) -> bool {
     has_extension(path, "stl")
         || has_extension(path, "vtkhdf")
         || has_extension(path, "step")
         || has_extension(path, "stp")
+        || crate::flow::is_flow_file(path)
 }
 
 /// A `.json` geometry is a block topology (or refused as one).
@@ -138,6 +155,16 @@ pub(crate) fn prepare_block(i: &BuildInput, ctx: &Context) -> Result<PreparedBlo
             "--patches",
             i.patches.is_some(),
             "its patches and their roles are set in the topology (kofl call block.set_patch)",
+        ),
+        (
+            "--space",
+            i.space.is_some(),
+            "it names one space of a flow space file (.flow.toml)",
+        ),
+        (
+            "--resolution",
+            i.resolution.is_some(),
+            "it belongs to a STEP file as the geometry",
         ),
         ("--level", i.level.is_some(), counts),
         ("--min-size", i.min_size.is_some(), counts),
@@ -185,7 +212,10 @@ pub(crate) fn prepare_block(i: &BuildInput, ctx: &Context) -> Result<PreparedBlo
     if i.gmsh.is_some() {
         s.output.gmsh = i.gmsh;
     }
-    let resolved = settings::resolve_block(&s)?;
+    if i.units.is_some() {
+        s.units = i.units;
+    }
+    let resolved = settings::resolve_block(&s, file.units)?;
     Ok(PreparedBlock { file, resolved })
 }
 
@@ -276,7 +306,13 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
     let mut settings = r.settings.clone();
     let mut why = None;
     let mut algorithm = r.algorithm.clone();
-    if r.defaulted && !block::has_wall(&p.file) {
+    if r.defaulted && block::laid_out_for_tfi(&p.file) {
+        algorithm = VolumeAlgorithm::Tfi;
+        settings.mesher.block = Some(algorithm.clone());
+        why = Some(
+            "the template lays its lines out for the interpolated grid (TFI), so the grid is not smoothed; name an algorithm in mesher.block for another".to_string(),
+        );
+    } else if r.defaulted && !block::has_wall(&p.file) {
         // Without a wall the default grid has no wall spacing to keep:
         // smoothing only.
         algorithm = VolumeAlgorithm::Variational {
@@ -341,6 +377,7 @@ fn build_block(i: &BuildInput, ctx: &Context) -> Run {
         "output": i.output,
         "mesher": mesher,
         "patches": "the topology",
+        "units": {"geometry": r.units.name(), "from": if p.file.units.is_some() { "the topology" } else { "the settings, else metres" }, "mesh": "m"},
         "size_basis": {"from": "the topology: its cell counts and spacings (block.set_count, block.set_distribution)"},
         "settings": settings_file,
         "report": report,
@@ -426,26 +463,33 @@ fn check_roles(map: &PatchMap, from: &str, block: bool) -> Result<(), Diagnostic
 /// map beside the geometry that belongs to it, else the patches of the
 /// surface file or the STL solid names. Every patch needs a role, and the
 /// facets keep to the limit; a periodic pair only for the block proposal
-/// (`block`).
+/// (`block`). `resolution` is that of a STEP file: a map made at another
+/// one is refused, because it counts other facets.
 pub(crate) fn find_map(
     ctx: &Context,
     geometry: &str,
     patches: Option<&str>,
     stl: &[u8],
     block: bool,
+    resolution: Option<Resolution>,
 ) -> Result<(String, PatchMap), Diagnostic> {
+    mesh_engine::step_input::resolution_for(stl, resolution)?;
     let digest = settings::source_digest(stl)?;
     let (patches_from, map) = match patches {
         Some(path) => (path.to_string(), json_file::<PatchMap>(ctx, path)?),
         None => match sibling_map(ctx, geometry, &digest) {
             Some(found) => found,
-            None => match mesh_engine::surface::embedded_patch_map(stl)? {
+            None => match mesh_engine::surface::embedded_patch_map_at(stl, resolution)? {
                 Some(map) => (
-                    "the patches of the surface file".to_string(),
+                    if crate::flow::is_flow_file(geometry) {
+                        "the openings of the flow space file".to_string()
+                    } else {
+                        "the patches of the surface file".to_string()
+                    },
                     PatchMap::Map(map),
                 ),
                 None => {
-                    let surface = PatchSurface::import(stl, None)?;
+                    let surface = PatchSurface::import_at(stl, resolution, None)?;
                     let map = serde_json::to_value(surface.initial_map())
                         .and_then(serde_json::from_value::<PatchMap>)
                         .map_err(|e| Diagnostic::new("serialization_failed", e))?;
@@ -454,6 +498,19 @@ pub(crate) fn find_map(
             },
         },
     };
+    if let Some(asked) = resolution
+        && let made = map.resolution().unwrap_or_default()
+        && made != asked
+    {
+        return Err(Diagnostic::new(
+            "invalid_patch_map",
+            format!(
+                "{patches_from} counts the triangles of {geometry} at the resolution {}, and {} is asked for: make the patch map again at that resolution (`resolution` of kofl call patch.init, patch.propose or patch.detect_ports), or leave the resolution out",
+                made.words(),
+                asked.words()
+            ),
+        ));
+    }
     check_roles(&map, &patches_from, block)?;
     ctx.limit("source facets", map.facet_count(), |l| l.max_duct_facets)?;
     Ok((patches_from, map))
@@ -464,17 +521,77 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         return Err(Diagnostic::new(
             "invalid_arguments",
             format!(
-                "{}: kofl mesh reads a closed STL, a MurmelCraft surface file (.vtkhdf), a STEP file (.step, .stp) or a block topology (.json, written by block.template)",
+                "{}: kofl mesh reads a closed STL, a MurmelCraft surface file (.vtkhdf), a STEP file (.step, .stp), the flow space of a CAD part (.flow.toml, written by flow.propose) or a block topology (.json, written by block.template)",
                 i.geometry
             ),
         )
         .with_path(&i.geometry));
     }
-    let stl = ctx.read(&i.geometry)?;
-    let (patches_from, map) = find_map(ctx, &i.geometry, i.patches.as_deref(), &stl, false)?;
+    let mut stl = crate::flow::read_geometry(ctx, &i.geometry, i.space.as_deref())?;
+    // a broken surface: healed with its patches, or refused with the list
+    let mut healed = None;
+    if mesh_engine::heal::takes(&stl) {
+        let named = match &i.patches {
+            Some(path) => Some((path.clone(), json_file::<PatchMap>(ctx, path)?)),
+            None => sibling_map(ctx, &i.geometry, &settings::source_digest(&stl)?),
+        };
+        let map = match &named {
+            Some((_, PatchMap::Map(m))) => Some(m),
+            _ => None,
+        };
+        if let Some(h) = crate::heal::before_meshing(&i.geometry, &stl, map)? {
+            if let Some((path, PatchMap::Ports(_))) = &named {
+                return Err(Diagnostic::new(
+                    "invalid_patch_map",
+                    format!(
+                        "{} had to be repaired, and the port file {path} counts the triangles it had before: repair it first (kofl heal {} NEW.vtkhdf) and find the ports of the new file",
+                        i.geometry, i.geometry
+                    ),
+                )
+                .with_path(path));
+            }
+            stl = h.file;
+            healed = Some((h.log, named.map(|(path, _)| path)));
+        }
+    }
     let mut s: MeshSettings = match &i.settings {
         Some(path) => json_file(ctx, path)?,
         None => MeshSettings::default(),
+    };
+    let (mut patches_from, map) = find_map(
+        ctx,
+        &i.geometry,
+        // the healed surface has the patches of its map in it
+        i.patches.as_deref().filter(|_| healed.is_none()),
+        &stl,
+        false,
+        i.resolution.or(s.resolution),
+    )
+    .map_err(|e| match &healed {
+        // the patch tools refuse the broken file, so the way to a role
+        // goes through the healed one
+        Some(_) if e.name == "invalid_patch_map" => Diagnostic::new(
+            e.name,
+            format!(
+                "{} needed the safe repairs, and {}. Save the repaired surface first: kofl heal {} NEW.vtkhdf; then set the roles on NEW.vtkhdf and mesh it",
+                i.geometry, e.message, i.geometry
+            ),
+        ),
+        _ => e,
+    })?;
+    let healed = healed.map(|(log, path)| {
+        patches_from = path.unwrap_or_else(|| "the patches of the surface".to_string());
+        log
+    });
+    // written out: a STEP file has one, whoever chose it
+    s.resolution =
+        mesh_engine::step_input::is_step(&stl).then(|| map.resolution().unwrap_or_default());
+    let map = match map {
+        PatchMap::Map(m) => {
+            let better = mesh_engine::step_input::map_for_meshing(&stl, &m)?;
+            PatchMap::Map(better.unwrap_or(m))
+        }
+        ports => ports,
     };
     if i.level.is_some() {
         s.size.level = i.level;
@@ -514,6 +631,9 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
     if i.gmsh.is_some() {
         s.output.gmsh = i.gmsh;
     }
+    if i.units.is_some() {
+        s.units = i.units;
+    }
     let resolved = settings::resolve(&stl, &map, &s)?;
     ctx.limit("layers", resolved.partition.layers, |l| l.max_duct_layers)?;
     Ok(Prepared {
@@ -521,7 +641,39 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
         map,
         patches_from,
         resolved,
+        healed,
     })
+}
+
+/// The unit a build took for the geometry and how large the part is with
+/// it, in words: a part that is 1000 times too large shows here.
+fn units_json(p: &Prepared) -> Result<Value, Diagnostic> {
+    let (units, from) = (p.resolved.units, p.resolved.units_from);
+    let (surface, _) = mesh_engine::surface::import_closed_at(&p.stl, p.map.resolution(), None)?;
+    let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+    for v in surface.vertices() {
+        for (k, x) in [v.x, v.y, v.z].into_iter().enumerate() {
+            lo[k] = lo[k].min(x);
+            hi[k] = hi[k].max(x);
+        }
+    }
+    let size = [0, 1, 2].map(|k| (hi[k] - lo[k]) * units.metres());
+    let mut json = json!({
+        "geometry": units.name(),
+        "from": from,
+        "mesh": "m",
+        "size": size,
+    });
+    if units != Units::Metres || from != "the file" {
+        json["note"] = json!(format!(
+            "The numbers of the geometry and the lengths of the settings are taken as {} ({from}), so the part is {:.4} x {:.4} x {:.4} m; the mesh for FoehnCraft is in metres. If that is not its size, name the unit: kofl mesh ... --units mm, cm, m or in (units in the settings).",
+            units.name(),
+            size[0],
+            size[1],
+            size[2]
+        ));
+    }
+    Ok(json)
 }
 
 /// What a build made: the mesher's report, which mesher made the mesh
@@ -597,6 +749,29 @@ fn polyhedral(
         p.resolved.handoff,
         p.resolved.extra,
     )?)
+}
+
+/// A sentence that names the groups of regions that touch nowhere
+/// (`domains.groups` of the report), or `None` where all regions hang
+/// together.
+fn apart(report: &Value) -> Option<String> {
+    let groups = report.pointer("/domains/groups")?.as_array()?;
+    if groups.len() < 2 {
+        return None;
+    }
+    let names: Vec<String> = (groups.iter())
+        .map(|g| {
+            let of: Vec<&str> = (g.as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .collect();
+            format!("({})", of.join(", "))
+        })
+        .collect();
+    Some(format!(
+        "The mesh holds {} groups of regions that touch nowhere: {}. If two of them should touch, a part between them is left out or there is a gap between their bodies (kofl call domain.bodies lists the bodies and how they touch).",
+        names.len(),
+        names.join(", ")
+    ))
 }
 
 /// The wall tolerance a build tightened (the scaffold of a polyhedral
@@ -821,6 +996,21 @@ pub(crate) fn proposes(i: &BuildInput, ctx: &Context) -> Result<bool, Diagnostic
     Ok(block)
 }
 
+/// A failed mesh of a surface that crosses itself says so, with the
+/// repair: that is the likely reason.
+fn crossed(e: Diagnostic, p: &Prepared, geometry: &str) -> Diagnostic {
+    match mesh_engine::heal::crossings(&p.stl) {
+        Some(where_) => {
+            let message = format!(
+                "{}. One reason can be that {where_}: kofl heal {geometry} NEW.vtkhdf --all cuts it there",
+                e.message.trim_end_matches('.')
+            );
+            Diagnostic { message, ..e }
+        }
+        None => e,
+    }
+}
+
 pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let i: BuildInput = decode(input)?;
     if is_topology(&i.geometry) {
@@ -844,9 +1034,11 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
                 plan,
             }
         }
-        Some(opts) => auto(&p, opts, &i.geometry, &dir, &name)?,
+        Some(opts) => {
+            auto(&p, opts, &i.geometry, &dir, &name).map_err(|e| crossed(e, &p, &i.geometry))?
+        }
         None => Built {
-            report: polyhedral(&p, &dir, &name)?,
+            report: polyhedral(&p, &dir, &name).map_err(|e| crossed(e, &p, &i.geometry))?,
             mesher: json!({"default": "polyhedral", "made": "polyhedral everywhere"}),
             plan: None,
         },
@@ -855,8 +1047,13 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let mut size_basis = p.resolved.size_basis.clone();
     // a wall remeshed with a tighter tolerance: settings.json keeps the
     // tolerance used, so building with it gives the same mesh
+    // (of an assembly, where only the faces of single zones and patches
+    // were tightened: their tolerances by name)
     if let Some(w) = wall_tolerance(&built.report) {
-        settings.advanced.tolerance = w["used"].as_f64();
+        match serde_json::from_value(w["finer"].clone()) {
+            Ok(Some(finer)) => settings.advanced.tolerance_of = Some(finer),
+            _ => settings.advanced.tolerance = w["used"].as_f64(),
+        }
         size_basis["wall_tolerance"] = w.clone();
     }
     let mut files = Vec::new();
@@ -889,16 +1086,38 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
             p.resolved.handoff.file_name()
         )
     };
+    // regions in groups that touch nowhere are named, so that a gap
+    // between two bodies that was not meant shows
+    let next = match apart(&built.report) {
+        Some(note) => format!("{note} {next}"),
+        None => next,
+    };
     let mut result = json!({
         "schema_version": mesh_engine::SCHEMA_VERSION,
         "output": i.output,
         "mesher": built.mesher,
         "patches": p.patches_from,
         "size_basis": size_basis,
+        "units": units_json(&p)?,
         "settings": settings_file,
         "report": built.report,
         "next": next,
     });
+    if let Some(where_) = mesh_engine::heal::crossings(&p.stl) {
+        result["surface_note"] = json!(format!(
+            "{where_}. The mesh was made and passed its checks; kofl heal {} lists the places, and with NEW.vtkhdf --all cuts them.",
+            i.geometry
+        ));
+    }
+    // a surface that had to be healed: what was done, and the surface that
+    // was meshed beside its mesh
+    if let Some(repairs) = p.healed {
+        result["healed"] = json!({
+            "repairs": repairs,
+            "surface": write_into(ctx, &i.output, "healed.vtkhdf", &p.stl)?,
+            "note": format!("{} was not one closed shell; the safe repairs made it one and the mesh is of healed.vtkhdf. The file itself is as it was.", i.geometry),
+        });
+    }
     if let Some(plan) = built.plan {
         result["plan"] = json!({ "regions": plan.rows, "files": files });
     }

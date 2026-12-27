@@ -20,6 +20,15 @@ faces and vertices must be reconciled, and conservation checked, after
 construction (ALG-12). GPU papers that skip this report volume errors up to
 0.2 % (Liu et al. 2022): not acceptable here.
 
+## One ray does not say what is inside
+
+The nesting of closed shells was decided by the crossings of one skewed ray.
+A ray that runs into an edge meets both triangles there or, rounded, none, so
+the count is wrong by one: of 200 sound cavities in line with an edge of the
+body 116 were called inward, and `kofl mesh` turned or refused them. Ask the
+winding number (`mesh_query::Surface::inside`), which no edge fools and which
+holes only blur.
+
 ## A fine cell size does not mean a fine wall
 
 The polyhedral duct takes its wall from the volume scaffold, not from the
@@ -128,7 +137,7 @@ The exact determinants of the orientation predicates once built their expansions
 
 ## The facets of a surface of revolution are Delaunay ties
 
-Every planar facet of a CAD surface of revolution lies between two rings of the same count: a rectangle on a cylinder, an isosceles trapezoid on a cone or a flat annulus. Its four corners lie on one circle, so both diagonals are Delaunay edges, and the tetrahedralization picks one by the rounding of the coordinates, whatever the STL picked. Exact predicates make that pick consistent, not equal to the wall's. Three things went wrong on the engine chamber (research/flat-wall-recovery.md). First, a recovery that only splits made new ties with every split: halving a rectangle gives rectangles, and the valve stem was split down to 10⁻⁸ m. Second, a tetrahedron with both diagonals of one wall facet had no volume, and the flood put it inside. Third, a tetrahedron between matching rings of two parallel cones (valve and seat) also had no volume. When a wall made of facets fails in the recovery, look for ties before you look at the sizes. A flip that resolves a tie leaves the wall exact; a flip of every non-Delaunay pair changed the furnace mesh enough that its wall layers collided.
+Every planar facet of a CAD surface of revolution lies between two rings of the same count: a rectangle on a cylinder, an isosceles trapezoid on a cone or a flat annulus. Its four corners lie on one circle, so both diagonals are Delaunay edges, and the tetrahedralization picks one by the rounding of the coordinates, whatever the STL picked. Exact predicates make that pick consistent, not equal to the wall's. Three things went wrong on the engine chamber (research/flat-wall-recovery.md). First, a recovery that only splits made new ties with every split: halving a rectangle gives rectangles, and the valve stem was split down to 10⁻⁸ m. Second, a tetrahedron with both diagonals of one wall facet had no volume, and the flood put it inside. Third, a tetrahedron between matching rings of two parallel cones (valve and seat) also had no volume. When a wall made of facets fails in the recovery, look for ties before you look at the sizes. A flip that resolves a tie leaves the wall exact; a flip of every non-Delaunay pair changed the furnace mesh enough that its wall layers collided. A recovery that splits a missing edge must not split what the split leaves: the halves and the lines to the opposite corners are not Delaunay in the plane either, and on a box with two plates across it the splits fed each other up to the budget (2026-12-23). Flip those in the plane instead; they are the recovery's own triangles, so the wall's triangles stay.
 
 ## A closed curve or surface has its seam at both ends of its parameters
 

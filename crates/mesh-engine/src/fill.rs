@@ -20,6 +20,7 @@ use mesh_algorithms::fields::sweep::{self, CutCap, End, Side, SweepMesh, SweepOp
 use mesh_algorithms::remesh::ClosestSet;
 use mesh_algorithms::sizing::surface::Primitive;
 use mesh_core::geometry::Vec3;
+use mesh_core::units::Units;
 use mesh_io::handoff::{CellFaces, HandoffMesh, Patch, PatchRole};
 use serde_json::{Value, json};
 
@@ -1107,7 +1108,16 @@ pub fn write(
     dir: &crate::MeshDirectory,
     name: &std::ffi::OsStr,
 ) -> Result<(), EngineError> {
-    let json_report = serde_json::to_vec_pretty(report)
+    let mut report = report.clone();
+    let mut in_metres = None;
+    if extra.units != Units::Metres {
+        report["units"] = crate::duct::units_report(extra.units);
+        let mut m = mesh.clone();
+        m.scale(extra.units.metres());
+        in_metres = Some(m);
+    }
+    let mesh = in_metres.as_ref().unwrap_or(mesh);
+    let json_report = serde_json::to_vec_pretty(&report)
         .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
     let fail = crate::handoff::stream_error;
     let mut bundle = dir

@@ -4,8 +4,8 @@
 //! patches.
 //!
 //! ICEM CFD publishes no description of the `.blk` layout. The rules used
-//! here were read from the maintainer's own blocking files (Francis-99
-//! workshop: draft tube, runner, cone, distributor) and are written down
+//! here were read from the maintainer's own blocking files (the draft tube,
+//! runner, cone and distributor of a turbine) and are written down
 //! with their evidence in `research/icem-blk-format.md`; no ICEM CFD code
 //! or program was used (maintainer's card of 2026-12-19). Everything that
 //! is specific to ICEM CFD stays in this module; the topology it writes
@@ -43,7 +43,7 @@ use serde_json::{Value, json};
 
 use crate::block::{
     BlockFile, CurveFile, DistributionFile, EdgeFile, PatchFile, TOPOLOGY_FORMAT,
-    TOPOLOGY_FORMAT_VERSION, TopologyFile,
+    TOPOLOGY_PLAIN_VERSION, TopologyFile,
 };
 use crate::icem_curves;
 use crate::{EngineError, ErrorCode};
@@ -689,6 +689,8 @@ pub fn import(
                     vertices: [index[&from], index[&to]],
                     curve,
                     distribution: distribution.unwrap_or(DistributionFile::Uniform),
+                    way: None,
+                    must_pass: Vec::new(),
                 },
             );
         }
@@ -843,8 +845,9 @@ pub fn import(
     }
     let file = TopologyFile {
         format: TOPOLOGY_FORMAT.into(),
-        format_version: TOPOLOGY_FORMAT_VERSION.into(),
+        format_version: TOPOLOGY_PLAIN_VERSION.into(),
         vertices,
+        ties: Default::default(),
         edges: edges.into_values().collect(),
         blocks: blocks
             .iter()
@@ -852,6 +855,7 @@ pub fn import(
                 vertices: b.corners.map(|n| index[&n]),
                 cells: b.cells,
                 domain: b.family.to_lowercase(),
+                name: None,
             })
             .collect(),
         patches: patch_files,
@@ -860,7 +864,9 @@ pub fn import(
         interfaces: Vec::new(),
         revolutions: Vec::new(),
         reference: None,
+        zones: Vec::new(),
         proposal: None,
+        units: None,
         meshes: Vec::new(),
         exact: Vec::new(),
     };

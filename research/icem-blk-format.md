@@ -3,8 +3,8 @@
 Status: 2026-12-19, for `icem.import` (BS-37). ICEM CFD publishes no
 description of its `.blk` blocking file. The maintainer chose on a decision
 card (2026-12-19) to read the layout from their own files only: the
-blockings of the Francis-99 workshop geometry (draft tube, runner blade
-passage, runner cone, distributor at three loads), all written by ICEM CFD
+blockings of a turbine (draft tube, runner blade passage, runner cone,
+distributor at three loads), all written by ICEM CFD
 14.0 as text with CRLF line ends. No ICEM CFD program, code or library was
 used. Those files are not in the repository; the unit tests use a made-up
 blocking in the same layout. Every rule below names its evidence; a rule
@@ -20,7 +20,7 @@ per end) and scripts posted on CFD Online with
 | Section | Layout | Evidence |
 |---|---|---|
 | first line | `# blocking file written by ICEM CFD - version 14.0` | all 6 files |
-| `SURFACE_PARAMS n { name … }` | the surfaces, numbered from 0 in this order | node `- 10:u,v` on the draft tube's inlet lies on the 11th entry `srf.84.S1`, whose `.tin` family is `DT_INLET`; `- 16:` on `srf.02`, family `DT_OUTLET` |
+| `SURFACE_PARAMS n { name … }` | the surfaces, numbered from 0 in this order | node `- 10:u,v` on the draft tube's inlet lies on the 11th surface entry, whose `.tin` family is the tube's inlet family; `- 16:` on another entry, the outlet family |
 | `FAMILIES { name 1 }` | family names, numbered **from 1** | draft tube: the 30 blocks of family number 4 are the flow (`FLUID` is the 4th name); the file name's 3.64M matches their 3.57M cells |
 | `PREPOINTS n internal_ids { k x y z name }` | prescribed points, numbered from 0 | names match the `.tin`'s `prescribed_point … name` |
 | `COMPOSITE_CURVES n { id k … name { members } }` | composite curves by id with their member curves | member names match the `.tin`'s `define_curve … name` |
@@ -31,7 +31,7 @@ per end) and scripts posted on CFD Online with
 | `EDGE_RATIOS` row `a b spline n` + `n` rows `f flag` | an edge with ICEM's spline law and a table | 60 runner edges, all with the same 6 rows |
 | `DEFAULT_BUNCHING_LAW default 2` | edges without a law name use the default law (BiGeometric) | no row names another law besides `spline` |
 
-Units: none in the file; the Francis-99 files are in millimetres.
+Units: none in the file; the sample files are in millimetres.
 
 ## Not understood (reported, not used)
 
@@ -59,7 +59,7 @@ report. On the draft tube this gives inlet 5, outlet 5 and wall 24 faces,
 
 | Observation | Evidence | Handling |
 |---|---|---|
-| The entity field of a node on a surface can be negative (`-1`, `-2`) | `Runner_…-A.blk`, `Distributer_….blk` | ignored on surfaces; the surface comes from the `- s:u,v` suffix |
+| The entity field of a node on a surface can be negative (`-1`, `-2`) | the runner and distributor files | ignored on surfaces; the surface comes from the `- s:u,v` suffix |
 | Some surface nodes have no `- s:u,v` suffix | distributor | the node votes for no surface |
 | The intervals of a superblock are listed axis after axis, `n-1` for an axis of `n` vertices; their direction numbers differ within one axis (`10:5 1:14`); blank lines are not reliable | blade, distributor | read by count |
 | A block can carry a second `{ … }` list after its vertex list (a number per interval; meaning unknown) | blade block 15, distributor block 54 | skipped |
@@ -74,8 +74,8 @@ distributor: the blocks wrap around curved parts. `icem.import` still writes the
 | Record | Layout | Evidence |
 |---|---|---|
 | `EDGE_CURVES no_interpolate node_nums { a b 0 { 1 id 0 1 } … }` | the edge `a`–`b` follows the composite curve `id`; the numbers `0 1` are the same on every edge read (**guess:** the edge's own range, not a range on the curve) | blade: ids 920, 692, 117; every id is a composite curve of `COMPOSITE_CURVES` |
-| `.tin` `define_curve … name N` + `bspline` | `n,order,rational`; `n + order` knots; `n` control points `x,y,z[,w]` | `E_85.39.3.13`: 66 points, order 4 |
-| `.tin` `define_curve … name N` + `unstruct_curve n_points P n_edges E` | `P` points then `E` lines `i j`; read as a polyline in point order | distributor `STAY_VANE/SV15` |
+| `.tin` `define_curve … name N` + `bspline` | `n,order,rational`; `n + order` knots; `n` control points `x,y,z[,w]` | one curve of 66 points, order 4 |
+| `.tin` `define_curve … name N` + `unstruct_curve n_points P n_edges E` | `P` points then `E` lines `i j`; read as a polyline in point order | a vane curve of the distributor |
 
 The import cuts the piece of the composite curve between the points nearest to the edge's two
 vertices (the short way round for a closed curve) and writes it as a spline edge with 7 points.

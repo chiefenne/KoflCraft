@@ -4,8 +4,9 @@
 //! too small for the mesh.
 //!
 //! The crate is shared by KoflCraft (the mesher) and MurmelCraft (the
-//! viewer), so both show and mesh the same lines (FE-13). It depends on
-//! no other crate of the workspace.
+//! viewer), so both show and mesh the same lines (FE-13). Of the workspace
+//! it depends only on `mesh-query`, the geometry queries FoehnCraft uses
+//! too.
 //!
 //! Three steps, each a plain function of the one before:
 //!
@@ -17,13 +18,13 @@
 //! 4. [`cap_gaps`]: a dead-end thin gap closed at its mouth.
 //!
 //! Before them, [`heal::check`] lists what is broken in a triangle soup
-//! (holes, non-manifold edges, inward shells, ...).
+//! (holes, non-manifold edges, inward shells, ...) and [`Healing`] repairs
+//! it, step by step with a log.
 //!
 //! Method notes and sources: `research/feature-lines.md`.
 #![forbid(unsafe_code)]
 
 mod arrange;
-mod bvh;
 mod cap;
 mod detect;
 pub mod fixtures;
@@ -31,8 +32,10 @@ mod gaps;
 pub mod heal;
 #[cfg(feature = "step")]
 pub mod heal_step;
+mod healing;
 mod intersect;
 mod propose;
+mod rays;
 pub mod repair;
 mod small;
 pub mod stored;
@@ -48,13 +51,14 @@ pub use gaps::{Funnel, FunnelOptions, GapOptions, GapWidth, funnels, ring_points
 pub use heal::{
     Control, Fill, HealError, HealItem, HealKind, HealOptions, HealReport, Repair, check,
 };
+pub use healing::{Healing, HealingError, TriangleSource};
 pub use propose::{
     Class, Mark, NarrowFace, Proposal, ProposeOptions, Reason, hand_marks, proposal_edge_lines,
     propose,
 };
 pub use repair::{
     Opening, RepairError, Repaired, fill_hole, flatten, flip, opening, orient_outward, remove,
-    remove_fin, remove_pieces, split_non_manifold, weld,
+    remove_fin, remove_flat, remove_pieces, split_non_manifold, weld,
 };
 pub use small::{Action, Kind, SizeZone, SmallFeature, SmallOptions, ZoneShape, small_features};
 pub use stored::{FeatureSettings, HealLog, HealLogEntry, StoredCap, StoredSmall};

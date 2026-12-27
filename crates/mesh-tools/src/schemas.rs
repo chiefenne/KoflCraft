@@ -9,8 +9,28 @@ pub(crate) fn point() -> Value {
     json!({ "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 })
 }
 
+/// Solid parts of a STEP file by name.
+pub(crate) fn parts() -> Value {
+    json!({"type": "array", "items": {"type": "string", "minLength": 1}})
+}
+
 pub(crate) fn path() -> Value {
     json!({ "type": "string", "minLength": 1, "description": "A file path, relative to the working directory (or the first write root of `kofl mcp`)" })
+}
+
+/// The resolution of a STEP file (FS-05).
+pub(crate) fn resolution() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "description": "How finely the faces of a STEP file are cut into triangles: a preset and own values instead of its; without it the normal resolution",
+        "properties": {
+            "preset": { "enum": ["coarse", "normal", "fine"] },
+            "chord": { "type": "number", "exclusiveMinimum": 0, "description": "Largest distance of a triangle from the exact face (m)" },
+            "angle_deg": { "type": "number", "minimum": 1, "maximum": 15, "description": "Largest turn over one triangle (degrees)" },
+            "max_edge": { "type": "number", "exclusiveMinimum": 0, "description": "Longest triangle edge (m)" }
+        }
+    })
 }
 
 pub(crate) fn mesh_config() -> Value {
@@ -274,8 +294,8 @@ pub(crate) fn patch_result() -> Value {
         "files": { "type": "array", "items": object_schema(json!({ "path": string, "blake3": digest })) },
         "change": input(json!({
             "facets_changed": {"type": "integer", "minimum": 0}, "created": names(), "removed": names(),
-            "unpaired": names()
-        }), &["unpaired"]),
+            "unpaired": names(), "zones": names(), "removed_zones": names()
+        }), &["unpaired", "zones", "removed_zones"]),
         "summary": patch_summary()
     }))
 }
@@ -418,9 +438,14 @@ pub(crate) fn bc_skeleton() -> Value {
         "name": name(), "role": role(), "foehncraft_type": {"type": ["string", "null"]},
         "todo": {"type": "array", "items": string}
     }));
+    let region = object_schema(json!({
+        "name": name(), "kind": {"enum": ["fluid", "solid", "porous"]}, "material": {"type": ["string", "null"]},
+        "todo": {"type": "array", "items": string}
+    }));
     object_schema(json!({
         "format": {"const": "koflcraft.bc-skeleton"}, "format_version": string,
         "case_format": string, "mesh": string, "output": string,
+        "regions": {"type": "array", "items": region},
         "files": { "type": "array", "items": object_schema(json!({ "path": string, "blake3": {"type": "string", "pattern": "^[a-f0-9]{64}$"} })) },
         "patches": {"type": "array", "items": patch},
         "needs_role": names()
@@ -552,6 +577,45 @@ pub(crate) fn block_template() -> Value {
             "trailing_edge_thickness",
         ],
     );
+    let angle = json!({"type": "number", "minimum": -360, "maximum": 360,
+                       "description": "Degrees from +x (downstream) towards +y"});
+    let equal_fins = input(
+        json!({"count": {"type": "integer", "minimum": 1, "maximum": 200}, "thickness": positive,
+               "length": positive, "first_angle": angle}),
+        &["first_angle"],
+    );
+    let fin = input(
+        json!({"angle": angle, "thickness": positive, "length": positive}),
+        &[],
+    );
+    let material = json!({"type": "string", "minLength": 1});
+    let finned = input(
+        json!({"template": {"const": "finned_pipe"},
+               "outer_diameter": positive, "wall_thickness": positive, "length": positive,
+               "fins": {"description": "`count` equal fins evenly round the pipe, or a list with an angle, a thickness and a length for each",
+                        "oneOf": [equal_fins, {"type": "array", "items": fin, "minItems": 1, "maxItems": 200}]},
+               "air_box": input(json!({"upstream": positive, "downstream": positive, "side": positive}), &[]),
+               "refine": {"type": "number", "minimum": 0.2, "maximum": 8, "default": 1,
+                          "description": "2 halves every cell of the section"},
+               "air_spacing": positive, "water_spacing": positive,
+               "growth": {"type": "number", "exclusiveMinimum": 1, "maximum": 2},
+               "wall_cells": count, "fin_cells": count, "length_cells": count,
+               "materials": input(json!({"water": material, "metal": material, "air": material}),
+                                  &["water", "metal", "air"]),
+               "separate_fins": {"type": "boolean", "default": false,
+                                 "description": "The zones `pipe`, `fin_1`, … in place of the one zone `metal`"}}),
+        &[
+            "refine",
+            "air_spacing",
+            "water_spacing",
+            "growth",
+            "wall_cells",
+            "fin_cells",
+            "length_cells",
+            "materials",
+            "separate_fins",
+        ],
+    );
     let corner_counts = |n: usize| {
         json!({"type": "array", "items": count, "minItems": n, "maxItems": n,
                "description": "Cells per corner: the side from corner i to corner j gets cells[i] + cells[j]"})
@@ -569,7 +633,7 @@ pub(crate) fn block_template() -> Value {
                "cells": corner_counts(4)}),
         &["corners"],
     );
-    json!({"oneOf": [channel, pipe, elbow, airfoil, multi, triangle, tetrahedron]})
+    json!({"oneOf": [channel, pipe, elbow, airfoil, multi, finned, triangle, tetrahedron]})
 }
 
 /// A block edge by its two vertex indices.
@@ -631,6 +695,70 @@ pub(crate) fn block_set_edge_curve() -> Value {
     )
 }
 
+/// The surface a tie or a way names.
+fn recipe_surface() -> Value {
+    json!({"type": "string", "minLength": 1, "description": "An STL or STEP surface of the topology"})
+}
+
+/// A line of a surface, numbered as `block.check` lists them.
+fn recipe_line() -> Value {
+    json!({"type": "integer", "minimum": 0,
+           "description": "STL crease number or STEP edge number, as block.check lists them under surface_edges"})
+}
+
+/// What a corner is tied to (format 1.3).
+pub(crate) fn block_tie() -> Value {
+    json!({"oneOf": [
+        input(json!({"on": {"const": "fixed"}, "surface": recipe_surface(),
+                     "at": {"type": "string", "enum": ["line_corner", "triangle_corner"],
+                            "description": "line_corner: where kept lines end or meet; triangle_corner: a corner of the STL's triangles"}}), &[]),
+        input(json!({"on": {"const": "line"}, "surface": recipe_surface(), "line": recipe_line()}), &[]),
+        input(json!({"on": {"const": "wall"}, "surface": recipe_surface()}), &[]),
+    ]})
+}
+
+/// How an edge finds its way (format 1.3).
+pub(crate) fn block_way() -> Value {
+    let pair = json!({"type": "array", "items": index(), "minItems": 2, "maxItems": 2});
+    json!({"oneOf": [
+        input(json!({"kind": {"const": "rule"}}), &[]),
+        input(json!({"kind": {"const": "line"}, "surface": recipe_surface(), "line": recipe_line(),
+                     "forward": {"type": "boolean", "description": "false: the other way round a closed line (default true)"}}),
+              &["forward"]),
+        input(json!({"kind": {"const": "shortest"}, "surface": recipe_surface()}), &[]),
+        input(json!({"kind": {"const": "plane_cut"}, "surface": recipe_surface(), "normal": point()}), &[]),
+        input(json!({"kind": {"const": "nearest"}, "surface": recipe_surface()}), &[]),
+        input(json!({"kind": {"const": "straight"}}), &[]),
+        input(json!({"kind": {"const": "mean_bend"},
+                     "of": {"type": "array", "items": pair, "minItems": 4, "maxItems": 4,
+                            "description": "The four edges whose mean bend the edge follows (an O-grid's inner edge)"}}), &[]),
+    ]})
+}
+
+pub(crate) fn block_set_tie() -> Value {
+    input(
+        json!({"topology": path(), "output": path(), "vertex": index(), "tie": block_tie()}),
+        &["tie"],
+    )
+}
+
+pub(crate) fn block_set_edge_way() -> Value {
+    input(
+        json!({"topology": path(), "output": path(), "edge": block_edge(), "way": block_way(),
+               "must_pass": {"type": "array", "items": point(),
+                             "description": "Points the way passes through, in order from the edge's first vertex"}}),
+        &["way", "must_pass"],
+    )
+}
+
+pub(crate) fn block_set_block_name() -> Value {
+    input(
+        json!({"topology": path(), "output": path(), "block": index(),
+               "name": {"type": "string", "minLength": 1}}),
+        &["name"],
+    )
+}
+
 pub(crate) fn block_move_vertex() -> Value {
     input(
         json!({"topology": path(), "output": path(), "vertex": {"type": "integer", "minimum": 0},
@@ -644,6 +772,28 @@ pub(crate) fn block_set_patch() -> Value {
         json!({"topology": path(), "output": path(), "name": {"type": "string"},
                "rename": name(), "role": role()}),
         &["rename", "role"],
+    )
+}
+
+pub(crate) fn block_set_zone() -> Value {
+    input(
+        json!({"topology": path(), "output": path(), "name": name(),
+               "kind": {"enum": ["fluid", "solid", "porous"]},
+               "material": {"type": "string", "minLength": 1},
+               "blocks": {"type": "array", "items": index(), "minItems": 1}}),
+        &["kind", "material", "blocks"],
+    )
+}
+
+pub(crate) fn block_set_faces() -> Value {
+    input(
+        json!({"topology": path(), "output": path(),
+               "faces": {"type": "array", "minItems": 1,
+                         "items": {"type": "array", "items": index(), "minItems": 4, "maxItems": 4},
+                         "description": "Boundary faces of blocks by their four corners, in any order and winding"},
+               "patch": name(), "role": role(),
+               "surface": {"type": "string", "description": "The surface the faces lie on (the grid is put onto it); absent: none"}}),
+        &["role", "surface"],
     )
 }
 
@@ -709,6 +859,16 @@ pub(crate) fn block_add_vertex() -> Value {
 pub(crate) fn block_remove_vertex() -> Value {
     input(
         json!({"topology": path(), "output": path(), "vertex": index()}),
+        &[],
+    )
+}
+
+pub(crate) fn block_weld_vertices() -> Value {
+    input(
+        json!({"topology": path(), "output": path(),
+               "pairs": {"type": "array", "minItems": 1,
+                         "items": {"type": "array", "items": index(), "minItems": 2, "maxItems": 2},
+                         "description": "Pairs [welded, kept]: the first vertex of each pair is put onto the second"}}),
         &[],
     )
 }
@@ -846,6 +1006,8 @@ pub(crate) fn motion_config() -> Value {
             "limits",
         ],
     );
+    let angle = json!({"type": "number", "minimum": 0});
+    let closed = input(json!({"from": angle, "to": angle}), &[]);
     let valve = input(
         json!({"case": {"const": "valve_in_pipe"}, "stem_radius": positive,
                "port_radius": positive, "valve_radius": positive, "pipe_radius": positive,
@@ -854,7 +1016,8 @@ pub(crate) fn motion_config() -> Value {
                "radial_cells": radial_four,
                "core_fraction": fraction, "port_cells": count, "gap_cells": count,
                "side_cells": count, "below_cells": count, "layers": layers,
-               "transfer": transfer, "alternate": alternate(&radial_four), "motion": law,
+               "transfer": transfer, "alternate": alternate(&radial_four),
+               "closed": closed, "motion": law,
                "period": positive, "overlap": {"type": "number", "minimum": 0},
                "certificate_step": positive, "event_step": positive, "limits": limits}),
         &[
@@ -877,6 +1040,7 @@ pub(crate) fn motion_config() -> Value {
             "layers",
             "transfer",
             "alternate",
+            "closed",
             "motion",
             "period",
             "overlap",
@@ -948,4 +1112,20 @@ pub(crate) fn motion_config() -> Value {
         ],
     );
     json!({"oneOf": [cylinder, valve, mesh, stl]})
+}
+
+/// A repair of `heal.repair`, as `heal.check` gives them in `choices`.
+pub(crate) fn heal_repair() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "repair": {"enum": ["weld", "remove", "flip", "orient_outward", "fill_hole",
+                                "split_non_manifold", "remove_fin", "remove_pieces", "flatten",
+                                "repair_intersections"]},
+            "tol": {"type": "number", "exclusiveMinimum": 0},
+            "fill": {"enum": ["flat", "smooth"]}
+        },
+        "required": ["repair"],
+        "additionalProperties": false
+    })
 }

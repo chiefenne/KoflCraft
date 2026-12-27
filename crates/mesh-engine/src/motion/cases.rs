@@ -56,6 +56,50 @@ pub struct Alternate<R> {
     pub core_fraction: Option<f64>,
 }
 
+/// The part of the cycle in which a valve is closed: from the angle `from`
+/// to the angle `to`, over the end of the period when `to` is the smaller
+/// one.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClosedRange {
+    pub from: f64,
+    pub to: f64,
+}
+
+impl ClosedRange {
+    /// Whether the valve is closed at `theta` (at `from` it is, at `to` it
+    /// is open again).
+    pub fn holds(&self, theta: f64) -> bool {
+        if self.from < self.to {
+            theta >= self.from && theta < self.to
+        } else {
+            theta >= self.from || theta < self.to
+        }
+    }
+
+    fn length(&self, period: f64) -> f64 {
+        (self.to - self.from).rem_euclid(period)
+    }
+}
+
+/// How far the law may move while the valve is closed, of its largest
+/// value.
+const AT_REST: f64 = 1e-12;
+
+/// The seal of a case: which faces are cut while the valve is closed.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SealCase {
+    pub name: &'static str,
+    pub closed: ClosedRange,
+    /// The cut runs through the layered zone between this band and the next
+    /// one outward.
+    pub band: usize,
+    /// The walls on the inner and the outer side of the cut.
+    pub patches: [&'static str; 2],
+    /// The regions on the two sides, each with a patch that lies in it.
+    pub regions: [(&'static str, &'static str); 2],
+}
+
 fn default_growth() -> f64 {
     1.5
 }
@@ -218,8 +262,15 @@ pub struct ValveInPipe {
     /// `radial_cells` and `core_fraction` of every second mesh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alternate: Option<Alternate<[usize; 4]>>,
+    /// The part of the cycle in which the valve is closed: the gap at
+    /// `lift_min` is cut along the edge of the port, and no gas passes
+    /// (stage KE3). Without it the valve only comes near its seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<ClosedRange>,
     /// The lift law; a table with `cubic_periodic` through twelve points
     /// of a raised cosine from `lift_min` (at 0) to `lift_max` when absent.
+    /// With `closed` a table with `monotone_cubic`: the raised cosine over
+    /// the open part, `lift_min` over the closed one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion: Option<MotionInput>,
     #[serde(default = "default_period")]
@@ -271,6 +322,8 @@ pub(crate) struct Case {
     pub transfer: TransferKind,
     /// `radial_cells` and `core_fraction` of the epochs 1, 3, ...
     pub alternate: Option<(Vec<usize>, f64)>,
+    /// The valve closes (`closed`).
+    pub seal: Option<SealCase>,
     pub patch_of: fn(StackFace) -> &'static str,
     /// Role of every patch, then the four lists.
     pub roles: Vec<(&'static str, PatchRole)>,
@@ -302,6 +355,38 @@ fn valve_patch(face: StackFace) -> &'static str {
         StackFace::Inner { band: 1, .. } => "valve_stem",
         _ => "valve_head",
     }
+}
+
+/// The closed part is a part of the cycle, and the valve rests in it: a
+/// gap that changes its height while no gas can leave it is no closed
+/// valve.
+fn closed_part(closed: ClosedRange, period: f64) -> Result<(), EngineError> {
+    let inside = |a: f64| a >= 0.0 && a < period;
+    if inside(closed.from) && inside(closed.to) && closed.from != closed.to {
+        Ok(())
+    } else {
+        Err(config_error(format!(
+            "closed: from ({}) and to ({}) must be two different angles from 0 to below the period {period}",
+            closed.from, closed.to
+        )))
+    }
+}
+
+fn at_rest(law: &Law, closed: ClosedRange, period: f64, step: f64) -> Result<(), EngineError> {
+    let length = closed.length(period);
+    let n = (length / step).ceil().max(1.0) as usize;
+    let rest = law.s(closed.from);
+    for i in 0..=n {
+        let theta = closed.from + length * i as f64 / n as f64;
+        let moved = (law.s(theta) - rest).abs();
+        if moved.is_nan() || moved > AT_REST * law.largest() {
+            return Err(config_error(format!(
+                "closed: the valve moves by {moved:e} m from {} to {theta} degrees; its law must rest while it is closed (a table with a flat part and `monotone_cubic`)",
+                closed.from
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn positive(value: f64, what: &str) -> Result<(), EngineError> {
@@ -430,6 +515,34 @@ impl MotionConfig {
                 if v.layers.is_none() && v.gap_cells.is_none() {
                     v.gap_cells = Some(DEFAULT_GAP_LAYERS);
                 }
+                if let (None, Some(closed)) = (&v.motion, v.closed) {
+                    // thirteen points over the open part, both ends at rest
+                    let n = 12;
+                    let open = v.period - closed.length(v.period);
+                    let mut knots: Vec<(f64, f64)> = (0..=n)
+                        .map(|k| {
+                            let part = k as f64 / n as f64;
+                            let rise = if k == 0 || k == n {
+                                0.0
+                            } else {
+                                0.5 * (1.0 - (std::f64::consts::TAU * part).cos())
+                            };
+                            let theta = if k == n {
+                                closed.from
+                            } else {
+                                (closed.to + open * part).rem_euclid(v.period)
+                            };
+                            (theta, v.lift_min + (v.lift_max - v.lift_min) * rise)
+                        })
+                        .collect();
+                    knots.sort_by(|a, b| a.0.total_cmp(&b.0));
+                    let (theta, s) = knots.into_iter().unzip();
+                    v.motion = Some(MotionInput::Table {
+                        theta,
+                        s,
+                        interpolation: Interpolation::MonotoneCubic,
+                    });
+                }
                 if v.motion.is_none() {
                     let n = 12;
                     let theta: Vec<f64> = (0..n).map(|k| v.period * k as f64 / n as f64).collect();
@@ -516,6 +629,7 @@ impl MotionConfig {
                             a.core_fraction.unwrap_or(c.core_fraction),
                         )
                     }),
+                    seal: None,
                     patch_of: cylinder_patch,
                     roles: vec![
                         ("head", PatchRole::Wall),
@@ -547,6 +661,9 @@ impl MotionConfig {
                     event_step: v.event_step,
                     limits: &v.limits,
                 })?;
+                if let Some(closed) = v.closed {
+                    closed_part(closed, v.period)?;
+                }
                 positive(v.stem_radius, "stem_radius")?;
                 positive(v.port_length, "port_length")?;
                 positive(v.head_thickness, "head_thickness")?;
@@ -561,7 +678,7 @@ impl MotionConfig {
                 }
                 if !(v.lift_min > 0.0 && v.lift_max >= v.lift_min && v.lift_max.is_finite()) {
                     return Err(config_error(
-                        "lift_min must be positive and lift_max not below it; a closed valve (lift 0) is not part of format 0.3",
+                        "lift_min must be positive and lift_max not below it; a valve that closes rests at lift_min (`closed`), its lift is never 0",
                     ));
                 }
                 if !(v.pipe_length.is_finite() && v.pipe_length > v.port_length + v.head_thickness)
@@ -576,6 +693,11 @@ impl MotionConfig {
                 let law = law
                     .to_file()
                     .map_err(|e| config_error(format!("motion: {e}")))?;
+                if let Some(closed) = v.closed {
+                    let law = Law::new(&law, v.period)
+                        .map_err(|e| config_error(format!("motion: {e}")))?;
+                    at_rest(&law, closed, v.period, v.event_step)?;
+                }
                 let seat = v.port_length;
                 Ok(Case {
                     name: "valve_in_pipe",
@@ -609,6 +731,15 @@ impl MotionConfig {
                             a.radial_cells.unwrap_or(v.radial_cells).to_vec(),
                             a.core_fraction.unwrap_or(v.core_fraction),
                         )
+                    }),
+                    seal: v.closed.map(|closed| SealCase {
+                        name: "seat",
+                        closed,
+                        // the edge of the port: the radius every mesh of the
+                        // cycle has a line of faces on
+                        band: 1,
+                        patches: ["seat_port", "seat_pipe"],
+                        regions: [("port", "inlet"), ("pipe", "outlet")],
                     }),
                     patch_of: valve_patch,
                     roles: vec![

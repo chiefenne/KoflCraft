@@ -18,7 +18,8 @@ tools (`kofl motion`) use `kofl mesh` meshes as their building blocks.
 Every tool works the same from the shell (`kofl call TOOL --input
 file.json`) and from an assistant over MCP (`kofl mcp`).
 
-Short command sequences are in the [recipes](recipes.md), pictures in the
+New to KoflCraft? The [quick start](quickstart.md) meshes a pipe junction
+step by step. Short command sequences are in the [recipes](recipes.md), pictures in the
 [gallery](gallery.md), every option in the reference pages linked below.
 
 **Keep this page current.** A pull request that adds, changes or removes a
@@ -49,12 +50,21 @@ route yet. **helper**: prepares input or checks.
 | Mesher auto | O-/H-grid hexahedra swept along pipes, polyhedra in boxes and junctions, joined at flat cuts | STL with inlet and outlet | `--mesher auto` (`--plan` previews) | opt-in |
 | Block-structured mesher | multi-block hexahedra; variational, elliptic or TFI grid; walls on cylinders, tori, STL or exact STEP faces | block topology `.json` | `block.template`, `block.*`, then `kofl mesh topo.json out` | opt-in |
 | &nbsp;&nbsp;proposed blocks (rough blocking) | a block topology proposed from the surface of a pipe-like part, with a picture and a report; gridded after your confirm | STL or `.vtkhdf` with inlet and outlet | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` (`block.propose`, `block.confirm`); to try it, the test kit `python3 tools/checks/rough_blocking.py` ([rough-blocking-test.md](rough-blocking-test.md)) | experimental |
+| &nbsp;&nbsp;several materials in one block mesh | fluids and solids (water, metal, air) as cell zones that share the faces of their contacts, each with kind and material | block topology with several `domain`s | `zones` in the topology or `block.set_zone`, then `kofl mesh topo.json out` | opt-in |
 | Sizes and grading | level, min/max size, local sizes at datum objects and regions; curvature and thin-gap sizing on its own | settings | `--level`, `grading.add/list/remove` | default (automatic sizes) |
 | Wall-layer options | layers that run into a wall or symmetry plane, yielding layers, layers along the flow at openings | settings | `layers.*` | opt-in |
 | Shells | zero-thickness baffles, plates, fins (two wall patches) | settings | `shell.add/list/remove` | opt-in |
 | Rotor/stator zones | two cell zones with a conformal interface (MRF or sliding) | settings | `zones` | opt-in |
-| Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` | helper |
+| Several regions (fluids and solids) | fluids, solids and porous bodies as cell zones of one polyhedral mesh that share the faces of their contacts, each with kind and material; layers in the fluids only | STL of the outer hull + settings | `domains` | opt-in |
+| Bodies of a STEP assembly | the solids of a STEP file joined on their CAD faces: every contact with its area, every closed space between them (a fluid) with volume and caps, what does not join | STEP | `domain.bodies` | helper (read only) |
+| Table of regions of a STEP assembly | one row per region (every solid, every closed space): kind, material, the suggested mesher with its reason (a fluid polyhedral with layers, a solid polyhedral, a thin solid swept prisms), interfaces; rows are changed by name and the answer carries the `domains.regions` list for `kofl mesh` | STEP | `domain.propose` | helper (read only); swept prisms are built for thin plates and tube walls |
+| Flow space of a CAD part | the space the fluid fills inside a part drawn as metal: openings with a rank and a reason, caps over them, straight ducts in front, leaks shown; kept in a TOML file beside the STEP file | STEP | `kofl flow find`, `propose`, `check`, then `kofl mesh PART.flow.toml OUT` | helper |
+| Flow spaces of an assembly | the same for several parts together: cut along their contact, every gap listed to close or to keep, several fluids by name (air side, water side), parts kept with kind and material | STEP | as above, with `--part` for some of the parts, `--gaps`, and `kofl mesh …` for all fluids in one mesh or `--space NAME` for one | helper |
+| STEP assembly as regions | the solids of a STEP file and the closed spaces between them as cell zones of one polyhedral mesh, the contacts found from the bodies and shared; a patch per cap and per body's outside; layers in the fluids only; kind and material of a region by its name | STEP with two or more solids | `kofl mesh part.step out` (no settings); `domains.regions` with `name`, `kind`, `material` for what the file does not say | automatic for such a file |
+| Patch and BC tools | patch maps (inlet, outlet, wall, symmetry), FoehnCraft case skeleton | STL | `patch.*`, `bc.skeleton` (also for a block topology, with its regions) | helper |
+| Heal tools | what is wrong with an STL or surface file (holes, crossings, duplicates, winding, loose pieces) and its repair into a new file; `kofl mesh` does the safe repairs itself | STL or surface file, broken or not | `kofl heal`, `heal.check`, `heal.repair` | helper; safe repairs auto in `kofl mesh` |
 | Feature line tools | which lines the mesh follows: detect, keep or relax, small features; stored in the surface file | STL + patch map, or surface file | `edge.detect/propose/set/list`, `feature.small` | helper |
+| Porous structures | TPMS lattices and straight-channel honeycombs as solid fields; a periodic unit cell as a closed STL with its numbers; a structure joined into an STL or STEP housing as one closed solid, with ports for one or two fluids; walls and cells that change across the part, cells round an axis, one type turning into another (no mesh yet) | `koflcraft.porous` (TOML) | `kofl porous new/inspect/cell/house/grade/body` | experimental |
 | Region proposal | where sweeps and blocks fit (skeleton, labels, picture) | STL + patch map | `regions.propose` | helper |
 | Moving meshes | motion bundle: one mesh per epoch, node weights, exact hand-overs | mesh files, or STL + settings | `kofl motion build/check/transfer` | experimental |
 | Checks | estimate before a build, replay of recorded calls | any build input | `kofl --check …`, `journal.replay` | helper |
@@ -77,16 +87,22 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | any closed STL, first look | `kofl mesh model.stl out` | polyhedral with layers meshes every closed volume; sizes come from the smallest opening |
 | bare STL without names | `patch.detect_ports` (two pipe ends) or `patch.propose` + `patch.set_role`, then `kofl mesh` | every patch needs a role |
 | sector of a bowl or a chamber round its axis, as a bare STL | `patch.propose`, `patch.set_role` for its flat ends, then `kofl mesh part.stl plan --mesher block --plan` | the two cut faces are found and proposed as symmetry planes, one patch each; the sector is blocked round its axis |
-| one passage of a vaned wheel (hub, shroud, one vane, straight or cambered and staggered, two cut faces through the axis that do not meet), as a bare STL | `patch.propose`, `patch.set_role` for the inlet and the outlet, `kofl mesh part.stl plan --mesher block --plan`, then `kofl mesh plan/blocks.json mesh --confirm` (with `output.full_part` in the settings for the whole wheel) | the two cut faces are found because the vane joins hub and shroud between them, and proposed as `periodic_1` and `periodic_2`, a pair turned about the axis; the passage is blocked as a stack from hub to shroud and written as one passage or as the wheel of turned copies; a made-up vane cambered up to 40° passes the gate, at 50° the cells are poor and at 60° it is not blocked |
+| one passage of a vaned wheel, axial or radial (hub and shroud straight, or curved from along the axis to outward; one vane, straight, cambered and staggered, or swept back; two cut faces that do not meet, planes through the axis or curved faces that follow a swept-back vane), as a bare STL | `patch.propose`, `patch.set_role` for the inlet and the outlet, `kofl mesh part.stl plan --mesher block --plan`, then `kofl mesh plan/blocks.json mesh --confirm` (with `output.full_part` in the settings for the whole wheel) | the two cut faces are found because the vane joins hub and shroud between them, and proposed as `periodic_1` and `periodic_2`, a pair turned about the axis; a radial wheel's outlet on its rim is offered as `opening_1`, as the vane does not stand on it; the passage is blocked as a stack from hub to shroud and written as one passage or as the wheel of turned copies; a made-up vane cambered up to 40° passes the gate, at 50° the cells are poor and at 60° it is not blocked; between the curved cut faces of a swept-back vane a sharp tail gets its own layout (`ring_h_swept_tail`, 21 blocks), whose cells stand square on the cut faces: a made-up vane swept back by up to 55° passes the gate, with wall layers too; at 60° the cut faces are not paired on that part; a nose swept back by 40° and more between cut faces that lean with it gets its own layout as well (`ring_h_swept_nose_tail`, 40 blocks, with the tail's layout behind): a second made-up vane swept back by 55° to 70° at its round nose passes the gate, with wall layers too |
 | half of a part of revolution (a tank, a chamber with a bowl, cut through its axis), as a bare STL | the same three commands | the one cut face is found and proposed as `symmetry`; the axis is found from the walls and the half is blocked round it through 180° |
 | sector or half of a ring (a ring chamber, a gallery: a part of revolution that does not reach its axis), as a bare STL | `patch.propose`, `patch.set_role` to make its two cut faces `symmetry`, then `kofl mesh part.stl plan --mesher block --plan` | the cut faces of a ring are not told from the ends of a bent pipe, so you name them; the ring is blocked round its axis, a round section with the O-grid |
 | surface with facet noise, narrow rings, chamfers or thin gaps (the build stops in the wall recovery) | `edge.propose`, look with `edge.list` and `feature.small`, mark with `edge.set`, then `kofl mesh prepared.vtkhdf` | the mesh follows only the kept lines; a blind gap narrower than a cell is capped at its mouth; another gap too thin for three cells stops the run by name; resolve it by hand with `feature.small` (`resolve`, `cell_size`) or relax it |
 | pipes with chambers (manifold, heat-exchanger tube side, tee, fork) | `kofl mesh model.stl plan --plan`, look at `plan.svg`, then `--mesher auto` | hexahedra along the flow in the pipes, polyhedra in the chambers |
+| finned pipe with water, metal and air (conjugate heat transfer) | `block.template` `finned_pipe` with `case`, then `kofl mesh pipe.json out` | three zones with exact contacts, periodic ends, the FoehnCraft case beside it ([details](block-mesher.md#finned-pipe)) |
 | classic shape: channel, pipe, elbow, airfoil, multi-element wing | `block.template`, then `kofl mesh topo.json out` | best hexahedra, full control of counts and spacing |
 | an ICEM CFD hexa blocking (`.blk` + `.tin`) | `icem.import`, then `kofl mesh topo.json out` | blocks, counts, bunching and patches taken over; edges straight for now |
-| one pipe from inlet to outlet as an STL (straight, bent, reducer, square to round, mitred duct), block-structured | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` | the blocks are proposed for you (O-grid or one block per section, broken at bends and changes of section) and checked on a trial grid; you confirm before the grid is built. A part with a junction, or a chamber off the pipe's axis, is only partly blocked: use auto |
+| ready-made meshes of a machine's parts (Fluent `.msh`: casing, one vane passage, one runner passage, draft tube) | `mesh.connect` with the parts, their copies round the axis, the rotating part and the interfaces (`join`: `imprint`, `sliding` or `patches`) | one mesh: passages copied and welded into rings, one zone per part; imprinted interfaces make one conformal mesh for `[[mrf]]`, sliding ones FoehnCraft's `[[sliding]]` pair, patches a pair whose faces need not match (recipe 234) |
+| one pipe from inlet to outlet as an STL (straight, bent, reducer, square to round, mitred duct), block-structured | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` | the blocks are proposed for you (O-grid or one block per section, broken at bends and changes of section) and checked on a trial grid; you confirm before the grid is built. A part with a junction other than a round T, or a chamber off the pipe's axis, is only partly blocked: use auto |
+| a round T-junction (a branch at a right angle to a straight pipe, sharp or rounded edge), whole or half with a symmetry plane, block-structured | the same commands as one pipe | 54 or 27 blocks from a template, found from the openings; everything else about a junction (steps, tapers, oblique branches, square pipes) is only partly blocked: use auto |
 | a pipe that steps out into a chamber on its axis and back (bends or a port on the axis at its ends), block-structured | the same commands as one pipe | the stretch along the axis with the steps is cut off at the ends of its straight pipes and blocked round its axis; the bends beyond are swept with the stretch's layout on the cut and welded to it: one grid, no patch at the cuts |
 | CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
+| CAD part drawn as metal (a housing, a valve body), flow inside it | `kofl flow propose part.step part.flow.toml`, correct names and roles, `kofl flow check`, `kofl mesh part.flow.toml out` | the fluid is found from the openings; caps, straight ducts in front of openings (`extend_mm`), holes closed with the role `wall`; the walls are the exact CAD faces |
+| CAD assembly drawn as metal (a heat exchanger, a valve), the flow between its parts | the same, then decide each `[[gap]]` (`close` or `keep`), and `kofl mesh part.flow.toml out` for all fluids in one mesh (a zone each) or with `--space NAME` for one of them | parts that touch are cut along their contact; one wall patch per part; the metal is left out |
+| the same assembly with its metal, for heat transfer (fluids and solids in one mesh) | `kofl flow propose part.step part.flow.toml --solids` (or `meshed = true` in the `[[solid]]` rows you want), set `material`, then `kofl mesh part.flow.toml out` | every space and every part switched on is a cell zone; shared faces where they touch; thin plates and tube walls as swept prisms where the row says `thin_prisms`; parts left out stay walls |
 | CAD part (STEP), block-structured | `step.inspect`, `block.set_surface` (kind `step`), `block.check`, `block.set_edges` | grid nodes on the exact CAD faces; small CAD edges relaxed |
 | baffles, plates, fins in the flow | polyhedral + `shell.add` | shells are in the polyhedral mesher only |
 | stirred tank, fan, rotor | polyhedral + `zones` | one rotor and one stator zone, conformal interface |
@@ -104,22 +120,39 @@ written out: edit it and run again with `--settings`). `--paraview` and
    wall cells of their width and layers that taper to 5 percent of it, and thin
    gaps get three cells across, are capped when they end blind and are
    narrower than a cell, or stop the run by name ([how](mesh.md#feature-lines-follow-only-the-lines-worth-keeping)).
+   Two walls that meet at 45° or less (the edge of a wedge, a plug on
+   its seat) are a gap that closes: the wall is meshed down to the
+   smallest size along the edge, and where the edge ends at an inlet or
+   outlet the rim of the opening is cut as fine and its wall layers thin
+   out with the wall. Nothing is to set for it.
    Use it when a surface with facet noise, narrow rings or chamfers stops
    in the wall recovery.
    A surface file prepared with the `edge.*` tools (or in MurmelCraft) is
    meshed with exactly its marks: [feature-lines.md](feature-lines.md).
    A STEP file is tessellated into a start mesh (the patch tools work on
-   it as on an STL); the wall is then remeshed onto the exact CAD faces,
+   it as on an STL) at the `resolution` you set, coarse, normal, fine or
+   own values; the wall is then remeshed onto the exact CAD faces,
    follows the sharp CAD edges and the edges between patches on their
    exact curves, and the report measures the wall against the exact faces
-   (`wall_deviation.measured_against`) ([how](mesh.md#step-files)).
+   (`wall_deviation.measured_against`) ([how](mesh.md#step-files)). The
+   wall corners that the cells add between the surface vertices (edge
+   middles, triangle centres) lie on the exact faces and edge curves as
+   well, in every layer row; `advanced.flat_wall_faces` leaves them on
+   the triangles.
 2. **Tet scaffold**: Delaunay tetrahedra with exact predicates, wall
-   recovered, refined toward the interior at the grading rate.
+   recovered, refined toward the interior at the grading rate. Beside
+   the wall the inner points are a little closer than the wall's own
+   (0.8 of a wall triangle's mean edge, 1.2 times its shortest edge
+   where the triangle is narrow), so that no inner point faces a dozen
+   wall points.
 3. **Core cells**: the median dual of the scaffold, a clipped Voronoi
    diagram, or octree cubes in the bulk.
 4. **Prism layers**: the wall is offset inward, one polygon prism per wall
    vertex and layer; then the full validation (cells that would be tangled
-   are split).
+   are split). Where a curved outer wall bulges into the fluid under a very
+   thin first layer, a column is cut into as few slices as the solver
+   needs (two to four in most cases); a wall shared with a meshed solid
+   keeps its polygon prisms.
 
 ```sh
 kofl mesh model.stl out                      # level coarse
@@ -175,15 +208,136 @@ is meshed as a surface of revolution inside the tet scaffold.
 `interface: internal` (MRF) makes interior faces; `patches` keeps two
 interface patches (sliding mesh).
 
+### Several regions: fluids and solids ([reference](mesh.md#several-regions-fluids-and-solids))
+
+`domains` names the regions of one model (a point inside each, kind
+`fluid`, `solid` or `porous`, a material name) and the contact surfaces
+between them (flat polygons or surfaces of revolution). The STL is the
+outer hull of all regions. The contacts go into the tet scaffold, so the
+cells of both sides share faces and points there. Wall layers grow in the
+fluids, also on a fluid's side of a contact with a solid, and never in a
+solid. `interface: internal` makes interior faces between the zones;
+`patches` keeps two interface patches per contact.
+
+For a STEP assembly, `kofl call domain.bodies` (input `{"file":
+"part.step"}`) is the first look: it joins the bodies on their CAD faces
+and lists the solids, the contacts between them with their areas, and the
+closed spaces between solids and caps, which are the fluids (`water`
+between `water_inlet` and `water_outlet`). Bodies that run into each other
+or do not close are listed as problems. `kofl call domain.propose` (the
+same input, with `size` and `regions` when wanted) is the second look:
+the table of regions, one row per cell zone with its kind, its material,
+the mesher suggested for it and the reason. A solid counts as thin when
+its measured thickness is under four cells of the largest size and under
+a quarter of its longest side; a thin solid that can be swept (a plate
+between two parallel planes, a tube wall between two cylinders about one
+axis) is suggested swept prisms (`mesher: thin_prisms`). `kofl mesh`
+builds them: three cells through the thickness over every point of one
+of the two large faces (a flat face of a plate, the outside of a tube
+wall), joined face by face to the cells around; the list under
+`settings` carries the mesher. A thin solid that
+cannot (a housing with nozzles, a tank) keeps polyhedra, and the reason
+names the CAD face in the way. The `settings` of the answer is the settings
+file of `kofl mesh`. A flow space file (`kofl flow propose`, version 1.3)
+holds the same table as its `[[solid]]` and `[[fluid]]` rows, with the
+mesher, the measured thickness and the reason; that is the file
+MurmelCraft shows and edits. `kofl mesh part.flow.toml out` builds from
+it: every solid row with `meshed = true` is a region of the same mesh as
+the fluids, with the kind, the material and the mesher of its row; a row
+with `meshed = false` (every row of a new proposal, unless it is made with
+`--solids`) leaves the part out, and its faces are walls of the fluid.
+Use this file when the CAD model has no caps over its openings; with caps
+drawn in the CAD program the STEP file alone will do.
+
+`kofl mesh part.step out` then meshes the assembly without `domains`
+settings: a STEP file with two or more solids, or with one solid and
+caps, is read as its joined bodies. Every solid is a `solid` zone named after its body, every closed
+space a `fluid` zone (`water` after its caps `water_inlet`, `water_outlet` or `water_outlet_a`; a second
+space of that word `water_2`; else `space_1`); every contact is meshed
+once on its exact CAD face and shared by the cells of both sides; each
+cap is a boundary patch with the role its name says, and the outside of
+every solid a wall patch `<body>_wall`. The wall layers grow on the
+fluid's side of the walls. A plate or a tube wall with `"mesher": "thin_prisms"` in
+`domains.regions` is built as swept prisms, three cells across whatever
+the cell size, and in more rows where the solid is long along its sweep
+(a row is at most 1.5 times as tall as the edges of its rim are long), so
+that the faces on its sides fit the cells of its neighbours
+([mesh.md](mesh.md#a-step-assembly-mesh-the-bodies)).
+Every zone holds the volume of its body in the CAD model within 0.2 %
+(`cad_volume` and `volume_error` of each zone in `mesh-evidence.json`);
+where a small round part or cap would miss that as its cells will hold
+it, its own faces are meshed finer and the others keep their triangles; `settings.json` of the
+run keeps what was used by the name of the zone or patch
+(`advanced.tolerance_of`), where it can be changed by hand
+([mesh.md](mesh.md#every-zone-against-its-cad-volume)). The
+report lists the swept solids under `swept_cells`. The side a tube wall is swept
+from is meshed with edges a little shorter along the axis, so that the
+other side, which carries the same triangles on another radius, is not
+squeezed alone (`start_edges` in `scaffold.build.swept_surfaces`). A tube
+through a swept plate stands on the strips of the plate's hole; its cells
+there are bricks with faces square to their neighbours, also where a
+strip is much narrower than its row is high. The fluid inside the tube
+pays for a swept plate with a few more steep cells where the tube passes
+through it (120 of 445,000 on the heat exchanger, about 20 without the
+sweep), so sweep a
+tube sheet for the cells in the sheet, not for those in the tubes. The corners of the cells on walls and
+contacts lie on the exact CAD faces
+([mesh.md](mesh.md#step-files)). The surface mesh that all bodies share is
+described in
+[research/assembly-surface-mesh.md](../research/assembly-surface-mesh.md).
+
+CAD files seldom say what a body is made of, and some hold a fluid as a
+solid body. `domains.regions` in the settings sets both by name, with
+`*` for any run of characters:
+
+```json
+{"domains": {"regions": [
+  {"name": "tube_*", "material": "copper"},
+  {"name": "water", "material": "water"},
+  {"name": "coolant", "kind": "fluid"}
+]}}
+```
+
+What an entry leaves out, and every region no entry names, keeps what
+the file says. `settings.json` of a run lists every region with its kind
+and material, ready to edit and pass back. A model with many small tubes
+is large at the default sizes: the heat exchanger of the fixtures gives
+777,000 cells in about ten minutes and needs 4.7 GB. For a first look
+start with larger `size.min`, `size.max` and `advanced.tolerance`, as
+recipe 254 does (under three minutes, 1.3 GB). `KOFL_TRACE=1` prints
+every stage of a build with its seconds and the memory the process
+holds.
+
 ### Block-structured mesher ([reference](block-mesher.md))
 
 Topology (`block.template`: `channel`, `pipe_ogrid`, `elbow`,
-`airfoil_cgrid`, `multi_element_airfoil`, `triangle`, `tetrahedron`) →
+`airfoil_cgrid`, `multi_element_airfoil`, `finned_pipe`, `triangle`,
+`tetrahedron`) →
 geometry (`block.set_surface` on a cylinder, torus, STL or STEP faces;
 `block.set_edges` keeps or relaxes CAD edges) → edits (`block.set_count`,
 `set_distribution`, `move_vertex`, `split_block`, `split_triangle`,
 `split_tet`, `optimize_layout`; `block.check` any time) → `kofl mesh
 topo.json out`.
+
+The blocking editor in MurmelCraft keeps its recipes in the same file
+(format 1.3): the tie of each corner, the way and must-pass points of each
+edge and block names, set with `block.set_tie`, `block.set_edge_way` and
+`block.set_block_name`. The grid does not read them, so they combine with
+every grid and tool here; a file without them stays at its version
+([reference](block-mesher.md#recipes-of-the-blocking-editor-format-13)). `block.check` checks
+each tied corner against its line, line corner or wall and warns under
+`ties` when one is off it; the editor snaps, casts its ray and cuts its
+sections on the same wall through the shared crate
+([reference](block-mesher.md#the-wall-of-the-blocking-editor)). It builds blocks the
+same way `kofl` reads them: from eight corners, by pulling, sweeping or
+extruding a face, by splitting a chain; new wall faces go to the patch
+named as their surface and the rest to `open`, and `block.set_faces` moves
+faces between patches by hand
+([reference](block-mesher.md#building-blocks-in-the-blocking-editor)). It
+connects blocks the same way: a bridge between two faces, a block in the
+corner between two faces that share an edge, one block in a gap closed by
+block edges all round, and one face welded onto another in one edit
+([reference](block-mesher.md#connecting-blocks-in-the-blocking-editor)).
 
 | Grid (`mesher.block.kind`) | What it does |
 |---|---|
@@ -364,7 +518,7 @@ role `symmetry`
 ([recipe 204](recipes/block.md#propose-ring-sector)).
 
 Not blocked yet, and said so in the picture, the report and the result:
-junctions, chambers off the axis of the pipes, bodies in the flow, half models of a duct (flow
+junctions other than a round T, chambers off the axis of the pipes, bodies in the flow, half models of a duct (flow
 through a part with one symmetry plane), a half model or a whole part
 whose walls are a surface of revolution for less than half when its axis
 is not named, a
@@ -448,6 +602,30 @@ region inside a part whose ends have no ring to cut at, and a solid sector.
 A passage of a vaned wheel whose two cut faces are a turned periodic pair, with an inlet, an outlet and one vane from hub to shroud, is blocked whole by `--plan` as one stack from hub to shroud: a ring round the vane and H blocks out to the inlet, the outlet and the cut faces, which keep the pair and match when turned ([the algorithm and its comparison](../research/automatic-rough-blocking.md#step-1c-part-7-the-vaned-passage-as-a-stack-the-algorithm), [how the proposal reads the passage](../research/automatic-rough-blocking.md#step-1c-part-8-the-proposal-reads-the-passage); the test part: [where it stopped before](../research/automatic-rough-blocking.md#step-1c-part-6-the-vaned-wheel-test-part-where-blocking-stops)).
 `patch.propose` pairs the cut faces of such a passage by itself, so from the bare surface only the inlet and the outlet are named; `--confirm` writes the passage, or with `output.full_part` the whole wheel, and FoehnCraft solves both to the same flow ([design note part 9](../research/automatic-rough-blocking.md#step-1c-part-9-the-patch-proposal-pairs-the-passage-and-foehncraft-solves-it)). A bent duct whose turning vane joins its floor and its ceiling between ends at a whole fraction of a turn would be read the same way: the note in `next` says what was proposed, and `patch.set_role` changes it.
 A cambered, staggered vane gets the layout of a vane in line with the passage turned with its nose: the ring's corners are found from the nose's direction (the wall's mean normal round the leading edge), the lines from the ring bend into the inlet, the outlet and the cut lines, and the smoother moves the two cut faces as one ([method, benchmark and camber sweep](../research/automatic-rough-blocking.md#step-1c-part-10-a-cambered-staggered-vane)). On the made-up test part a camber of 40° passes the gate and FoehnCraft gives the passage and the wheel the same flow; at 50° the gate passes, as it judges by the scaled Jacobian alone, but the cells grow by 21 from one to the next; at 60° the passage is not blocked.
+A radial wheel's passage, with the hub and the shroud curved from along the axis to outward and the outlet on the rim, is blocked by the same stack: the rim, a piece of a cylinder that the vane does not stand on, is proposed as an opening, the vane's sections at the hub and at the shroud are read just inside its two rims, as a faceted curved wall lies off the curve the stack measures with, and the ring's corners stand 45° from the nose's and the tail's direction at every station ([what stopped it and the comparison](../research/automatic-rough-blocking.md#step-1c-part-11-a-radial-wheel-passage-with-a-curved-hub-and-shroud)). On the made-up test part the gate passes (16 blocks, 3,072 cells, scaled Jacobian 0.66) and FoehnCraft gave the passage and the wheel of eight the same flow (on the grid of 768 cells it had before the span got its own count).
+
+A wheel with swept-back vanes, whose vane wraps further round the axis than one passage is wide, is cut along two curved faces that follow the vane. `patch.propose` finds them as a pair too: two faces that are not planes, have the same neighbours, do not meet and have the vane between them, the axis read from the walls of revolution they both end on, and one of them, turned by a whole fraction of a turn about that axis, lying on the other within 0.5 % of its size. They come out as `periodic_1` and `periodic_2` with the turn; only the inlet and the outlet are named by hand. The stack then reads the cut line at every station from the first cut face and lays its blocks between that line and its turned copy ([what stopped it, the rules and the sweep study](../research/automatic-rough-blocking.md#step-1c-part-12-a-swept-back-vane-between-curved-cut-faces)).
+
+With the ring and ten H blocks the lines from the ring arrive at the cut lines along the turn, so the cells there lean by about the vane's sweep. A vane with a sharp tail that is swept back between such cut faces therefore gets a layout of its own, by itself: `ring_h_swept_tail`, 21 blocks. The ring ends at the trailing edge, a wake line runs from the edge straight to the outlet, the lines behind the tail stand square on the cut faces, and the triangle this leaves behind the tail is filled by three blocks round a centre point ([the layout, the comparison and its limits](../research/automatic-rough-blocking.md#step-1c-part-14-a-layout-for-a-swept-tail)). The proposal names the layout it took and the others the passage can have under `alternatives`; to see another, choose it by name:
+
+```sh
+echo '{"mesher": {"layouts": {"0": "ring_h"}}}' > layout.json
+kofl mesh part.stl plan --mesher block --plan --settings layout.json
+```
+
+A layout the passage cannot have (a round tail, too little sweep) is refused with the reason and the layout the passage gets by itself, and a chosen layout that does not pass the gate is refused with the gate's number. On the made-up radial passage with the vane swept back by 45° the gate passes (21 blocks, 3,047 cells, scaled Jacobian 0.47, faces leaning at most 37.1°; the ring and ten H blocks: 0.43 and 54.0°), the two cut faces match node for node when turned, and `--confirm` writes the passage and the wheel of eight. The gate is good from 15° to 55° of sweep (0.47 to 0.70), where the ring and ten H blocks are flagged from 50° on; below 15° the passage keeps the ring and ten H blocks, and at 60° the cut faces are not paired on this part, because one of them runs into the rim without an edge. Not done yet: the flow of the passage and of the wheel was not compared in FoehnCraft for this part, a layout for a strongly swept vane with a round or cut-off tail, and a passage whose inlet reaches the axis.
+
+Ahead of a strongly swept nose the same trouble shows turned round: the lines from the ring to feet at the same place along both cut faces run nearly along the vane, and from about 55° the first grid folds beside the nose. A passage whose cut faces lean by 40° or more at the nose, with a sharp swept tail behind and room ahead of the nose, therefore gets the layout `ring_h_swept_nose_tail` by itself, 40 blocks: the tail's layout behind the nose, and ahead of it the nose's line square on both cut faces, a cross line further up the passage where the cut faces lean less, and between the two a triangle of three blocks round a centre point and a row of blocks set off by one ([the layout, the comparison and its limits](../research/automatic-rough-blocking.md#step-1c-part-15-a-layout-for-a-swept-nose)). On a second made-up radial passage, whose vane has a round nose and whose cut faces are planes at the inlet, the gate is good with the nose swept back by 55°, 60°, 65° and 70° (scaled Jacobian 0.45, 0.42, 0.46 and 0.45 in 4 to 9 s; with the layout of a swept tail it is flagged at 55° and the grid is still folded after a minute from 60° on), and with wall layers of a first height of 0.08 too (0.53, 0.50, 0.45 and 0.42). Below 40° the passage keeps the layout of a swept tail, which does as well there with 21 blocks. Not done yet: a nose ahead of a round or cut-off tail (the layout carries that of a swept tail), a vane that runs into the hub or the shroud through a fillet, and the flow on these grids in FoehnCraft.
+
+From hub to shroud a passage gets at least as many cells as it has from cut face to cut face past the vane (the two gaps and twice the ring), whatever its height beside the vane's length: 10 to 15 on the four test passages at the default level, where the cell size from the vane's perimeter alone gave 2 to 6. A wall spacing asked with `layers.first_height` (and `layers.growth`, 1.25 without) gives a passage wall layers on the vane, the hub and the shroud: the ring round the vane takes as many cells as grow from the first height through its thickness, the lines that leave the ring go on from its last cell up to the even size, and the edges from hub to shroud grow from the first height at both ends ([rules, comparison and numbers](../research/automatic-rough-blocking.md#step-1c-part-13-cells-from-hub-to-shroud-and-wall-layers-in-a-passage)). The proposal's region says what it got: `cells` (`span`, `across_ring`, `around_vane`, `cut_to_cut`) and `gate.wall_spacing` (`asked`, and the `median` and `largest` height of the trial grid's wall cells).
+
+```sh
+echo '{"layers": {"first_height": 0.04}}' > layers.json
+kofl mesh passage.stl plan --mesher block --plan --settings layers.json
+kofl mesh plan/blocks.json mesh --confirm
+```
+
+On the made-up radial passage a first height of 0.04 gives 24,640 cells (20 from hub to shroud, 5 across the ring), gate good with a scaled Jacobian of 0.59, wall cells 0.032 at the median and 0.046 at the tallest; the straight and the cambered vane with 0.03 are good too (0.81 and 0.51). The passage with the vane swept back by 45° is good with a first height of 0.08 too (24,384 cells, scaled Jacobian 0.51) since its tail has the layout of a swept tail; with the ring and ten H blocks it was flagged (0.34). What does not work yet: the vane's layers have to fit in the ring (5 % of the chord), so a first height above the ring's even cell gives layers on hub and shroud only; the cells along the vane do not start smaller beside thin layers; and the gate of a passage with layers takes 2 to 40 s (the swept one longest), as its trial grid has 10,000 to 30,000 cells.
 
 ### Patch and BC tools ([reference](tools.md))
 
@@ -469,6 +647,19 @@ patches ([periodic pairs](m2-stl.md#periodic-pairs)); a block topology carries a
 written mesh as FoehnCraft pairs it ([block
 pairs](block-mesher.md#periodic-pairs)).
 
+### Heal tools ([mesh.md](mesh.md#broken-surfaces))
+
+`heal.check` lists everything that is wrong with a surface, with place,
+number and the repairs to choose from; `heal.repair` writes a repaired
+copy: `safe` (points joined, duplicates out, wound outward), `all` (also
+fins and small loose pieces out, holes filled, crossings cut), or one
+repair for chosen `items`. `kofl heal` is the short form of both. They
+come before every other tool, because the patch, line and proposal tools
+take a closed surface only. The chain for a broken file: `kofl heal
+part.stl healed.vtkhdf --all`, then `patch.propose` or MurmelCraft for
+the roles, then `kofl mesh`. They read an STL or a surface file; a STEP
+file is not checked by them.
+
 ### Feature line tools ([reference](feature-lines.md))
 
 `edge.detect` finds the lines, `edge.propose` marks each keep or relax
@@ -483,12 +674,34 @@ gap cell, its zones with smaller cells and the cell sizes set by hand. Each run 
 fails) that names every small feature and line by number with what the
 mesh did there ([mesh.md](mesh.md#the-run-report)).
 
+### Porous structure tools ([reference](porous.md))
+
+`porous.new` writes a starter file (`tpms` or `honeycomb`), `porous.inspect`
+checks it and lists each zone (for honeycombs with the closed-form open
+frontal area, hydraulic diameter and geometric surface area), and
+`porous.cell` writes a zone's periodic unit cell as a closed STL with a
+report (solid fraction, wetted area, hydraulic diameter, a sheet's
+measured wall, a honeycomb's measured numbers beside the closed forms).
+`porous.house` puts a structure into a housing (STL in mm unless said, or
+STEP): it says whether the file is the metal or the space inside it, makes
+its openings ports and adds the usual join (fillet and ramp, or a skin for
+honeycombs). `porous.body` writes housing and structure as one closed
+solid with a report: separate parts, trapped pockets, which ports each
+passage reaches, whether two fluids meet. The solid is an STL to print or
+to look at; `kofl mesh` does not mesh both sides of it yet.
+`porous.grade` makes the walls and cells change across the part: profiles
+along x, y, z and the distance from an axis, formulas with distances to
+the housing, a port or a datum, whole cells round an axis, and a blend
+from one TPMS type to another; `porous.inspect` then says what the
+thinnest wall and the smallest cell are, and where.
+
 ### Moving meshes ([reference](motion-bundle.md))
 
 `kofl motion build CONFIG.json BUNDLE` with `case: stl` (an STL, its
 patches, `kofl mesh` settings, the bodies: KoflCraft plans the epochs),
 `case: mesh` (your own mesh files) or the generated `cylinder_piston` and
-`valve_in_pipe`. `kofl motion check BUNDLE` replays it; `kofl motion
+`valve_in_pipe`, whose valve can close for a part of the cycle (`closed`;
+the other cases cannot close a gap yet). `kofl motion check BUNDLE` replays it; `kofl motion
 transfer OLD NEW OUT` writes the exact hand-over between any two meshes of
 one domain.
 
@@ -510,6 +723,7 @@ note. **no**: refused or not built. **?**: not refused, but not tested
 | `layers.yield_on` | yes | no | no | no | – | not with shells, zones, opening layers |
 | symmetry planes, several openings | yes | limited | limited | limited | yes | opening layers need the median dual (else `layers.openings.count: 0`); auto: no symmetry plane behind a cut |
 | rotor/stator `zones` | limited | no | no | no | no | one rotor; no `yield_on`, no opening layers |
+| several regions (`domains`) | limited | no | no | no | – | contacts by hand as planes or surfaces of revolution; not with `zones`, shells, `yield_on`; opening layers are left off; block: zones of the topology |
 | bare STL + `patch.*` maps | yes | yes | yes | yes | limited | block: STL walls via `block.set_surface`, or the blocks proposed from the STL (`--mesher block --plan`, pipes only) |
 | MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface, or as the part of a proposal |
 | prepared surface file (kept feature lines) | yes | ? | ? | ? | no | auto: in the polyhedral part, untested; block: uses `block.set_edges` |
@@ -531,6 +745,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | keep / relax CAD edges | limited | limited | limited | yes | nodes slide along kept edges only in variational |
 | triangle, tet and block splits | yes | yes | yes | yes | topology edits before any grid |
 | T-junctions | yes | no | no | ? | most block edits refuse T-junctions |
+| several zones (contacts keep their shape) | yes | yes | yes | yes | elliptic leaves contact nodes where TFI put them; variational slides them along the contact and treats solid/fluid contacts as walls of the fluid |
 | rotationally symmetric blocks | yes | no | no | yes | no triangle or tet split inside them |
 | layout optimiser | yes | yes | yes | yes | 2D-extruded topologies; in 3D it tries splits only |
 
@@ -546,8 +761,16 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block mesh of a sector or a half of a part of revolution from its bare STL | `patch.propose` → `patch.set_role` (flat ends) → `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` → `kofl mesh plan/blocks.json out --confirm` |
 | block mesh of a pipe from its STL | `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` (→ `mesher.layouts`, `block.*` edits) → `kofl mesh plan/blocks.json out --confirm` |
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
+| flow inside a CAD part drawn as metal | `flow.propose` → edit names, roles, ducts in the `.flow.toml` → `flow.check` → `kofl mesh part.flow.toml out` → `bc.skeleton` (`surface` is the `.flow.toml`) → FoehnCraft |
+| flow of one or more fluids in a CAD assembly | `flow.propose` (`parts`, `gaps`) → decide the gaps, name the spaces → `flow.check` → `mesh.build` with `space` for each fluid → `bc.skeleton` with the same `space` |
 | block mesh on CAD | `step.inspect` → `block.set_surface` (kind `step`) → `block.check` → `block.set_edges` → `kofl mesh` |
 | rotating machine | STL split at the rotor zone ends → `zones` in settings → `kofl mesh` (`internal` or `patches`) |
+| fluids and solids in one polyhedral mesh (CHT) | STL of the outer hull, split where the contacts meet it → `domains` in settings (regions by a point, contacts as planes or surfaces of revolution) → `kofl mesh` → FoehnCraft regions by zone name |
+| mesh a STEP assembly of solids and fluids | `domain.bodies` → read `summary`, `contacts`, `spaces`, `problems` → fix the CAD where bodies run into each other or a fluid has no cap → `domain.propose` → read the rows (kind, material, mesher, reason) and `notes` → call it again with `regions` for the rows to change → save `settings` of the answer → `kofl mesh part.step out --settings regions.json` → read `domains` in report.json (zones, contacts) |
+| porous unit cell to look at or print | `porous.new` → edit the file → `porous.inspect` → `porous.cell` (STL + report) |
+| walls thicker at the hot side, cells smaller to the outlet | `porous.grade` → `porous.inspect` (walls and cells with their places) → `porous.body` |
+| porous core inside a housing, as one part to print | `porous.new` → `porous.house` → check kind and ports → `porous.body` (STL + report) |
+| fluids and solids in one block mesh (CHT) | topology with several `domain`s → `block.set_zone` for each → `block.check` → `kofl mesh topo.json out` → FoehnCraft regions by zone name |
 | moving body | STL + patches + settings that mesh → `kofl --check motion build` → `kofl motion build` → `kofl motion check` → FoehnCraft |
 
 ## What does not combine yet
@@ -555,10 +778,13 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | Combination | Status | Way around today |
 |---|---|---|
 | block region joined to a polyhedral region | decided, not built | auto for pipe-like parts |
-| proposed blocks (`--mesher block --plan`) for junctions, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
+| proposed blocks (`--mesher block --plan`) for junctions other than a round T, chambers off the pipes' axis, bodies in the flow, half models of a duct with a symmetry plane, revolved regions inside a part whose ends have no ring of corners square to the axis, periodic parts, solids, STEP input | in work (BS-22 to BS-36): pipe regions and revolved stretches are blocked, the rest is listed as not blocked with the reason | auto for parts with pipes and chambers; `block.template` and the `block.*` tools; add the missing blocks by hand and `block.confirm` with `incomplete` |
 | proposal settings with mesh keys (`size.min`, `output`, `--gmsh`, …); `--confirm` on an incomplete proposal | refused, naming where the key belongs | pass the mesh keys when gridding; `--mesher auto` for the whole part |
 | one periodic sector of a repeating part (patch role `periodic`) | pair the two cut faces with `patch.set_role` (role `periodic`, `partner`), then `kofl mesh PART PLAN --mesher block --plan` and `kofl mesh PLAN/blocks.json MESH --confirm`: the blocks keep the pair and the mesh matches node for node across it (BS-26, FC-13); `"output": {"full_part": true}` in the settings writes the whole part as turned copies of the sector instead; the other meshers refuse periodic patches; FoehnCraft pairs translated and turned pairs (a turn for steady laminar flow so far, and not in a sector that reaches its axis: write the whole part there) | mesh the whole part of revolution round its axis; mesh the sector with the role `symmetry` on its cut faces |
-| several bodies or solid regions (CHT) in one conformal mesh | planned | mesh the fluid alone |
+| the bodies of a STEP assembly as regions, with their contacts found from the bodies | `kofl mesh part.step out` (two or more solids, or one solid with caps): solids and closed spaces are the zones, contacts shared, on planes, cylinders, cones and spheres; contacts on tori and free-form faces are not joined; `domains.regions` sets kind and material by name, a region cannot be renamed; not with `domains.contacts`, `zones`, shells, `yield_on`, opening layers, Voronoi or hex core, auto | `domain.bodies` first; `domains` with the outer hull as STL for what the bodies do not give |
+| the bodies of an STL assembly as regions | not built | `domains` with the outer hull as STL and the contacts given as planes and surfaces of revolution, or a block topology with several zones ([zones and materials](block-mesher.md#zones-and-materials)) |
+| `domains` with `zones`, shells, `yield_on`, opening layers, Voronoi or hex core, auto; flat contacts that touch each other; contacts of another shape | refused (opening layers are left off) | median dual; planes that do not meet, surfaces of revolution |
+| layers where two fluids touch | not built | none |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |
 | shells + `yield_on`; opening layers + shells, `yield_on` or zones | refused | drop one, or `layers.openings.count: 0` |
@@ -567,7 +793,12 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | elliptic grid with T-junctions or revolutions | refused | TFI or variational |
 | marks by hand with `advanced.feature_lines` on a plain STL; `kofl mesh` writing the prepared file itself | not built | `edge.propose` writes the file, `kofl mesh` reads it |
 | STEP faces the tessellator refuses; open STEP shells; keep/relax lists for STEP edges in `kofl mesh` | refused with the face number / not built | heal the CAD; the sharp-edge rules choose by themselves |
+| porous structure meshed with its fluids | the solid in its housing is built (`porous.body`), the mesh is not | `porous.cell` for a periodic cell; mesh it as a closed STL |
 | curved far-field opening (dome) with opening layers | fails at the dome rim | `layers.openings.count: 0` |
+| a flow space with an opening that is not flat (a port in a round wall) | refused with the reason; opening layers on it often fail | a duct in front of it: `extend_mm`, about as long as it is wide |
+| the flow space of an STL, or together with the metal round it in one mesh | not built | STEP; one fluid a mesh |
+| parts of an assembly that run into each other, or that poke out through an opening | refused with the parts and the place | leave the part out (`--part` for the others), or mend the CAD file |
+| parts that touch on a torus or a free-form surface; a gap between other surfaces than parallel planes or cylinders | not cut or closed there; the leak is shown | a small change in the CAD file; an opening with the role `wall` |
 | long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
 
 ## Command card
@@ -588,11 +819,26 @@ kofl call shell.list   --input in.json    kofl call bc.skeleton        --input i
 # block
 kofl call block.template --input t.json   kofl call block.check --input c.json
 kofl call block.set_count | block.set_distribution | block.move_vertex | block.split_block --input in.json
+kofl call block.set_patch | block.set_zone --input in.json
 kofl call block.split_triangle | block.split_tet | block.optimize_layout --input in.json
 kofl call step.inspect | block.set_surface | block.set_edges --input in.json
 kofl mesh topo.json OUT
 kofl mesh PART.stl PLAN --mesher block --plan      # proposed blocks: look at PLAN/blocks.svg
 kofl mesh PLAN/blocks.json OUT --confirm           # confirm and grid (or: kofl call block.confirm)
+
+# the flow space of a CAD part
+kofl flow find PART.step [--part NAME]... [--edge N | --face N] [--near X,Y,Z]
+kofl flow propose PART.step PART.flow.toml [--part NAME]... [--resolution coarse|normal|fine]
+                  [--gaps ask|close|keep] [--gap-limit X]     # between parts, X in metres
+                  [--solids]                                  # all solids meshed with the fluid
+kofl flow check PART.flow.toml             kofl mesh PART.flow.toml OUT [--space NAME]
+
+# porous structures
+kofl porous new tpms|honeycomb FILE.toml   kofl porous inspect FILE.toml
+kofl porous cell FILE.toml CELL.stl [--zone N] [--cells 2|2,2,1] [--resolution 32] [--length X] [--report R.toml]
+kofl porous house FILE.toml HOUSING.stl|.step HOUSED.toml [--units mm|cm|m|in] [--kind solid|flow] [--wall X]
+kofl porous grade FILE.toml GRADED.toml [--wall z=0..30:2..1] [--cell x=0..60:1..0.6:smooth] [--around N] [--blend TYPE:x=10..20]
+kofl porous body HOUSED.toml SOLID.stl [--zone N] [--resolution N] [--report R.toml]
 
 # motion
 kofl motion build CONFIG.json BUNDLE      kofl motion check BUNDLE

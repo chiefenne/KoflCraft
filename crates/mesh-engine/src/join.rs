@@ -64,7 +64,7 @@ fn cell_faces(element: &Element) -> Vec<Vec<usize>> {
         .iter()
         .map(|f| f.iter().map(|&i| n[i]).collect())
         .collect(),
-        Element::Polyhedron(p) => p.faces.clone(),
+        Element::Polyhedron(p) => p.faces.to_vecs(),
     }
 }
 

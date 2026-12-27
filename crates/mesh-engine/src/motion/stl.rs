@@ -272,7 +272,7 @@ fn corner_hold(
         let value = match facet_kind[f] {
             PatchKind::Rigid(c) => Some(if c == b { 1.0 } else { 0.0 }),
             PatchKind::Fixed => Some(0.0),
-            PatchKind::BodySliding(_) | PatchKind::Sliding => None,
+            PatchKind::BodySliding(_) | PatchKind::Sliding | PatchKind::Seal => None,
         };
         if let Some(v) = value {
             if rigid.is_some_and(|r| r != v) {

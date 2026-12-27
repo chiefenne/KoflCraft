@@ -23,7 +23,9 @@
 //!
 //! All new points lie in the cap's plane (to rounding), and the cap keeps
 //! its outline and area exactly, since the rim points lie on the rim
-//! edges. A cap whose triangles are not planar within `PLANAR` of its size
+//! edges. Where the rim is known exactly (the curves of a CAD file) they
+//! move onto it, and a rim edge that cuts a round rim too short is cut into
+//! more pieces ([`RIM_TURN`]), whatever the rim size. A cap whose triangles are not planar within `PLANAR` of its size
 //! is left as it was.
 
 #![allow(clippy::needless_range_loop)] // parallel per-vertex arrays
@@ -47,8 +49,52 @@ const CLEARANCE: f64 = 0.45;
 /// A cap is meshed only when a rim edge is longer than this multiple of
 /// the rim size; finer rims (the polygonal caps of tubes) stay as given.
 pub const COARSE_RIM: f64 = 2.0;
+/// The largest turn of an exact rim within one piece (radians): 64 pieces
+/// round a circle, whose area is then 0.16 % too small.
+pub(crate) const RIM_TURN: f64 = std::f64::consts::TAU / 64.0;
+/// A rim point is moved onto the exact rim up to this share of its edge's
+/// length; farther off there is another curve.
+const RIM_REACH: f64 = 0.15;
 /// Upper bound of points per cap.
 const MAX_POINTS: usize = 2_000_000;
+
+/// A rim piece longer than this many times the length the wall beyond it
+/// asks for in a gap is halved. The even pieces of the rim size are up to
+/// 1.5 times the rim size, and the wall follows such pieces.
+const GAP_PIECE: f64 = 1.5;
+/// Most halvings of one rim piece.
+const GAP_DEPTH: usize = 24;
+
+/// The shares, in order and strictly between `from` and `to`, at which the
+/// piece of a rim edge of `length` from share `from` to share `to` is cut
+/// so that no part is longer than [`GAP_PIECE`] times the length the wall
+/// asks for (`asked`, at a share of the edge) at its ends or in its
+/// middle: the piece is halved while it is.
+///
+/// The wall remesh keeps a cap's rim as it is and cannot split it. Where a
+/// gap narrows towards the rim (the tip of a wedge of fluid, a rib beside
+/// an opening) the wall is meshed at a share of the gap, and an even rim
+/// piece of the rim size is then many wall edges long: wall vertices come
+/// to lie beside it at a hundredth of its length, and no Delaunay
+/// tetrahedralization of the wall's vertices holds such an edge (the
+/// boundary recovery split it without end).
+fn gap_cuts(length: f64, from: f64, to: f64, asked: &dyn Fn(f64) -> f64) -> Vec<f64> {
+    let mut cuts = Vec::new();
+    let mut stack = vec![(from, to, 0usize)];
+    while let Some((a, b, depth)) = stack.pop() {
+        let mid = 0.5 * (a + b);
+        let wanted = asked(a).min(asked(mid)).min(asked(b));
+        let long = (b - a) * length > GAP_PIECE * wanted;
+        if long && wanted > 0.0 && depth < GAP_DEPTH {
+            // the lower half is popped first, so the cuts come in order
+            stack.push((mid, b, depth + 1));
+            stack.push((a, mid, depth + 1));
+        } else if b < to {
+            cuts.push(b);
+        }
+    }
+    cuts
+}
 
 /// The surface with its caps meshed (same meaning as the inputs).
 #[derive(Debug)]
@@ -68,6 +114,9 @@ pub struct CapStats {
     /// Caps whose rims already fit the rim size (left as they were).
     pub fine: usize,
     pub rim_points: usize,
+    /// Rim points added where the wall beyond the rim asks for shorter
+    /// pieces in a gap (among `rim_points`).
+    pub gap_rim_points: usize,
     pub interior_points: usize,
     pub cap_triangles: usize,
     /// Smallest angle of the cap triangles (degrees).
@@ -107,6 +156,28 @@ fn winding(p: P2, rim: &[(P2, P2)]) -> f64 {
     total / std::f64::consts::TAU
 }
 
+/// `p` on a rim edge of length `length`, moved onto the exact rim.
+fn on_exact(p: Vec3, length: f64, on_rim: Option<&dyn Fn(Vec3) -> Vec3>) -> Vec3 {
+    on_rim
+        .map(|f| f(p))
+        .filter(|q| (*q - p).length() <= RIM_REACH * length)
+        .unwrap_or(p)
+}
+
+/// How many pieces the rim edge from `a` to `b` needs for the exact rim to
+/// turn by no more than [`RIM_TURN`] in each: an arc that turns by t stands
+/// t / 8 of its chord's length off it.
+fn pieces_of_turn(a: Vec3, b: Vec3, on_rim: Option<&dyn Fn(Vec3) -> Vec3>) -> usize {
+    let length = (b - a).length();
+    let mid = (a + b) * 0.5;
+    let off = (on_exact(mid, length, on_rim) - mid).length();
+    if length > 0.0 {
+        ((8.0 * off / length / RIM_TURN - 0.01).ceil() as usize).max(1)
+    } else {
+        1
+    }
+}
+
 fn smallest_angle(p: [Vec3; 3]) -> f64 {
     (0..3)
         .map(|i| {
@@ -137,7 +208,9 @@ impl Plane {
 /// group) of the closed surface in its plane: rim pieces of about `rim`,
 /// inside the size grows from `rim` by `rate` per unit distance from the
 /// rim, up to `size` (the background length at a point). Triangles that are not kept stay as they are,
-/// except the fans along split rim edges.
+/// except the fans along split rim edges. `on_rim`: the closest point of the
+/// exact rims, where they are known.
+#[allow(clippy::too_many_arguments)]
 pub fn mesh_caps(
     vertices: &[Vec3],
     triangles: &[[usize; 3]],
@@ -146,6 +219,8 @@ pub fn mesh_caps(
     rim: f64,
     rate: f64,
     background: &dyn Fn(Vec3) -> f64,
+    on_rim: Option<&dyn Fn(Vec3) -> Vec3>,
+    gap: Option<&dyn Fn(Vec3, Vec3) -> f64>,
 ) -> Result<CapMesh, String> {
     if keep.len() != triangles.len() || group.len() != triangles.len() {
         return Err("cap mesh: one keep flag and one group per triangle".into());
@@ -253,6 +328,8 @@ pub fn mesh_caps(
         };
         // the rim: directed edges of the cap whose other triangle is not in it
         let mut rim_edges: Vec<(usize, usize)> = Vec::new();
+        // the triangle on the other side of every rim edge
+        let mut beyond: HashMap<(usize, usize), usize> = HashMap::default();
         for &t in cap {
             let tri = triangles[t];
             for i in 0..3 {
@@ -261,8 +338,9 @@ pub fn mesh_caps(
                 if others.len() != 2 {
                     return Err("cap mesh: the surface is not closed and manifold".into());
                 }
-                if others.iter().any(|&o| o != t && !in_cap.contains(&o)) {
+                if let Some(&o) = others.iter().find(|&&o| o != t && !in_cap.contains(&o)) {
                     rim_edges.push((a, b));
+                    beyond.insert(key(a, b), o);
                 }
             }
         }
@@ -272,7 +350,30 @@ pub fn mesh_caps(
             .iter()
             .map(|&(a, b)| (vertices[a] - vertices[b]).length())
             .fold(0.0, f64::max);
-        if longest <= COARSE_RIM * rim {
+        let turns = rim_edges
+            .iter()
+            .any(|&(a, b)| pieces_of_turn(vertices[a], vertices[b], on_rim) > 1);
+        // the length the wall beyond a rim edge asks for in a gap, at
+        // the share `s` of the edge from its lower vertex id
+        let asked = |k: (usize, usize), s: f64| -> f64 {
+            let (Some(gap), Some(&o)) = (gap, beyond.get(&k).filter(|&&o| !keep[o])) else {
+                return f64::INFINITY;
+            };
+            let [a, b, c] = triangles[o].map(|v| vertices[v]);
+            let normal = (b - a).cross(c - a);
+            let length = normal.length();
+            if !(length.is_finite() && length > 0.0) {
+                return f64::INFINITY;
+            }
+            let (lo, hi) = (vertices[k.0], vertices[k.1]);
+            gap(lo + (hi - lo) * s, normal * (1.0 / length))
+        };
+        let narrow = rim_edges.iter().any(|&(a, b)| {
+            let k = key(a, b);
+            let length = (vertices[a] - vertices[b]).length();
+            !gap_cuts(length, 0.0, 1.0, &|s| asked(k, s)).is_empty()
+        });
+        if longest <= COARSE_RIM * rim && !turns && !narrow {
             stats.fine += 1;
             continue;
         }
@@ -283,11 +384,26 @@ pub fn mesh_caps(
             #[allow(clippy::map_entry)] // the new points also go into out_v
             if !rim_points.contains_key(&k) {
                 let (lo, hi) = (out_v[k.0], out_v[k.1]);
-                let count = ((hi - lo).length() / rim).round().max(1.0) as usize;
-                let mut ids = Vec::with_capacity(count.saturating_sub(1));
-                for j in 1..count {
+                let length = (hi - lo).length();
+                let count =
+                    ((length / rim).round().max(1.0) as usize).max(pieces_of_turn(lo, hi, on_rim));
+                // even pieces of the rim size, each cut again where the
+                // wall beyond asks for less in a gap
+                let mut shares: Vec<f64> = Vec::with_capacity(count.saturating_sub(1));
+                for j in 0..count {
+                    let (from, to) = (j as f64 / count as f64, (j + 1) as f64 / count as f64);
+                    let cuts = gap_cuts(length, from, to, &|s| asked(k, s));
+                    stats.gap_rim_points += cuts.len();
+                    shares.extend(cuts);
+                    if j + 1 < count {
+                        shares.push(to);
+                    }
+                }
+                let mut ids = Vec::with_capacity(shares.len());
+                for s in shares {
                     ids.push(out_v.len());
-                    out_v.push(lo + (hi - lo) * (j as f64 / count as f64));
+                    let p = lo + (hi - lo) * s;
+                    out_v.push(on_exact(p, length, on_rim));
                 }
                 stats.rim_points += ids.len();
                 rim_points.insert(k, ids);
@@ -541,7 +657,7 @@ mod tests {
         let (v, t) = cube();
         let keep: Vec<bool> = (0..t.len()).map(|i| i < 2).collect();
         let group: Vec<usize> = (0..t.len()).map(|i| usize::from(i < 2)).collect();
-        let m = mesh_caps(&v, &t, &keep, &group, 0.1, 0.4, &|_| 0.1).unwrap();
+        let m = mesh_caps(&v, &t, &keep, &group, 0.1, 0.4, &|_| 0.1, None, None).unwrap();
         assert_eq!(m.stats.caps, 1);
         assert_eq!(m.stats.rim_points, 4 * 9);
         assert!(m.stats.interior_points > 50, "{:?}", m.stats);
@@ -569,6 +685,82 @@ mod tests {
         assert!((area - 1.0).abs() < 1e-12);
     }
 
+    /// Keep rule (SW-18). Invariant (PRI-02): where the wall beyond the
+    /// rim of a cap asks for less than the rim size in a gap, the rim is
+    /// cut that fine, piece by piece: no piece is longer than
+    /// `GAP_PIECE` times what the wall asks at its ends, the rim away
+    /// from the gap keeps its even pieces, and the size is asked with the
+    /// normal of the wall, not of the cap. With even pieces alone a wall
+    /// meshed down to the gap met one long rim piece at the tip of a
+    /// sharp wedge, an edge no tetrahedron mesh of the wall's points
+    /// holds: a duct whose walls meet at 40.01° to 45° ended in the wall
+    /// recovery with "it needs more than 50000 extra points". The duct
+    /// tests of the command line see that only as a whole, in a run of a
+    /// quarter of a minute.
+    #[test]
+    fn the_rim_of_a_cap_is_cut_as_fine_as_the_wall_beyond_asks_in_a_gap() {
+        let (v, t) = cube();
+        let keep: Vec<bool> = (0..t.len()).map(|i| i < 2).collect();
+        let group: Vec<usize> = (0..t.len()).map(|i| usize::from(i < 2)).collect();
+        // a gap that closes towards the corner at the origin
+        let asked = |p: Vec3| 0.01 + 0.5 * p.length();
+        let gap = |p: Vec3, n: Vec3| {
+            assert!(n.z.abs() < 1e-12, "the normal of the wall beyond: {n:?}");
+            asked(p)
+        };
+        let even = mesh_caps(&v, &t, &keep, &group, 0.25, 0.4, &|_| 0.25, None, None).unwrap();
+        assert_eq!((even.stats.rim_points, even.stats.gap_rim_points), (12, 0));
+        let m = mesh_caps(
+            &v,
+            &t,
+            &keep,
+            &group,
+            0.25,
+            0.4,
+            &|_| 0.25,
+            None,
+            Some(&gap),
+        )
+        .unwrap();
+        assert!(m.stats.gap_rim_points >= 8, "{:?}", m.stats);
+        assert_eq!(m.stats.rim_points, 12 + m.stats.gap_rim_points);
+        let mut directed: HashSet<(usize, usize)> = HashSet::default();
+        let mut of_cap: HashSet<(usize, usize)> = HashSet::default();
+        for (tri, &k) in m.triangles.iter().zip(&m.keep) {
+            for i in 0..3 {
+                let e = (tri[i], tri[(i + 1) % 3]);
+                assert!(directed.insert(e));
+                if k {
+                    of_cap.insert(e);
+                }
+            }
+        }
+        let (mut shortest, mut far) = (f64::INFINITY, 0);
+        for &(a, b) in &of_cap {
+            assert!(directed.contains(&(b, a)), "open edge {a}-{b}");
+            if of_cap.contains(&(b, a)) {
+                continue;
+            }
+            // a rim piece
+            let (pa, pb) = (m.vertices[a], m.vertices[b]);
+            let length = (pb - pa).length();
+            assert!(
+                length <= GAP_PIECE * asked(pa).min(asked(pb)) + 1e-12,
+                "{pa:?} {pb:?}"
+            );
+            assert!(length <= 0.25 + 1e-12);
+            shortest = shortest.min(length);
+            // the two sides that do not touch the corner keep their pieces
+            if pa.x.min(pb.x) > 1.0 - 1e-12 || pa.y.min(pb.y) > 1.0 - 1e-12 {
+                far += 1;
+                assert!((length - 0.25).abs() < 1e-12, "{pa:?} {pb:?}");
+            }
+        }
+        assert_eq!(far, 8);
+        assert!(shortest < 0.02, "{shortest}");
+        assert!((signed_volume(&m.vertices, &m.triangles) - 1.0).abs() < 1e-12);
+    }
+
     // Invariant: a cap that is not planar stays as it was.
     #[test]
     fn bent_cap_is_left_alone() {
@@ -576,7 +768,7 @@ mod tests {
         let keep: Vec<bool> = (0..t.len()).map(|i| i < 2).collect();
         let group = vec![0; t.len()];
         v[3].z = 0.01;
-        let m = mesh_caps(&v, &t, &keep, &group, 0.1, 0.4, &|_| 0.1).unwrap();
+        let m = mesh_caps(&v, &t, &keep, &group, 0.1, 0.4, &|_| 0.1, None, None).unwrap();
         assert_eq!(m.stats.caps, 0);
         assert_eq!(m.stats.not_planar, 1);
         assert_eq!(m.triangles.len(), t.len());
@@ -590,7 +782,7 @@ mod tests {
         let (v, t) = cube();
         let keep: Vec<bool> = (0..t.len()).map(|i| i < 2).collect();
         let group: Vec<usize> = (0..t.len()).map(|i| usize::from(i < 2)).collect();
-        let m = mesh_caps(&v, &t, &keep, &group, 0.6, 0.4, &|_| 0.6).unwrap();
+        let m = mesh_caps(&v, &t, &keep, &group, 0.6, 0.4, &|_| 0.6, None, None).unwrap();
         assert_eq!((m.stats.caps, m.stats.fine), (0, 1));
         let corners = |vs: &[Vec3], ts: &[[usize; 3]]| -> Vec<[[u64; 3]; 3]> {
             ts.iter()

@@ -14,6 +14,7 @@ mod general;
 pub mod law;
 mod measure;
 mod plan;
+mod seal;
 mod stl;
 mod transfer;
 mod weights;
@@ -24,7 +25,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub use build::{build, cell_count};
-pub use cases::{Alternate, CylinderPiston, Layers, MotionConfig, TransferKind, ValveInPipe};
+pub use cases::{
+    Alternate, ClosedRange, CylinderPiston, Layers, MotionConfig, TransferKind, ValveInPipe,
+};
 pub use check::check;
 pub use general::{MeshAt, MeshBody, MeshCase, build_mesh, mesh_cell_count};
 pub use law::{Interpolation, MotionInput, MotionLaw};
@@ -42,13 +45,15 @@ pub use weights::{
 use crate::{EngineError, ErrorCode};
 
 pub const BUNDLE_FORMAT: &str = "koflcraft.motion-bundle";
+/// 0.4 (2026-12-26, stage KE3): valves that close, as seals and regions.
 /// 0.3 (2026-12-05, stage KE2b): the overlap volume of a pair can be
 /// negative, where a moved cell is tangled. 0.2 (2026-12-04, stage KE0):
 /// the first version KoflCraft writes; 0.1 was the draft the two programs
 /// started from.
-pub const BUNDLE_FORMAT_VERSION: &str = "0.3";
-/// The versions [`check`] reads: 0.2 is 0.3 with positive pair volumes.
-pub const READ_FORMAT_VERSIONS: [&str; 2] = ["0.2", "0.3"];
+pub const BUNDLE_FORMAT_VERSION: &str = "0.4";
+/// The versions [`check`] reads: 0.3 is 0.4 without seals and regions, 0.2
+/// is 0.3 with positive pair volumes.
+pub const READ_FORMAT_VERSIONS: [&str; 3] = ["0.2", "0.3", "0.4"];
 /// The index of a bundle.
 pub const INDEX_FILE: &str = "motion.json";
 /// Where the certificate numbers are defined.
@@ -129,6 +134,30 @@ pub struct Epoch {
     pub cells: usize,
     pub points: usize,
     pub weights: BTreeMap<String, String>,
+    /// The seals that are closed in this epoch, by name (0.4).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_seals: Vec<String>,
+}
+
+/// The two sides of the cut that closes a valve (0.4): walls that are on
+/// the mesh of an epoch only where the seal is closed.
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seal {
+    pub name: String,
+    /// The body whose motion opens and closes the gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    pub patches: Vec<String>,
+}
+
+/// The connected part of a mesh that holds a patch (0.4).
+#[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    pub name: String,
+    /// A patch that is on every mesh and lies in this region alone.
+    pub patch: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -171,8 +200,9 @@ pub struct Event {
     pub closure: Closure,
     pub seals_opened: Vec<String>,
     pub seals_closed: Vec<String>,
-    pub regions_joined: Vec<String>,
-    pub regions_split: Vec<String>,
+    /// Pairs of regions that become one, and that one parts into.
+    pub regions_joined: Vec<[String; 2]>,
+    pub regions_split: Vec<[String; 2]>,
 }
 
 /// The limits a bundle is certified against.
@@ -253,6 +283,10 @@ pub struct BundleIndex {
     pub bodies: Vec<Body>,
     pub sliding_patches: Vec<String>,
     pub fixed_patches: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub seals: Vec<Seal>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub regions: Vec<Region>,
     pub epochs: Vec<Epoch>,
     pub events: Vec<Event>,
     pub certificate: Certificate,

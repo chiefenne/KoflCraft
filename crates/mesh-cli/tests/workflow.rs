@@ -1110,7 +1110,8 @@ fn a_bare_sector_with_paired_cut_faces_is_blocked_and_meshed_matching() {
     let plan = work.run(&["mesh", "pie.stl", "plan", "--mesher", "block", "--plan"]);
     assert_eq!(plan["plan"]["complete"], true, "{}", plan["plan"]);
     let blocks = read_json(&work.path().join("plan/blocks.json"));
-    assert_eq!(blocks["format_version"], "1.1");
+    assert_eq!(blocks["format_version"], "1.4");
+    assert_eq!(blocks["units"], "mm");
     for (name, partner) in [("symmetry_1", "symmetry_2"), ("symmetry_2", "symmetry_1")] {
         let patch = blocks["patches"]
             .as_array()
@@ -1474,7 +1475,7 @@ fn vtkhdf_handoff_is_the_default_and_vtu_an_option() {
     };
     let (ascii, binary) = (evidence("ascii"), evidence("binary"));
     for e in [&ascii, &binary] {
-        assert_eq!(e["format_version"], "1.2");
+        assert_eq!(e["format_version"], "1.3");
         assert_eq!(e["file_hash"], "blake3");
     }
     assert_eq!(ascii["summary"], binary["summary"]);
@@ -1564,9 +1565,16 @@ fn columns_wall_join_is_valid_on_the_manifold() {
 /// and layer (1,173 per layer on 2026-11-30, three layers), and 1,800 core
 /// cells (1,788 until 2026-12-04, when a tangled cell came to break the
 /// solver rules, CORE-09: four core cells were tangled, and splitting them
-/// until no part is gives 12 more). Dropping the merge of the sub-wedges
-/// into prisms, splitting more cells than fail the solver rules, or a
-/// changed default changes the count.
+/// until no part is gives 12 more). Since 2026-12-23 the scaffold refuses
+/// interior points inside the smallest sphere through a wall triangle: it
+/// has three more interior points (336) and other tetrahedra, the splits
+/// fall differently, and the counts are 1,175 per layer and 1,798 in the
+/// core. Since 2026-12-26 the interior beside a wall triangle is spaced
+/// at 0.8 of the triangle's mean edge (1.2 times its shortest edge where
+/// that is less), not at the mean edge: more interior points, 1,173 per
+/// layer and 1,995 in the core. Dropping the merge of the sub-wedges into prisms, splitting more
+/// cells than fail the solver rules, or a changed default changes the
+/// count.
 #[test]
 fn median_dual_core_stays_available_and_valid_on_the_elbow() {
     let work = fixture_work("elbow", &["elbow.stl", "patches.json"]);
@@ -1575,7 +1583,7 @@ fn median_dual_core_stays_available_and_valid_on_the_elbow() {
     let layer = report["layer_polyhedra"].as_i64().unwrap();
     assert_eq!(layer, 3 * 1_173);
     assert_eq!(report["prisms"], 0);
-    assert_eq!(report["polyhedra"].as_i64().unwrap() - layer, 1_800);
+    assert_eq!(report["polyhedra"].as_i64().unwrap() - layer, 1_995);
     let evidence = read_json(&work.path().join("median/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
     assert_eq!(evidence["summary"]["tangled_cells"], 0);
@@ -1791,7 +1799,11 @@ fn nonconvex_duct_preserves_volume_and_exposes_each_port_layer(only: &str) {
         // bent wall face was merged into one polygon. Wall columns merged
         // over curved Manifold walls lost 0.14% this way. The checks
         // above integrate KoflCraft's own faces and cannot see it.
-        let handoff_volume = evidence["summary"]["total_volume"].as_f64().unwrap();
+        // The hand-off is in metres (GEO-07): the elbow, without a unit in
+        // its settings, counts as millimetres; the Manifold's settings are
+        // of version 1, whose meshes keep the numbers of the STL.
+        let metres: f64 = if dir == "elbow" { 1e-3 } else { 1.0 };
+        let handoff_volume = evidence["summary"]["total_volume"].as_f64().unwrap() / metres.powi(3);
         assert!((handoff_volume / mesh_volume - 1.).abs() < 1e-10, "{name}");
         for (patch, area) in ["inlet", "outlet"].into_iter().zip(port_areas) {
             assert!((report["patch_areas"][patch].as_f64().unwrap() / area - 1.).abs() < 1e-10);
@@ -2411,7 +2423,17 @@ fn a_cell_size_set_by_hand_in_the_file_resolves_the_gap() {
 /// tolerance, and the ports keep the area of their faces. A route that
 /// meshes the start mesh as an STL (deviation against its facets), or
 /// lets a patch take part of a face (a stray facet of the map), fails
-/// here; the crate tests check the remesher, not the command.
+/// here; the crate tests check the remesher, not the command. The map keeps
+/// the resolution it was made at (FS-06): a mesh that read the file at
+/// another one would put patches on the wrong triangles. The corners of
+/// the cells' wall faces (edge midpoints and triangle centres of the
+/// surface mesh) lie on the exact faces too, and on the rim circles of
+/// the ports: a port loses less than 0.05 % of its disc, against more
+/// than 0.07 % with `advanced.flat_wall_faces`, which leaves them on the
+/// triangles. Breaks when the engine stops handing the moves to the dual
+/// mesh, or when an edge on a CAD edge is moved onto a face beside it
+/// instead of onto its curve; the sphere test in the algorithms crate
+/// has no STEP file, no ports and no settings.
 #[test]
 fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
     let work = WorkDirectory::new();
@@ -2422,7 +2444,7 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
     .unwrap();
     fs::write(
         work.path().join("propose.json"),
-        r#"{"surface": "elbow.step", "output": "proposed.json"}"#,
+        r#"{"surface": "elbow.step", "output": "proposed.json", "resolution": {"preset": "coarse"}}"#,
     )
     .unwrap();
     work.run(&["call", "patch.propose", "--input", "propose.json"]);
@@ -2450,6 +2472,15 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
         serde_json::to_vec(&map).unwrap(),
     )
     .unwrap();
+    // the map counts the triangles of its own resolution
+    assert_eq!(map["resolution"]["preset"], "coarse");
+    let other = ["mesh", "elbow.step", "mesh", "--resolution", "fine"];
+    let error = work.fail(&other);
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("at the resolution coarse, and fine is asked for"),
+        "{message}"
+    );
     let out = work.run(&["mesh", "elbow.step", "mesh", "--level", "coarse"]);
     let report = &out["report"];
     let deviation = &report["scaffold"]["wall_deviation"];
@@ -2459,12 +2490,289 @@ fn kofl_mesh_meshes_a_step_file_on_its_exact_faces() {
         .unwrap();
     let to_faces = deviation["max_scaffold_to_stl"].as_f64().unwrap();
     assert!(to_faces <= 1.01 * tolerance, "{to_faces} vs {tolerance}");
-    // the ports are discs of radius 0.05: area within the polygon's loss
+    // the wall starts from the normal resolution at least
+    assert_eq!(report["scaffold"]["step"]["words"], "normal");
+    let settings = read_json(&work.path().join("mesh/settings.json"));
+    assert_eq!(settings["resolution"]["preset"], "coarse");
+    // the corners of the wall faces of the cells lie on the exact faces
+    // and edge curves, so a port (a disc of radius 0.05) loses only what
+    // the chords between corners half an edge apart cut off its rim
+    let corners = &report["scaffold"]["build"]["wall_corners"];
+    assert!(corners["moved"].as_u64().unwrap() > 1_000, "{corners}");
+    assert!(corners["moved_onto_edge_curves"].as_u64().unwrap() > 0);
+    assert!(report["wall_corners"]["points_moved"].as_u64().unwrap() > 1_000);
+    assert!(report["wall_corners"]["given_up"].is_null());
     let disc = std::f64::consts::PI * 0.05 * 0.05;
+    let loss =
+        |report: &Value, port: &str| 1.0 - report["patch_areas"][port].as_f64().unwrap() / disc;
     for port in ["inlet", "outlet"] {
-        let a = report["patch_areas"][port].as_f64().unwrap();
-        assert!((a / disc - 1.0).abs() < 4e-3, "{port}: {a} vs {disc}");
+        let l = loss(report, port);
+        assert!((0.0..5e-4).contains(&l), "{port}: {l}");
     }
     let evidence = read_json(&work.path().join("mesh/mesh-evidence.json"));
     assert_eq!(evidence["summary"]["inverted_faces"], 0);
+    // asked for flat wall faces, the corners stay on the triangles of
+    // the surface mesh: the ports lose the full chord, the pipe some of
+    // its volume
+    fs::write(
+        work.path().join("flat.json"),
+        r#"{"advanced": {"flat_wall_faces": true}}"#,
+    )
+    .unwrap();
+    let flat = work.run(&[
+        "mesh",
+        "elbow.step",
+        "flat",
+        "--level",
+        "coarse",
+        "--settings",
+        "flat.json",
+    ]);
+    let flat = &flat["report"];
+    assert!(flat["scaffold"]["build"]["wall_corners"].is_null());
+    assert!(flat["wall_corners"].is_null());
+    for port in ["inlet", "outlet"] {
+        let l = loss(flat, port);
+        assert!(l > 7e-4, "{port}: {l}");
+    }
+    assert!(flat["volume"].as_f64().unwrap() < 0.9995 * report["volume"].as_f64().unwrap());
+    let settings = read_json(&work.path().join("flat/settings.json"));
+    assert_eq!(settings["advanced"]["flat_wall_faces"], true);
+}
+
+/// Invariant: a tolerance for single zones or patches
+/// (`advanced.tolerance_of`) is refused for a model of one body, with
+/// the key that holds for it. It is read for STEP files of several
+/// bodies only; a build of one body that took the settings and ignored
+/// the table would leave the engineer with a surface as coarse as
+/// before and no word about it. Breaks when the table is dropped for
+/// one body without a word. The assembly tests give it to assemblies
+/// only.
+#[test]
+fn a_tolerance_by_name_is_refused_for_a_single_body() {
+    let work = WorkDirectory::new();
+    fs::write(
+        work.path().join("elbow.step"),
+        include_bytes!("../../../test-fixtures/block-bench/elbow.step"),
+    )
+    .unwrap();
+    fs::write(
+        work.path().join("own.json"),
+        r#"{"advanced": {"tolerance_of": {"wall": 1e-9}}}"#,
+    )
+    .unwrap();
+    let error = work.fail(&[
+        "mesh",
+        "elbow.step",
+        "own",
+        "--level",
+        "coarse",
+        "--settings",
+        "own.json",
+    ]);
+    let message = error["message"].as_str().unwrap();
+    assert!(
+        message.contains("advanced.tolerance_of is for STEP files with several bodies"),
+        "{message}"
+    );
+}
+
+/// Invariant: the porous chain works from the command line: `porous new`
+/// writes a starter that `porous inspect` accepts, `porous cell` writes a
+/// closed STL with as many triangles as the result says and a TOML
+/// report, both with their digests, and a bad file fails with POR001 and
+/// the place of the problem. A tool that wrote the STL before checking
+/// the report name, or a CLI flag mapped to the wrong field, breaks this;
+/// the crate's own tests never go through the registry or the files.
+#[test]
+fn porous_structures_go_from_starter_to_unit_cell() {
+    let work = WorkDirectory::new();
+    for family in ["tpms", "honeycomb"] {
+        let file = format!("{family}.toml");
+        let new = work.run(&["porous", "new", family, &file]);
+        assert_eq!(new["files"][0]["path"], file.as_str());
+        let inspected = work.run(&["porous", "inspect", &file]);
+        assert_eq!(inspected["zones"][0]["family"], family);
+    }
+    let cell = work.run(&[
+        "porous",
+        "cell",
+        "honeycomb.toml",
+        "comb.stl",
+        "--cells",
+        "2,1,1",
+        "--resolution",
+        "16",
+        "--length",
+        "2.0",
+        "--report",
+        "comb-report.toml",
+    ]);
+    let report = &cell["report"];
+    assert_eq!(report["closed"], true);
+    assert_eq!(report["cells"], serde_json::json!([2, 1, 1]));
+    let stl = fs::read(work.path().join("comb.stl")).unwrap();
+    let triangles = report["triangles"].as_u64().unwrap() as usize;
+    assert_eq!(stl.len(), 84 + 50 * triangles);
+    let text = fs::read_to_string(work.path().join("comb-report.toml")).unwrap();
+    assert!(text.contains("open_frontal_area_closed_form"));
+    assert_eq!(cell["files"].as_array().unwrap().len(), 2);
+    // Existing outputs are refused before anything is written.
+    let again = work.fail(&[
+        "porous",
+        "cell",
+        "honeycomb.toml",
+        "fresh.stl",
+        "--report",
+        "comb-report.toml",
+    ]);
+    assert_eq!(again["code"], "io_error");
+    assert!(!work.path().join("fresh.stl").exists());
+    // A wall that fills the cell names its place.
+    let text = fs::read_to_string(work.path().join("tpms.toml")).unwrap();
+    fs::write(
+        work.path().join("bad.toml"),
+        text.replace("wall = 0.4", "wall = 4.0"),
+    )
+    .unwrap();
+    let bad = work.fail(&["porous", "inspect", "bad.toml"]);
+    assert_eq!(bad["diagnostic"], "POR001");
+    assert!(
+        bad["message"]
+            .as_str()
+            .unwrap()
+            .contains("zone[0].generator.wall")
+    );
+}
+
+/// Invariant: a housing goes from its STL to the fused solid on the
+/// command line: `porous house` says what the surface is, makes its
+/// openings ports and names the housing as seen from the new file,
+/// `porous body` writes the closed solid with one part and both passages
+/// from port to port, and a housing with a missing port fails with POR003.
+/// `porous grade` writes a graded file elsewhere that still finds its
+/// housing, and refuses a curve that runs backwards before writing. The
+/// crate's own tests never read a housing's file, a relative path or a
+/// unit.
+#[test]
+fn a_structure_goes_into_its_housing() {
+    let work = WorkDirectory::new();
+    // A square tube in cm: 16 mm wide inside, walls of 2 mm, 16 mm long.
+    let mut stl = String::from("solid can\n");
+    let ring = |h: f64, z: f64| [[-h, -h, z], [h, -h, z], [h, h, z], [-h, h, z]];
+    let (o0, o1, i0, i1) = (
+        ring(1.0, 0.0),
+        ring(1.0, 1.6),
+        ring(0.8, 0.0),
+        ring(0.8, 1.6),
+    );
+    let mut quad = |q: [[f64; 3]; 4]| {
+        for t in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+            stl += "facet normal 0 0 0\nouter loop\n";
+            for p in t {
+                stl += &format!("vertex {} {} {}\n", p[0], p[1], p[2]);
+            }
+            stl += "endloop\nendfacet\n";
+        }
+    };
+    for k in 0..4 {
+        let m = (k + 1) % 4;
+        quad([o0[k], o0[m], o1[m], o1[k]]);
+        quad([i0[m], i0[k], i1[k], i1[m]]);
+        quad([i0[k], i0[m], o0[m], o0[k]]);
+        quad([o1[k], o1[m], i1[m], i1[k]]);
+    }
+    stl += "endsolid can\n";
+    fs::create_dir(work.path().join("cad")).unwrap();
+    fs::write(work.path().join("cad/can.stl"), stl).unwrap();
+    work.run(&["porous", "new", "tpms", "core.toml"]);
+    let housed = work.run(&[
+        "porous",
+        "house",
+        "core.toml",
+        "cad/can.stl",
+        "housed.toml",
+        "--units",
+        "cm",
+    ]);
+    assert_eq!(housed["kind"], "solid");
+    assert_eq!(housed["problem"], serde_json::Value::Null);
+    assert_eq!(housed["ports"][0]["name"], "inlet");
+    assert_eq!(housed["ports"].as_array().unwrap().len(), 2);
+    let text = fs::read_to_string(work.path().join("housed.toml")).unwrap();
+    assert!(text.contains("file = \"cad/can.stl\""), "{text}");
+    let inspected = work.run(&["porous", "inspect", "housed.toml"]);
+    let volume = inspected["housing"]["surface"]["volume"].as_f64().unwrap();
+    assert!((volume - (400.0 - 256.0) * 16.0).abs() < 1e-3, "{volume}");
+    let body = work.run(&[
+        "porous",
+        "body",
+        "housed.toml",
+        "body.stl",
+        "--resolution",
+        "20",
+        "--report",
+        "body.toml",
+    ]);
+    let report = &body["report"];
+    assert_eq!(report["ok"], true, "{report}");
+    assert_eq!(report["solid_parts"], 1);
+    assert_eq!(report["fluid"].as_array().unwrap().len(), 2);
+    let stl = fs::read(work.path().join("body.stl")).unwrap();
+    assert_eq!(
+        stl.len(),
+        84 + 50 * report["triangles"].as_u64().unwrap() as usize
+    );
+    // Walls twice as thick at the inlet, cells that shrink towards the
+    // outlet: written beside the same housing, and what it gives is told.
+    let graded = work.run(&[
+        "porous",
+        "grade",
+        "housed.toml",
+        "cad/graded.toml",
+        "--wall",
+        "z=0..16:2..1",
+        "--cell",
+        "z=0..16:1..0.8:smooth",
+    ]);
+    assert_eq!(graded["format_version"], "1.2");
+    let moved = fs::read_to_string(work.path().join("cad/graded.toml")).unwrap();
+    assert!(moved.contains("file = \"can.stl\""), "{moved}");
+    let inspected = work.run(&["porous", "inspect", "cad/graded.toml"]);
+    let made = &inspected["zones"][0]["graded"];
+    let at = |v: &serde_json::Value| v["at"][2].as_f64().unwrap();
+    assert_eq!(made["problems"], serde_json::json!([]), "{made}");
+    assert!(at(&made["thickness"]["max"]) < at(&made["thickness"]["min"]));
+    assert!(at(&made["cell_z"]["min"]) > at(&made["cell_z"]["max"]));
+    // `null` takes a grading away, what is left out stays.
+    fs::write(
+        work.path().join("change.json"),
+        r#"{"structure": "cad/graded.toml", "output": "plainer.toml", "cell": null}"#,
+    )
+    .unwrap();
+    let plainer = work.run(&["call", "porous.grade", "--input", "change.json"]);
+    let left = &plainer["result"]["grade"];
+    assert!(left["cell"].is_null() && left["thickness"]["z"]["from"] == 2.0);
+    let bad = work.fail(&[
+        "porous",
+        "grade",
+        "housed.toml",
+        "bad.toml",
+        "--wall",
+        "z=16..0:2..1",
+    ]);
+    assert_eq!(bad["diagnostic"], "POR001", "{bad}");
+    assert!(!work.path().join("bad.toml").exists());
+    // Without its outlet the can leaks.
+    let cut = text.replace("name = \"outlet\"", "name = \"gone\"");
+    let start = cut.find("[[housing.port]]\nname = \"gone\"").unwrap();
+    let end = cut.find("[[zone]]").unwrap();
+    fs::write(
+        work.path().join("leak.toml"),
+        format!("{}{}", &cut[..start], &cut[end..]),
+    )
+    .unwrap();
+    let leak = work.fail(&["porous", "body", "leak.toml", "leak.stl"]);
+    assert_eq!(leak["diagnostic"], "POR003", "{leak}");
+    assert!(!work.path().join("leak.stl").exists());
 }

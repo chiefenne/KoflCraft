@@ -4,9 +4,11 @@
 //! agent defines the boundary of a FoehnCraft case step by step and the
 //! journal replays every step (AG-13). `patch.list` only reads.
 
+use mesh_engine::Resolution;
 use mesh_engine::patches::{
     self, Contain, Motion, PatchMap, PatchRole, PatchSurface, Selection, Target,
 };
+use mesh_engine::skeleton::topology_skeleton;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -16,10 +18,26 @@ use crate::mesh::{Run, decode, json_file};
 
 pub const PATCH_RESULT_FORMAT: &str = "koflcraft.patch-result";
 
-fn surface(ctx: &Context, path: &str) -> Result<PatchSurface, Diagnostic> {
-    let bytes = ctx.read(path)?;
+/// The surface in the file `path`; `resolution` is that of a STEP file.
+fn surface(
+    ctx: &Context,
+    path: &str,
+    resolution: Option<Resolution>,
+) -> Result<PatchSurface, Diagnostic> {
+    import(
+        ctx,
+        &crate::flow::read_geometry(ctx, path, None)?,
+        resolution,
+    )
+}
+
+fn import(
+    ctx: &Context,
+    bytes: &[u8],
+    resolution: Option<Resolution>,
+) -> Result<PatchSurface, Diagnostic> {
     // the file size limit bounds the import; the facet limit follows
-    let surface = PatchSurface::import(&bytes, None)?;
+    let surface = PatchSurface::import_at(bytes, resolution, None)?;
     ctx.limit("patch facets", surface.facet_count(), |l| {
         l.max_patch_facets
     })?;
@@ -37,8 +55,13 @@ pub(crate) fn patch_map(
     if let Some(p) = patches {
         return json_file(ctx, p);
     }
-    let bytes = ctx.read(surface)?;
-    mesh_engine::surface::embedded_patch_map(&bytes)?.ok_or_else(|| {
+    let bytes = crate::flow::read_geometry(ctx, surface, None)?;
+    embedded(&bytes, surface)
+}
+
+/// The patches the surface file or the flow space file itself holds.
+fn embedded(bytes: &[u8], surface: &str) -> Result<PatchMap, Diagnostic> {
+    mesh_engine::surface::embedded_patch_map(bytes)?.ok_or_else(|| {
         Diagnostic::new(
             "invalid_arguments",
             "an STL carries no patch roles: give a patch map as `patches`, or a MurmelCraft surface file (.vtkhdf) as `surface`",
@@ -76,11 +99,14 @@ fn write(
 pub struct InitInput {
     pub surface: String,
     pub output: String,
+    /// How finely a STEP file is cut into triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
 }
 
 pub(crate) fn init(input: Value, ctx: &Context) -> Run {
     let i: InitInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
+    let s = surface(ctx, &i.surface, i.resolution)?;
     let map = s.initial_map();
     let created = map.patches.iter().map(|p| p.name.clone()).collect();
     write(
@@ -109,8 +135,8 @@ pub struct ListInput {
 
 pub(crate) fn list(input: Value, ctx: &Context) -> Run {
     let i: ListInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     Ok(json!(s.summary(&map)?))
 }
 
@@ -187,8 +213,8 @@ fn select<S: serde::de::DeserializeOwned>(
 ) -> Run {
     closed(&input, schema())?;
     let i: SelectInput<S> = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     let target = Target {
         name: i.name,
         role: i.role,
@@ -253,8 +279,8 @@ pub struct SplitInput {
 
 pub(crate) fn split(input: Value, ctx: &Context) -> Run {
     let i: SplitInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     let result = s.split(&map, &i.patch, i.feature_angle_deg, i.names.as_deref())?;
     write(ctx, &s, &i.output, result)
 }
@@ -275,8 +301,8 @@ pub struct MergeInput {
 
 pub(crate) fn merge(input: Value, ctx: &Context) -> Run {
     let i: MergeInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     s.check(&map)?;
     let result = patches::merge(&map, &i.merge, &i.name, i.role)?;
     write(ctx, &s, &i.output, result)
@@ -295,8 +321,8 @@ pub struct RenameInput {
 
 pub(crate) fn rename(input: Value, ctx: &Context) -> Run {
     let i: RenameInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     s.check(&map)?;
     let result = patches::rename(&map, &i.from, &i.to)?;
     write(ctx, &s, &i.output, result)
@@ -322,8 +348,8 @@ pub struct SetRoleInput {
 
 pub(crate) fn set_role(input: Value, ctx: &Context) -> Run {
     let i: SetRoleInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
     let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
+    let s = surface(ctx, &i.surface, map.resolution)?;
     s.check(&map)?;
     let result = match (i.role, &i.partner) {
         (PatchRole::Periodic, Some(partner)) => s.set_periodic(&map, &i.name, partner, i.motion)?,
@@ -361,13 +387,16 @@ pub struct DetectPortsInput {
     pub planar_angle_deg: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub candidates: Option<usize>,
+    /// How finely a STEP file is cut into triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
 }
 
 /// Find the planar end caps of a bare closed STL and write a map with
 /// `walls`, `inlet` and `outlet` (BC-03, ports).
 pub(crate) fn detect_ports(input: Value, ctx: &Context) -> Run {
     let i: DetectPortsInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
+    let s = surface(ctx, &i.surface, i.resolution)?;
     let defaults = mesh_engine::ports::PortOptions::default();
     let detection = s.detect_ports(mesh_engine::ports::PortOptions {
         planar_angle_deg: i.planar_angle_deg.unwrap_or(defaults.planar_angle_deg),
@@ -412,6 +441,9 @@ pub struct ProposeInput {
     pub fit_tolerance: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_walls: Option<bool>,
+    /// How finely a STEP file is cut into triangles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
 }
 
 /// Split a bare closed STL into the faces an engineer names (BC-03):
@@ -420,7 +452,7 @@ pub struct ProposeInput {
 pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
     use mesh_engine::proposals::ProposalOptions;
     let i: ProposeInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
+    let s = surface(ctx, &i.surface, i.resolution)?;
     let d = ProposalOptions::default();
     let proposal = s.propose_patches(ProposalOptions {
         feature_angle_deg: i.feature_angle_deg.unwrap_or(d.feature_angle_deg),
@@ -523,22 +555,59 @@ fn sector_note(s: &mesh_engine::proposals::SectorCuts) -> String {
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkeletonInput {
-    pub surface: String,
+    /// The surface of the patches, or in its place a block topology.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+    /// The one space of a flow space file that holds several.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topology: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<String>,
     pub output: String,
     /// The mesh file the case reads (default `foehncraft.vtu`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mesh: Option<String>,
+    /// The unit of the surface and of the motions of its periodic patches;
+    /// default: what the file says, else millimetres, as `mesh.build`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<mesh_engine::Units>,
 }
 
 /// Write the FoehnCraft boundary-condition skeleton of a patch map (BC-05).
+/// The mesh file of a block mesh bundle.
+pub(crate) const BLOCK_MESH: &str = "foehncraft.vtkhdf";
+
 pub(crate) fn bc_skeleton(input: Value, ctx: &Context) -> Run {
     let i: SkeletonInput = decode(input)?;
-    let s = surface(ctx, &i.surface)?;
-    let map: PatchMap = patch_map(ctx, &i.surface, i.patches.as_deref())?;
-    let mesh = i.mesh.unwrap_or_else(|| "foehncraft.vtu".to_string());
-    let k = s.bc_skeleton(&map, &mesh)?;
+    let k = match (&i.surface, &i.topology) {
+        (Some(path), None) => {
+            let bytes = crate::flow::read_geometry(ctx, path, i.space.as_deref())?;
+            let map: PatchMap = match &i.patches {
+                Some(p) => json_file(ctx, p)?,
+                None => embedded(&bytes, path)?,
+            };
+            let s = import(ctx, &bytes, map.resolution)?;
+            let units = match i.units {
+                Some(u) => u,
+                None => mesh_engine::surface::units_in(&bytes)?.unwrap_or_default(),
+            };
+            s.bc_skeleton(&map, i.mesh.as_deref().unwrap_or("foehncraft.vtu"), units)?
+        }
+        (None, Some(path)) if i.patches.is_none() && i.space.is_none() && i.units.is_none() => {
+            topology_skeleton(
+                &crate::block::topology(ctx, path)?,
+                i.mesh.as_deref().unwrap_or(BLOCK_MESH),
+            )?
+        }
+        _ => {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                "give either a surface (with its patch map, `patches`, and its `units`) or a block topology, whose patches and unit are in the file",
+            ));
+        }
+    };
     let bytes = k.text.as_bytes();
     let (dir, name) = ctx.target(&i.output)?;
     dir.write_new(&name, bytes)

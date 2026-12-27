@@ -395,12 +395,13 @@ fn per_tet<T: Send>(
 
 /// Whether polygons that share edges pairwise tile one disk: after the
 /// shared edges cancel, the rest must be a single closed loop.
-pub(super) fn one_loop(rings: &[&Vec<usize>]) -> bool {
+pub(super) fn one_loop<R: AsRef<[usize]>>(rings: &[R]) -> bool {
     if rings.len() < 2 {
         return true;
     }
     let mut edges: Vec<(usize, usize)> = Vec::new();
     for ring in rings {
+        let ring = ring.as_ref();
         for k in 0..ring.len() {
             let e = (ring[k], ring[(k + 1) % ring.len()]);
             if let Some(i) = edges.iter().position(|&f| f == (e.1, e.0)) {

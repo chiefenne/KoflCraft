@@ -5,13 +5,24 @@
 //! shroud ([`passage::stack`]); its two cut faces keep their pair.
 //!
 //! **Reading the part.** The pair of the map gives the axis, the pitch
-//! and the first cut face, the one its turn carries onto the other. The
+//! and the first cut face, the one its turn carries onto the other; its
+//! facets go to the stack, which reads the cut line of every station
+//! from them (a plane through the axis or a curved face that follows a
+//! swept-back vane). The
 //! edges of the first cut face that it shares with walls make two chains
 //! from the inlet to the outlet: the meridional curves of hub and shroud.
 //! The vane is the wall that stays clear of the cut faces: the walls are
 //! split into pieces at their sharp edges, and every piece that touches
 //! neither cut face is the vane. The block vertices on the walls are then
-//! moved onto the wall as the grid reads it.
+//! moved onto the wall as the grid reads it, and the points of the edges
+//! between them with them.
+//!
+//! **Cells.** The cell size comes from `cells_around`; a wall spacing
+//! (`first_height`, `max_growth`) goes to the stack, which lays wall
+//! layers on the vane, the hub and the shroud. The region's `cells` name
+//! the counts along the span, round the vane, across the ring and from
+//! cut face to cut face, and its gate the wall spacing the trial grid
+//! reached.
 //!
 //! Limits: a vane that runs into the hub or the shroud without a sharp
 //! edge (a fillet) is not told apart from them; a part with no such wall is
@@ -63,6 +74,9 @@ struct Read {
     shroud: Vec<P2>,
     vane_points: Vec<Vec3>,
     vane_triangles: Vec<[usize; 3]>,
+    /// The first cut face's facets.
+    cut_points: Vec<Vec3>,
+    cut_triangles: Vec<[usize; 3]>,
 }
 
 fn v3(a: [f64; 3]) -> Vec3 {
@@ -179,10 +193,19 @@ fn read(
     let (mut sum, mut area) = (Vec3::ZERO, 0.0);
     let mut chain_edges: Vec<(usize, usize)> = Vec::new();
     let mut at_inlet: std::collections::HashSet<usize> = Default::default();
+    let mut cut_index: HashMap<usize, usize> = HashMap::new();
+    let mut cut_points = Vec::new();
+    let mut cut_triangles = Vec::new();
     for (f, t) in tris.iter().enumerate() {
         if !on_first(f) {
             continue;
         }
+        cut_triangles.push(t.map(|v| {
+            *cut_index.entry(v).or_insert_with(|| {
+                cut_points.push(points[v]);
+                cut_points.len() - 1
+            })
+        }));
         let [a, b, c] = t.map(|v| points[v]);
         let w = 0.5 * (b - a).cross(c - a).length();
         sum = sum + (a + b + c) * (w / 3.0);
@@ -274,6 +297,8 @@ fn read(
         shroud,
         vane_points,
         vane_triangles,
+        cut_points,
+        cut_triangles,
     }))
 }
 
@@ -310,36 +335,110 @@ pub(super) fn propose_passage(
                 ),
             ));
         }
-        if name != passage::LAYOUT {
+        if passage::Kind::named(name).is_none() {
             return Err(bad(
                 ErrorCode::InvalidArguments,
                 format!(
                     "region 0 has no layout {name}; its layouts are {}",
-                    passage::LAYOUT
+                    passage::Kind::ALL.map(|k| k.name()).join(", ")
                 ),
             ));
         }
     }
+    let chosen = choice.get(&0).and_then(|name| passage::Kind::named(name));
+    let mut result = stacked(surface, sha, roles, &pmap, &r, opts, chosen, start)?;
+    // A layout the engineer chose and that did not pass the gate: said
+    // so, with the gate's numbers. (Handed on as "not a blade passage",
+    // the part would be refused for a layout chosen for a region it does
+    // not have.)
+    if let (Some(kind), Bladed::Not(why)) = (chosen, &result)
+        && why.get("gate").is_some()
+    {
+        let gate = &why["gate"];
+        let numbers = match (gate.get("failed"), gate.get("min_scaled_jacobian")) {
+            (Some(check), _) => format!("{} failed", check.as_str().unwrap_or("a check")),
+            (None, Some(least)) => format!("its least scaled Jacobian is {least}"),
+            _ => "it has folded cells".to_string(),
+        };
+        return Err(bad(
+            ErrorCode::InvalidArguments,
+            format!(
+                "region 0 does not pass the gate with the layout {}: {numbers}; leave the choice out and the passage gets the layout that fits it",
+                kind.name()
+            ),
+        ));
+    }
+    // A swept layout that the stack took by itself and that did not pass
+    // the gate: the next plainer one the passage can have instead, down
+    // to the ring and ten H blocks, which every passage had before. (No
+    // test part does this.)
+    while chosen.is_none() {
+        let Bladed::Not(why) = &result else { break };
+        let alternatives: Vec<&str> = why["alternatives"]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        let plainer = alternatives
+            .iter()
+            .position(|name| why["layout"] == *name)
+            .filter(|&at| at > 0)
+            .and_then(|at| passage::Kind::named(alternatives[at - 1]));
+        let Some(kind) = plainer else { break };
+        result = stacked(surface, sha, roles, &pmap, &r, opts, Some(kind), start)?;
+    }
+    Ok(result)
+}
+
+/// The passage stacked with the layout `chosen` (None: the stack's own),
+/// gated and reported.
+#[allow(clippy::too_many_arguments)]
+fn stacked(
+    surface: &mesh_geometry::ClosedSurface,
+    sha: &str,
+    roles: &[Role],
+    pmap: &PatchMap,
+    r: &Read,
+    opts: &ProposeOptions,
+    chosen: Option<passage::Kind>,
+    start: Instant,
+) -> Result<Bladed, EngineError> {
+    let facets = surface.facets().len();
     let t2 = Instant::now();
     let volume = surface.volume();
-    let stacked = match passage::stack(
-        &Passage {
-            origin: r.origin,
-            axis: r.axis,
-            start: r.start,
-            pitch: r.pitch,
-            hub: &r.hub,
-            shroud: &r.shroud,
-            vane_points: &r.vane_points,
-            vane_triangles: &r.vane_triangles,
-        },
-        &StackOptions {
-            cells_around: opts.cells_around,
-            max_growth: opts.max_growth,
-            ..StackOptions::default()
-        },
-    ) {
+    let passage = Passage {
+        origin: r.origin,
+        axis: r.axis,
+        start: r.start,
+        pitch: r.pitch,
+        hub: &r.hub,
+        shroud: &r.shroud,
+        vane_points: &r.vane_points,
+        vane_triangles: &r.vane_triangles,
+        cut_points: &r.cut_points,
+        cut_triangles: &r.cut_triangles,
+    };
+    let options = |layout: Option<passage::Kind>| StackOptions {
+        cells_around: opts.cells_around,
+        max_growth: opts.max_growth,
+        first_height: opts.first_height,
+        layout,
+        ..StackOptions::default()
+    };
+    let stacked = match passage::stack(&passage, &options(chosen)) {
         Ok(s) => s,
+        // a layout the engineer chose and the passage cannot have, with
+        // the one it gets by itself
+        Err(why) if chosen.is_some_and(|k| k != passage::Kind::RingH) => {
+            let own = passage::stack(&passage, &options(None))
+                .map_or(passage::LAYOUT, |s| s.layout.name());
+            return Err(bad(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "region 0 cannot have the layout {}: {why}; its layout is {own}",
+                    chosen.map_or(passage::LAYOUT, |k| k.name())
+                ),
+            ));
+        }
         Err(why) => {
             return Ok(Bladed::Not(json!({
                 "route": "not_blocked",
@@ -347,7 +446,9 @@ pub(super) fn propose_passage(
             })));
         }
     };
-    let patches = Patches::of(surface, roles, &pmap);
+    let layout = stacked.layout.name();
+    let alternatives: Vec<&str> = stacked.alternatives.iter().map(|k| k.name()).collect();
+    let patches = Patches::of(surface, roles, pmap);
     let mut file = TopologyFile::from_topology(&stacked.topology, None);
     // the stations of hub and shroud are surfaces of revolution through
     // the meridians, and the vane's sections lie on its flat facets: the
@@ -358,19 +459,38 @@ pub(super) fn propose_passage(
         patches.wall_triangles.clone(),
         attach::SHARP_DEG,
     );
-    let mut on_wall: Vec<usize> = stacked
-        .hub_faces
-        .iter()
-        .chain(&stacked.shroud_faces)
-        .chain(&stacked.vane_faces)
-        .flatten()
-        .copied()
-        .collect();
+    let wall_faces = || {
+        stacked
+            .hub_faces
+            .iter()
+            .chain(&stacked.shroud_faces)
+            .chain(&stacked.vane_faces)
+    };
+    let onto_wall = |p: &mut [f64; 3]| {
+        if let Some((q, _)) = smooth.closest(v3(*p)) {
+            *p = [q.x, q.y, q.z];
+        }
+    };
+    let mut on_wall: Vec<usize> = wall_faces().flatten().copied().collect();
     on_wall.sort_unstable();
     on_wall.dedup();
     for v in on_wall {
-        if let Some((q, _)) = smooth.closest(v3(file.vertices[v])) {
-            file.vertices[v] = [q.x, q.y, q.z];
+        onto_wall(&mut file.vertices[v]);
+    }
+    // and the points of the edges of those faces with them: an edge whose
+    // ends moved and whose points between stayed would leave its ends
+    // toward the wall, and the short edges at a thin vane's nose are no
+    // longer than a curved hub's facets are off its meridian
+    let key = |a: usize, b: usize| (a.min(b), a.max(b));
+    let wall_edges: std::collections::HashSet<(usize, usize)> = wall_faces()
+        .flat_map(|f| (0..4).map(move |i| key(f[i], f[(i + 1) % 4])))
+        .collect();
+    for e in &mut file.edges {
+        if !wall_edges.contains(&key(e.vertices[0], e.vertices[1])) {
+            continue;
+        }
+        if let block::CurveFile::Spline { through } = &mut e.curve {
+            through.iter_mut().for_each(&onto_wall);
         }
     }
     // the patches of the stack by the map's: the walls, the inlet and the
@@ -457,14 +577,15 @@ pub(super) fn propose_passage(
     if verdict == "next_route" {
         return Ok(Bladed::Not(json!({
             "route": "not_blocked",
-            "layout": passage::LAYOUT,
+            "layout": layout,
+            "alternatives": alternatives,
             "gate": numbers,
             "reason": "the blade passage stacked from hub to shroud did not pass the gate (block.check, no folds, scaled Jacobian of at least 0.2)",
         })));
     }
     let propose_seconds = t2.elapsed().as_secs_f64();
     let mut tried = numbers.clone();
-    tried["layout"] = json!(passage::LAYOUT);
+    tried["layout"] = json!(layout);
     let r6z = |x: f64| r6(x) + 0.0;
     let entry = json!({
         "region": 0,
@@ -472,8 +593,8 @@ pub(super) fn propose_passage(
         "volume": r6(volume),
         "volume_share": 1.0,
         "route": "stack_blocks",
-        "layout": passage::LAYOUT,
-        "alternatives": [passage::LAYOUT],
+        "layout": layout,
+        "alternatives": alternatives,
         "tried": [tried],
         "stations": StackOptions::default().stations,
         "cell_size": r6(stacked.cell_size),
@@ -481,6 +602,7 @@ pub(super) fn propose_passage(
             "span": stacked.span_cells,
             "around_vane": stacked.around_cells,
             "across_ring": stacked.ring_cells,
+            "cut_to_cut": stacked.across_cells,
         },
         "blocks": {"first": 0, "count": file.blocks.len()},
         "blocked_volume": r6(volume),
@@ -493,7 +615,7 @@ pub(super) fn propose_passage(
     let topology_json = finish_topology(
         whole.as_mut(),
         sha,
-        vec![json!({"region": 0, "layout": passage::LAYOUT})],
+        vec![json!({"region": 0, "layout": layout})],
         true,
         volume,
         &patches,
@@ -547,7 +669,7 @@ pub(super) fn propose_passage(
     Ok(Bladed::Blocked(Box::new(Proposed {
         report,
         topology: whole,
-        patch_map: pmap,
+        patch_map: pmap.clone(),
         view,
         reached: vec![true; facets],
     })))

@@ -21,6 +21,10 @@ The planner entry (engine-planner) is drawn by draw_plan from the index of
 the bundle and the plan.json of its work folder: the valve lift, the epochs
 with the angle each mesh was made at, and the cut of three of the meshes.
 
+The entry valve-closing is drawn by draw_regions: the cells of the cut are
+coloured by the connected part of the mesh they belong to, found here from
+the faces the cells share, so a gap that leaks would show as one colour.
+
 Needs Python 3 with numpy, h5py and matplotlib. MurmelCraft is not used:
 it shows a mesh as stored, and these pictures show it moved.
 """
@@ -83,7 +87,8 @@ ENTRIES = {
                      "transfer": "elbow-handover"},
         "figure": "motion-transfer-elbow.png",
         "title": "Hand-over between two polyhedral meshes of an elbow (kofl motion transfer)",
-    },    "engine-chamber-valve": {
+    },
+    "engine-chamber-valve": {
         "commands": [
             ["mesh", "{repo}/test-fixtures/engine-chamber/chamber.stl", "chamber",
              "--settings", "{repo}/test-fixtures/engine-chamber/settings.json"],
@@ -92,6 +97,12 @@ ENTRIES = {
         "weights": {"bundle": "valve-chamber", "body": "valve", "theta": 180.0},
         "figure": "motion-engine-chamber-weights.png",
         "title": "A valve moves in a mesh of kofl mesh: node weights (RBF) and the certificate",
+    },
+    "valve-closing": {
+        "builds": [("valve-closing.json", "valve-closing")],
+        "regions": {"bundle": "valve-closing", "angles": [0.0, 345.0, 450.0]},
+        "figure": "motion-valve-closing.png",
+        "title": "A valve that closes: the mesh is cut along the edge of the port",
     },
     "engine-planner": {
         "files": [
@@ -856,6 +867,131 @@ def draw_plan(entry, spec, folder):
     return figure
 
 
+# --- a valve that closes ----------------------------------------------------
+
+
+def connected_parts(points, faces, cells):
+    """The connected part of every cell: cells that share a face are one
+    part. The partitions of the file hold copies of the points they share,
+    and the two sides of a cut lie at the same place, so points are named by
+    GlobalPointIds, which read_cells leaves out: `points` holds them as its
+    last column."""
+    number = points[:, -1].astype(int)
+    owner, root = {}, {c: c for c in cells}
+
+    def find(c):
+        while root[c] != c:
+            root[c] = root[root[c]]
+            c = root[c]
+        return c
+
+    for cell, own in cells.items():
+        for f in own:
+            key = tuple(sorted(number[faces[f]]))
+            if key in owner:
+                root[find(cell)] = find(owner[key])
+            owner[key] = cell
+    return {c: find(c) for c in cells}
+
+
+def draw_regions(entry, spec, folder):
+    how = spec["regions"]
+    bundle = folder / how["bundle"]
+    index = json.loads((bundle / "motion.json").read_text())
+    config = index["generator"]["config"]
+    period = index["parameter"]["period"]
+    body = index["bodies"][0]
+    law = Law(body["motion"], period)
+    epochs = index["epochs"]
+    seat, t = config["port_length"], config["head_thickness"]
+    rs, rp, rv = config["stem_radius"], config["port_radius"], config["valve_radius"]
+    radius, length = config["pipe_radius"], config["pipe_length"]
+
+    fig = plt.figure(figsize=(14, 8.8), dpi=120, facecolor="white")
+    n = len(how["angles"])
+    grid = fig.add_gridspec(2, n, height_ratios=[6.2, 1.5], hspace=0.26, wspace=0.12,
+                            left=0.055, right=0.985, top=0.9, bottom=0.07)
+    fig.text(0.055, 0.962, spec["title"], ha="left", fontsize=15, color=INK, weight="bold")
+    fig.text(0.055, 0.932, "Cut through the axis near the seat. Cells are coloured by the connected part of the mesh "
+             "they belong to, found from the faces they share. Grey: solid. Orange line: the seal.",
+             ha="left", fontsize=9.5, color=MUTED)
+    for k, theta in enumerate(how["angles"]):
+        ax = fig.add_subplot(grid[0, k])
+        epoch = next(e for e in epochs if e["start"] <= theta < e["end"])
+        path = bundle / epoch["mesh"]
+        points, faces, cells, (weight,) = read_cells(path, [epoch["weights"][body["name"]]])
+        with h5py.File(path, "r") as f:
+            number = f["VTKHDF/internal/PointData/GlobalPointIds"][:]
+        s = law(theta)
+        x = points + np.outer(weight * (s - law(epoch["rest"])), body["axis"])
+        x = np.column_stack((x, number))
+        part = connected_parts(x, faces, cells)
+        # the plane beside the axis cuts whole cells, not their faces
+        cut = slice_cells(x, faces, cells, 2, 1e-4 * radius)
+        inlet = min(cells, key=lambda c: x[faces[cells[c][0]], 0].mean())
+        for name, own, colour in [
+            ("port", lambda c: part[c] == part[inlet], "#93c5fd"),
+            ("pipe", lambda c: part[c] != part[inlet], "#86efac"),
+        ]:
+            loops = [loop for c, all_loops in cut.items() if own(c) for loop in all_loops]
+            ax.add_collection(PolyCollection([np.column_stack((q[:, 1], q[:, 0])) * 1e3 for q in loops],
+                                             facecolors=colour, edgecolors="white", linewidths=0.5, zorder=2))
+        parts = len(set(part.values()))
+        closed = bool(epoch.get("closed_seals"))
+        if closed != (parts == 2):
+            raise SystemExit(f"{entry}: {parts} parts at {theta} degrees, closed_seals {epoch.get('closed_seals')}")
+        ax.add_patch(Rectangle((-rs * 1e3, -4), 2e3 * rs, (seat + s) * 1e3 + 4, color=SOLID, lw=0, zorder=0))
+        ax.add_patch(Rectangle((-rv * 1e3, (seat + s) * 1e3), 2e3 * rv, t * 1e3, color=SOLID, lw=0, zorder=0))
+        for side in (-1, 1):
+            ax.add_patch(Rectangle((side * rp * 1e3, 0), side * (radius - rp) * 1e3, seat * 1e3,
+                                   color=SOLID, lw=0, zorder=0))
+            if closed:
+                ax.plot([side * rp * 1e3] * 2, [seat * 1e3, (seat + s) * 1e3], color=NEW, lw=3.5, zorder=4,
+                        solid_capstyle="butt")
+        # one side of the axis, near the seat
+        ax.set_xlim(rs * 1e3 - 1.2, radius * 1e3 * 0.86)
+        ax.set_ylim((seat + 0.016) * 1e3, (seat - 0.0065) * 1e3)
+        ax.set_aspect("equal")
+        what = "closed: two parts" if closed else "open: one part"
+        ax.set_title(f"{theta:g}°  ·  lift {s * 1e3:.2f} mm  ·  {what}", fontsize=11, color=INK)
+        ax.set_xlabel("distance from the axis, mm", color=MUTED, fontsize=9)
+        ax.tick_params(colors=MUTED, labelsize=8, length=2)
+        for side in ax.spines.values():
+            side.set_visible(False)
+        if k == 0:
+            ax.set_ylabel("x along the axis, mm", color=MUTED, fontsize=9)
+        else:
+            ax.set_yticklabels([])
+    ax = fig.add_subplot(grid[1, :])
+    angles = np.linspace(0, period, 1441)
+    ax.plot(angles, [law(a) * 1e3 for a in angles], color=LINE, lw=2, zorder=3)
+    for e in epochs:
+        if e.get("closed_seals"):
+            ax.axvspan(e["start"], e["end"], color="#ffedd5", lw=0, zorder=0)
+            ax.text((e["start"] + e["end"]) / 2, config["lift_max"] * 1e3 * 0.55, "closed",
+                    color="#9a3412", fontsize=10, ha="center")
+    for e in index["events"]:
+        ax.axvline(e["theta"], color=EVENT, lw=0.8, zorder=1)
+    for theta in how["angles"]:
+        ax.plot([theta], [law(theta) * 1e3], "o", color=INK, ms=5, zorder=4)
+    ax.set_xlim(0, period)
+    ax.set_ylim(0, None)
+    ax.set_xticks(np.arange(0, period + 1, 90))
+    ax.set_xlabel("crank angle, degrees (grey lines: the mesh changes; dots: the angles above)",
+                  color=MUTED, fontsize=9)
+    ax.set_title("lift of the valve, mm", fontsize=10, color=INK, loc="left")
+    ax.grid(axis="y", color=GRID, lw=0.8)
+    ax.tick_params(colors=MUTED, labelsize=8, length=2)
+    for name, side in ax.spines.items():
+        side.set_visible(name == "bottom")
+        side.set_color(GRID)
+    FIGURES.mkdir(parents=True, exist_ok=True)
+    out = FIGURES / spec["figure"]
+    fig.savefig(out)
+    plt.close(fig)
+    return out
+
+
 def main():
     if len(sys.argv) < 3:
         raise SystemExit(__doc__)
@@ -887,6 +1023,8 @@ def main():
         (folder / "results.json").write_text(json.dumps(results, indent=1) + "\n")
         if "plan" in spec:
             figure = draw_plan(name, spec, folder)
+        elif "regions" in spec:
+            figure = draw_regions(name, spec, folder)
         elif "weights" in spec:
             figure = draw_weights(name, spec, folder)
         elif "handover" in spec:

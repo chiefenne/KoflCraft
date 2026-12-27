@@ -154,8 +154,9 @@ pub fn shorten(
         }
     }
     let triangles = facets.iter().map(|f| f.triangle).collect();
-    let shortened = ClosedSurface::new(vertices, triangles, surface.patch_names().to_vec())
-        .map_err(|e| format!("shortened surface: {e:?}"))?;
+    let shortened =
+        ClosedSurface::with_hollows(vertices, triangles, surface.patch_names().to_vec())
+            .map_err(|e| format!("shortened surface: {e:?}"))?;
     Ok((shortened, planes))
 }
 
@@ -405,5 +406,6 @@ fn full_surface(
             *v = index[*v];
         }
     }
-    ClosedSurface::new(used, triangles, names).map_err(|e| format!("full domain surface: {e:?}"))
+    ClosedSurface::with_hollows(used, triangles, names)
+        .map_err(|e| format!("full domain surface: {e:?}"))
 }

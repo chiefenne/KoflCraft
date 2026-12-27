@@ -510,6 +510,86 @@ impl NurbsCurve {
             ..self.clone()
         }
     }
+
+    /// The curve with the knot `u` once more (Boehm 1980, A5.1 of Piegl
+    /// and Tiller): the same points at the same parameters.
+    fn with_knot(&self, u: f64) -> Self {
+        let p = self.degree;
+        let n = self.points.len() - 1;
+        let k = find_span(n, p, u, &self.knots);
+        let h = |i: usize| H {
+            v: self.points[i] * self.weights[i],
+            w: self.weights[i],
+        };
+        let mut hs: Vec<H> = Vec::with_capacity(n + 2);
+        for i in 0..=n + 1 {
+            hs.push(if i + p <= k {
+                h(i)
+            } else if i > k {
+                h(i - 1)
+            } else {
+                let a = (u - self.knots[i]) / (self.knots[i + p] - self.knots[i]);
+                H {
+                    v: h(i - 1).v * (1.0 - a) + h(i).v * a,
+                    w: h(i - 1).w * (1.0 - a) + h(i).w * a,
+                }
+            });
+        }
+        let mut knots = self.knots.clone();
+        knots.insert(k + 1, u);
+        Self {
+            degree: p,
+            points: hs.iter().map(|h| h.v / h.w).collect(),
+            weights: hs.iter().map(|h| h.w).collect(),
+            knots,
+        }
+    }
+
+    /// The part of the curve between the parameters `t0` < `t1` as a curve
+    /// of its own, with the same parameters. `None` where the two do not
+    /// lie in the domain in that order.
+    pub fn between(&self, t0: f64, t1: f64) -> Option<Self> {
+        let (a, b) = self.domain();
+        let near = 1e-12 * (b - a).abs().max(f64::MIN_POSITIVE);
+        // a parameter next to a knot is that knot
+        let snap = |t: f64| {
+            self.knots
+                .iter()
+                .copied()
+                .find(|k| (k - t).abs() <= near)
+                .unwrap_or(t)
+        };
+        let (t0, t1) = (snap(t0.clamp(a, b)), snap(t1.clamp(a, b)));
+        if t0 >= t1 || !t0.is_finite() || !t1.is_finite() {
+            return None;
+        }
+        let p = self.degree;
+        let mut c = self.clone();
+        for t in [t0, t1] {
+            // the ends of the domain are full already
+            if t == a || t == b {
+                continue;
+            }
+            let have = c.knots.iter().filter(|k| **k == t).count();
+            for _ in have..p {
+                c = c.with_knot(t);
+            }
+        }
+        let j0 = c.knots.iter().rposition(|k| *k == t0)?;
+        let j1 = c.knots.iter().position(|k| *k == t1)?;
+        if j0 < p || j1 <= j0 || j1 + p > c.knots.len() {
+            return None;
+        }
+        let mut knots = vec![t0];
+        knots.extend_from_slice(&c.knots[j0 + 1 - p..j1 + p]);
+        knots.push(t1);
+        Self::new(
+            p,
+            c.points[j0 - p..j1].to_vec(),
+            c.weights[j0 - p..j1].to_vec(),
+            knots,
+        )
+    }
 }
 
 /// Point and two derivatives of a rational curve from its homogeneous ones
@@ -646,10 +726,30 @@ impl NurbsSurface {
         [s, su_, sv_, suu, suv, svv]
     }
 
+    /// Parameters brought into the domain along a closed direction: a
+    /// loop that runs once round a closed surface is unwrapped to
+    /// parameters a period on (see `trimmed`), where the evaluation would
+    /// clamp them to the seam.
+    pub fn within(&self, u: f64, v: f64) -> (f64, f64) {
+        let ((u0, u1), (v0, v1)) = self.domain();
+        let turn = |x: f64, lo: f64, hi: f64, closed: bool| {
+            if closed && hi > lo && (x < lo || x > hi) {
+                lo + (x - lo).rem_euclid(hi - lo)
+            } else {
+                x
+            }
+        };
+        (
+            turn(u, u0, u1, self.closed[0]),
+            turn(v, v0, v1, self.closed[1]),
+        )
+    }
+
     /// The closest point of the surface to `q` and the unit normal there
     /// (S_u × S_v), with the parameters.
     pub fn closest(&self, q: Vec3, hint: Option<(f64, f64)>) -> Option<(Vec3, Vec3, (f64, f64))> {
         let ((u0, u1), (v0, v1)) = self.domain();
+        let hint = hint.map(|(u, v)| self.within(u, v));
         let mut best = (u0, v0, f64::INFINITY);
         // the evaluation at the best start, for Newton's first step and the
         // fallback (evaluated once)
@@ -688,6 +788,46 @@ impl NurbsSurface {
                 }
             }
         }
+        let (mut u, mut v, mut e) = self.descend(q, (best.0, best.1), at_best);
+        if (e[0] - q).length() > best.2 {
+            u = best.0;
+            v = best.1;
+            e = at_best.unwrap_or_else(|| self.eval(u, v));
+        }
+        // A surface that closes on itself along a part of its border only
+        // (a loft from a circle to an open profile): the way down that ends
+        // there may go on from the other end of the parameter.
+        for (i, (lo, hi)) in [(u0, u1), (v0, v1)].into_iter().enumerate() {
+            let at = [u, v][i];
+            if self.closed[i] || (at != lo && at != hi) {
+                continue;
+            }
+            let mut other = [u, v];
+            other[i] = if at == lo { hi } else { lo };
+            let there = self.eval(other[0], other[1]);
+            let d = (e[0] - q).length();
+            if (there[0] - e[0]).length() <= 1e-6 * d {
+                let (a, b, f) = self.descend(q, (other[0], other[1]), Some(there));
+                if (f[0] - q).length() < (1.0 - 1e-6) * d {
+                    (u, v, e) = (a, b, f);
+                }
+            }
+        }
+        let [s, su, sv, ..] = e;
+        let n = self.normal(u, v, su, sv)?;
+        Some((s, n, (u, v)))
+    }
+
+    /// Newton's method for the closest point to `q` from the parameters
+    /// `from` (whose evaluation is `start`, if it is known): the parameters
+    /// it ends at and the evaluation there.
+    fn descend(
+        &self,
+        q: Vec3,
+        from: (f64, f64),
+        mut start: Option<[Vec3; 6]>,
+    ) -> (f64, f64, [Vec3; 6]) {
+        let ((u0, u1), (v0, v1)) = self.domain();
         // A surface closed in u or v (a swept circle, a revolved profile)
         // has its seam where both ends of that parameter meet: Newton goes
         // on through the seam rather than stop at the clamp.
@@ -701,8 +841,7 @@ impl NurbsSurface {
                 x.clamp(lo, hi)
             }
         };
-        let (mut u, mut v) = (best.0, best.1);
-        let mut start = at_best;
+        let (mut u, mut v) = from;
         for _ in 0..50 {
             let [s, su, sv, suu, suv, svv] = start.take().unwrap_or_else(|| self.eval(u, v));
             let r = s - q;
@@ -734,15 +873,22 @@ impl NurbsSurface {
                 break;
             }
         }
-        let mut e = self.eval(u, v);
-        if (e[0] - q).length() > best.2 {
-            u = best.0;
-            v = best.1;
-            e = at_best.unwrap_or_else(|| self.eval(u, v));
+        (u, v, self.eval(u, v))
+    }
+
+    /// The unit normal at (u, v) from the derivatives `su` and `sv` there.
+    /// Where S_u × S_v is zero (a row of control points that is one point,
+    /// the tip of a rounded cap) it is the normal a little towards the
+    /// middle of the domain, which the surface's normal tends to.
+    fn normal(&self, u: f64, v: f64, su: Vec3, sv: Vec3) -> Option<Vec3> {
+        let n = su.cross(sv);
+        if n.length() > 1e-12 * (su.dot(su) + sv.dot(sv)) {
+            return unit(n);
         }
-        let [s, su, sv, ..] = e;
-        let n = unit(su.cross(sv))?;
-        Some((s, n, (u, v)))
+        let ((u0, u1), (v0, v1)) = self.domain();
+        let to = |x: f64, a: f64, b: f64| x + (0.5 * (a + b) - x) * 1e-5;
+        let [_, du, dv, ..] = self.eval(to(u, u0, u1), to(v, v0, v1));
+        unit(du.cross(dv)).or_else(|| unit(n))
     }
 
     pub fn placed(&self, m: &Placement) -> Self {
@@ -980,8 +1126,9 @@ impl CadSurface {
                 ))
             }
             Self::Nurbs(s) => {
+                let (u, v) = s.within(u, v);
                 let [p, du, dv, ..] = s.eval(u, v);
-                Some((p, unit(du.cross(dv))?))
+                Some((p, s.normal(u, v, du, dv)?))
             }
         }
     }
@@ -1055,6 +1202,77 @@ mod tests {
             vec![0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
         )
         .unwrap()
+    }
+
+    /// Invariant: a part of a curve is the same curve between its two
+    /// parameters: a rational circle of four quarter arcs (knots of
+    /// multiplicity two inside) and a cubic with single knots give the same
+    /// points and tangents at the same parameters to 1e-13, whether the cut
+    /// falls on a knot or between two, and the part starts and ends at the
+    /// cut. A part taken without the weights leaves the circle; one whose
+    /// control points start one too early starts at another point.
+    #[test]
+    fn a_part_of_a_curve_is_the_same_curve() {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let circle = NurbsCurve::new(
+            2,
+            [
+                (1.0, 0.0),
+                (1.0, 1.0),
+                (0.0, 1.0),
+                (-1.0, 1.0),
+                (-1.0, 0.0),
+                (-1.0, -1.0),
+                (0.0, -1.0),
+                (1.0, -1.0),
+                (1.0, 0.0),
+            ]
+            .map(|(x, y)| Vec3::new(x, y, 0.5))
+            .to_vec(),
+            vec![1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0],
+            vec![
+                0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0,
+            ],
+        )
+        .unwrap();
+        let cubic = NurbsCurve::new(
+            3,
+            vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 2.0, 0.0),
+                Vec3::new(2.0, -1.0, 1.0),
+                Vec3::new(3.0, 0.5, 0.0),
+                Vec3::new(4.0, 1.0, -1.0),
+                Vec3::new(5.0, 0.0, 0.0),
+            ],
+            vec![1.0, 2.0, 0.5, 1.0, 1.5, 1.0],
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 3.0, 3.0, 3.0],
+        )
+        .unwrap();
+        for c in [&circle, &cubic] {
+            let (a, b) = c.domain();
+            let at = |x: f64| a + (b - a) * x;
+            for (x0, x1) in [
+                (0.0, 1.0),
+                (0.1, 0.9),
+                (0.25, 0.5),
+                (0.3, 0.31),
+                (0.0, 0.4),
+                (0.6, 1.0),
+            ] {
+                let part = c.between(at(x0), at(x1)).unwrap();
+                assert_eq!(part.domain(), (at(x0), at(x1)));
+                for k in 0..=20 {
+                    let t = at(x0 + (x1 - x0) * k as f64 / 20.0);
+                    let (p, d, _) = c.eval(t);
+                    let (q, e, _) = part.eval(t);
+                    assert!((p - q).length() < 1e-13, "{x0} {x1} {t}");
+                    assert!((d - e).length() < 1e-11 * d.length(), "{x0} {x1} {t}");
+                }
+            }
+            assert!(c.between(at(0.5), at(0.5)).is_none());
+            assert!(c.between(at(0.7), at(0.2)).is_none());
+        }
     }
 
     /// Invariant: the rational quadratic quarter circle is the circle to

@@ -1,6 +1,6 @@
 [package]
 name = "koflcraft"
-version = "0.6.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 
@@ -9,7 +9,7 @@ members = ["crates/*"]
 resolver = "3"
 
 [workspace.package]
-version = "0.6.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT"
 
@@ -17,17 +17,21 @@ license = "MIT"
 block-smoother = { path = "crates/block-smoother" }
 mesh-core = { path = "crates/mesh-core" }
 mesh-features = { path = "crates/mesh-features" }
+mesh-query = { path = "crates/mesh-query" }
+mesh-porous = { path = "crates/mesh-porous" }
 mesh-step = { path = "crates/mesh-step" }
+mesh-flow = { path = "crates/mesh-flow" }
 mesh-geometry = { path = "crates/mesh-geometry" }
 mesh-algorithms = { path = "crates/mesh-algorithms" }
+mesh-blocking = { path = "crates/mesh-blocking" }
 mesh-quality = { path = "crates/mesh-quality" }
 mesh-io = { path = "crates/mesh-io" }
 mesh-engine = { path = "crates/mesh-engine" }
 mesh-tools = { path = "crates/mesh-tools" }
 mesh-mcp = { path = "crates/mesh-mcp" }
 cap-std = "=4.0.3"
-serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["float_roundtrip"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
 blake3 = "=1.8.7"
 sha2 = "=0.11.1"
 toml = "=1.2.1"

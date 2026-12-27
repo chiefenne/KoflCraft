@@ -1,0 +1,5 @@
+{"config": {"template": "finned_pipe",
+            "outer_diameter": 0.02, "wall_thickness": 0.002, "length": 0.06,
+            "fins": {"count": 8, "thickness": 0.001, "length": 0.02},
+            "air_box": {"upstream": 0.08, "downstream": 0.16, "side": 0.08}},
+ "output": "pipe.json", "case": "case-skeleton.toml", "mesh": "pipe-mesh/foehncraft.vtkhdf"}

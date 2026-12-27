@@ -30,7 +30,9 @@
 //!    tetrahedron that is larger than the size field, or whose
 //!    radius-to-shortest-edge ratio exceeds the bound, is inserted when it
 //!    lies inside the domain and not too close to the wall. Insertions never
-//!    cross a surface triangle, so the boundary stays recovered.
+//!    cross a surface triangle, so the boundary stays recovered. The size
+//!    field grows from the wall, where each wall triangle asks for a share
+//!    of its own edge length (`wall_spacing`).
 
 #![allow(clippy::needless_range_loop)] // parallel per-vertex and per-face arrays
 
@@ -41,7 +43,11 @@ use crate::remesh::ClosestSet;
 use crate::sizing::SizeField;
 use crate::sizing::surface::{Primitive, Weighted, WeightedSet};
 use mesh_core::geometry::Vec3;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
+
+mod mirror;
+pub use mirror::Mirror;
+use mirror::{Classes, Kept, key};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScaffoldOptions {
@@ -101,9 +107,26 @@ pub struct ScaffoldStats {
     /// Flat tetrahedra on two wall triangles of one plane that the flood
     /// had put inside, left out with the wall moved to their other faces.
     pub flat_wall_tetrahedra: usize,
+    /// Classes of several edges of swept solids that the recovery split
+    /// together (an edge with its image and its rows).
+    pub mirrored_splits: usize,
+    /// Quadrilaterals of swept solids where the tetrahedralization took
+    /// the other diagonal to agree with the image.
+    pub turned_ties: usize,
+    /// Edges of swept solids flipped together with their images.
+    pub mirrored_flips: usize,
+    /// Swept solids the recovery could not keep as sweeps.
+    pub mirrors_lost: usize,
+    /// Flat tetrahedra on two triangles of an inner surface that went
+    /// only after the surface took the other diagonal of their
+    /// quadrilateral.
+    pub turned_inner_diagonals: usize,
     pub interior_points: usize,
     pub tetrahedra: usize,
     pub refused: usize,
+    /// Circumcentres not inserted because they lie in the smallest sphere
+    /// through a surface triangle.
+    pub encroached: usize,
     pub sliver_points: usize,
     pub removed_edges: usize,
     /// Tetrahedra still below the sliver quality.
@@ -121,6 +144,157 @@ const RECOVERY_FLOOR: f64 = 1e-7;
 /// An interior point nearer to a vertex than this share of the local
 /// spacing is not inserted.
 const NEAR_VERTEX: f64 = 1e-3;
+
+/// Centre and radius of the circle through the corners of a triangle
+/// (`None` for a triangle without area).
+/// Share of a wall triangle's mean edge that the interior beside it is
+/// spaced at.
+///
+/// A tetrahedron of the refinement passes when its circumradius is no more
+/// than the spacing, so with the mean edge itself the inner points stood up
+/// to 1.6 times as far apart as the wall's points: one inner point faced 11
+/// to 13 wall points, the merged faces of its dual cell bent, the cell
+/// passed through itself and was split (CORE-09), and the split-off pieces
+/// held the steep faces. On the coarse heat exchanger with swept solids the
+/// shares 1.0 / 0.9 / 0.8 / 0.7 left 2,187 / 1,442 / 1,148 / 942 water
+/// cells and 863 / 683 / 775 / 1,269 air cells with a face above 70 degrees
+/// (research/thin-swept-prisms.md, "The spacing of the interior beside the
+/// wall").
+const INNER_SHARE: f64 = 0.8;
+
+/// A wall triangle counts as narrow where this many of its shortest edges
+/// are less than [`INNER_SHARE`] of its mean edge; the interior beside it is
+/// then spaced by the shortest edge.
+///
+/// The strips a swept plate leaves on a tube's bore are right triangles of
+/// 0.78 by 1.5 mm. The shortest edge of every triangle (factor 1.0 and no
+/// share) made the spacing jump between neighbouring wall triangles of an
+/// ordinary surface and cost the air of the heat exchanger 300 to 400 cells;
+/// 1.2 touches only the clearly narrow ones (shortest edge under two thirds
+/// of the mean) and mended a block with two tubes from 88 steep faces to 7.
+const NARROW_SHARE: f64 = 1.2;
+
+/// The spacing beside a wall triangle is never less than this share of its
+/// mean edge, so a needle of the wall does not fill the interior with
+/// points.
+const NARROW_FLOOR: f64 = 0.5;
+
+/// The spacing of the interior beside one wall triangle: [`INNER_SHARE`] of
+/// its mean edge, [`NARROW_SHARE`] of its shortest edge where that is less,
+/// and at least [`NARROW_FLOOR`] of the mean edge.
+fn wall_spacing(p: [Vec3; 3]) -> f64 {
+    let edges = [
+        (p[0] - p[1]).length(),
+        (p[1] - p[2]).length(),
+        (p[2] - p[0]).length(),
+    ];
+    let mean = (edges[0] + edges[1] + edges[2]) / 3.0;
+    let shortest = edges[0].min(edges[1]).min(edges[2]);
+    (INNER_SHARE * mean)
+        .min(NARROW_SHARE * shortest)
+        .max(NARROW_FLOOR * mean)
+}
+
+fn circumcircle(p: [Vec3; 3]) -> Option<(Vec3, f64)> {
+    let (a, b) = (p[1] - p[0], p[2] - p[0]);
+    let n = a.cross(b);
+    let nn = n.dot(n);
+    if nn <= 0.0 || !nn.is_finite() {
+        return None;
+    }
+    let o = (n.cross(a) * b.dot(b) + b.cross(n) * a.dot(a)) / (2.0 * nn);
+    Some((p[0] + o, o.length()))
+}
+
+/// Balls in a tree of boxes, to ask whether a point lies in any of them.
+struct Balls {
+    balls: Vec<(Vec3, f64)>,
+    nodes: Vec<BallNode>,
+}
+
+#[derive(Clone, Copy)]
+struct BallNode {
+    min: [f64; 3],
+    max: [f64; 3],
+    /// A leaf: the range of its balls. Else: its two children.
+    range: (usize, usize),
+    leaf: bool,
+}
+
+impl Balls {
+    const LEAF: usize = 8;
+
+    fn new(mut balls: Vec<(Vec3, f64)>) -> Self {
+        let mut nodes = Vec::new();
+        if !balls.is_empty() {
+            let n = balls.len();
+            Self::build(&mut balls, &mut nodes, 0, n);
+        }
+        Self { balls, nodes }
+    }
+
+    fn build(
+        balls: &mut [(Vec3, f64)],
+        nodes: &mut Vec<BallNode>,
+        start: usize,
+        end: usize,
+    ) -> usize {
+        let (mut min, mut max) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        let (mut low, mut high) = (min, max);
+        for &(o, r) in &balls[start..end] {
+            for (k, x) in [o.x, o.y, o.z].into_iter().enumerate() {
+                min[k] = min[k].min(x - r);
+                max[k] = max[k].max(x + r);
+                low[k] = low[k].min(x);
+                high[k] = high[k].max(x);
+            }
+        }
+        let id = nodes.len();
+        nodes.push(BallNode {
+            min,
+            max,
+            range: (start, end),
+            leaf: true,
+        });
+        if end - start > Self::LEAF {
+            // split at the median along the longest spread of the centres
+            let spread = [high[0] - low[0], high[1] - low[1], high[2] - low[2]];
+            let axis = (0..3).fold(0, |a, k| if spread[k] > spread[a] { k } else { a });
+            let along = |v: Vec3| [v.x, v.y, v.z][axis];
+            let mid = (start + end) / 2;
+            balls[start..end]
+                .select_nth_unstable_by(mid - start, |a, b| along(a.0).total_cmp(&along(b.0)));
+            let left = Self::build(balls, nodes, start, mid);
+            let right = Self::build(balls, nodes, mid, end);
+            nodes[id].range = (left, right);
+            nodes[id].leaf = false;
+        }
+        id
+    }
+
+    /// Whether `p` lies inside one of the balls.
+    fn holds(&self, p: Vec3) -> bool {
+        if self.nodes.is_empty() {
+            return false;
+        }
+        let x = [p.x, p.y, p.z];
+        let mut stack = vec![0usize];
+        while let Some(i) = stack.pop() {
+            let node = self.nodes[i];
+            if (0..3).any(|k| x[k] < node.min[k] || x[k] > node.max[k]) {
+                continue;
+            }
+            let (a, b) = node.range;
+            if !node.leaf {
+                stack.push(a);
+                stack.push(b);
+            } else if self.balls[a..b].iter().any(|&(o, r)| (p - o).length() < r) {
+                return true;
+            }
+        }
+        false
+    }
+}
 
 fn sorted(mut f: [usize; 3]) -> [usize; 3] {
     f.sort_unstable();
@@ -186,15 +360,25 @@ const FLIP_ROUNDS: usize = 64;
 /// recovers the edge without a Steiner point, and the wall keeps its shape.
 /// Returns the number of flips.
 ///
-/// Only ties are flipped: flipping every pair that is not Delaunay in its
-/// plane moved the triangles of the furnace tube next to the side walls,
-/// and its third wall layer then collided (research/flat-wall-recovery.md).
-/// A flip only makes Delaunay edges, which are not flipped back while
-/// `edges` is fixed, so the rounds end; [`FLIP_ROUNDS`] bounds them anyway.
+/// Of the wall's own triangles only ties are flipped: flipping every pair
+/// that is not Delaunay in its plane moved the triangles of the furnace
+/// tube next to the side walls, and its third wall layer then collided
+/// (research/flat-wall-recovery.md). A pair with a recovery point at a
+/// corner (a point not in `input`) is flipped whenever its edge is not
+/// Delaunay in the plane and the other diagonal is an edge of the
+/// tetrahedralization: the splits of the recovery made that pair, and
+/// splitting it again leaves edges that are not Delaunay either, without
+/// end on some walls. A flip only makes Delaunay edges, which are not
+/// flipped back while `edges` is fixed, so the rounds end;
+/// [`FLIP_ROUNDS`] bounds them anyway. The edges in `skip` are left alone
+/// (those of swept solids, which [`mirror`] turns and splits by its own
+/// rules).
 fn flip_in_planes(
     points: &[Vec3],
     surface: &mut [([usize; 3], usize, bool)],
     edges: &HashSet<(usize, usize)>,
+    input: &HashSet<usize>,
+    skip: &HashSet<(usize, usize)>,
 ) -> usize {
     let mut flips = 0;
     for _ in 0..FLIP_ROUNDS {
@@ -207,7 +391,7 @@ fn flip_in_planes(
         }
         let mut missing: Vec<(usize, usize)> = sides
             .iter()
-            .filter(|(e, ts)| ts.len() == 2 && !edges.contains(e))
+            .filter(|(e, ts)| ts.len() == 2 && !edges.contains(e) && !skip.contains(e))
             .map(|(e, _)| *e)
             .collect();
         missing.sort_unstable();
@@ -265,7 +449,8 @@ fn flip_in_planes(
                 x.cross(y).length().atan2(x.dot(y))
             };
             let excess = angle(pc, pa, pb) + angle(pd, pa, pb) - std::f64::consts::PI;
-            if edges.contains(&other) && excess.abs() <= PLANE_SINE {
+            let made = excess > 0.0 && [a, b, c, d].iter().any(|v| !input.contains(v));
+            if edges.contains(&other) && (excess.abs() <= PLANE_SINE || made) {
                 surface[i] = ([c, a, d], tag, shell);
                 surface[j] = ([d, b, c], tag, shell);
                 touched[i] = true;
@@ -290,11 +475,14 @@ fn flip_in_planes(
 /// no split can mend; instead the wall takes its other two faces (the
 /// other diagonal of the same quadrilateral, the same plane and the same
 /// outward side), which become the constrained faces, and the tetrahedron
-/// is outside. Returns how many were left out.
+/// is outside. The triangles in `locked` keep their diagonal (the ends of
+/// a swept solid, whose other end is their image). Returns how many were
+/// left out.
 fn drop_flat_wall_tetrahedra(
     dt: &mut Delaunay,
     inside: &mut [bool],
     surface: &mut [([usize; 3], usize, bool)],
+    locked: &HashSet<[usize; 3]>,
 ) -> usize {
     let mut wall: HashMap<[usize; 3], usize> = surface
         .iter()
@@ -318,7 +506,10 @@ fn drop_flat_wall_tetrahedra(
         let [(i, s), (j, u)] = on[..] else {
             continue;
         };
-        if surface[s].1 != surface[u].1 {
+        if surface[s].1 != surface[u].1
+            || locked.contains(&sorted(surface[s].0))
+            || locked.contains(&sorted(surface[u].0))
+        {
             continue;
         }
         let (n1, n2) = (normal(surface[s].0), normal(surface[u].0));
@@ -411,6 +602,43 @@ pub fn build_with_shells(
     field: Option<&SizeField>,
     hole: Option<&dyn Fn(Vec3) -> bool>,
 ) -> Result<(Scaffold, ScaffoldStats), String> {
+    let inner = Inner {
+        shells,
+        mirrors: &[],
+    };
+    build_with_mirrors(vertices, triangles, tags, inner, opts, field, hole)
+        .map(|(s, st, _)| (s, st))
+}
+
+/// What lies inside the domain for [`build_with_mirrors`].
+#[derive(Clone, Copy, Default)]
+pub struct Inner<'a> {
+    /// The shell triangles, as for [`build_with_shells`].
+    pub shells: &'a [([usize; 3], usize)],
+    /// The swept solids among the surfaces (MD-24).
+    pub mirrors: &'a [Mirror],
+}
+
+/// A solid the builder kept as a sweep, in the points of the scaffold,
+/// or why it could not.
+pub type Mirrored = Result<Mirror, String>;
+
+/// [`build_with_shells`] with swept solids among the surfaces: the
+/// recovery splits an edge of such a solid together with its image on the
+/// far end and its rows up the side faces, so its surface stays a sweep
+/// ([`mirror`]). Answers one entry per solid, in the order given: its
+/// sweep in the points of the scaffold, or why it was recovered like any
+/// other surface.
+pub fn build_with_mirrors(
+    vertices: &[Vec3],
+    triangles: &[[usize; 3]],
+    tags: &[usize],
+    inner: Inner,
+    opts: ScaffoldOptions,
+    field: Option<&SizeField>,
+    hole: Option<&dyn Fn(Vec3) -> bool>,
+) -> Result<(Scaffold, ScaffoldStats, Vec<Mirrored>), String> {
+    let shells = inner.shells;
     if triangles.len() != tags.len()
         || triangles.iter().flatten().any(|&v| v >= vertices.len())
         || shells
@@ -459,42 +687,141 @@ pub fn build_with_shells(
         0 => (4 * vertices.len()).max(MIN_RECOVERY_BUDGET),
         n => n,
     };
+    let mut kept: Vec<Kept> = {
+        let all: HashSet<[usize; 3]> = surface.iter().map(|(t, _, _)| sorted(*t)).collect();
+        (inner.mirrors.iter())
+            .map(|m| Kept::new(m, &id, &all))
+            .collect()
+    };
     let mut recovered = false;
     let trace = crate::trace_enabled();
-    for pass in 0..64 {
-        let edges = dt.edge_set();
-        let faces = dt.face_set();
+    // 64 passes, counted again from every solid that lets go
+    let (mut pass, mut limit) = (0, 64);
+    while pass < limit {
+        pass += 1;
+        let pass = pass - 1;
+        let lost_before = stats.mirrors_lost;
+        let mut edges = dt.edge_set();
+        let mut faces = dt.face_set();
+        let mut classes = Classes::of(&kept);
         if opts.flat_walls {
-            stats.recovery_flips += flip_in_planes(&dt.points, &mut surface, &edges);
+            let skip = classes.all();
+            stats.recovery_flips += flip_in_planes(&dt.points, &mut surface, &edges, &input, &skip);
         }
-        let mut split: HashSet<(usize, usize)> = HashSet::default();
+        let settled = mirror::settle_ties(&mut dt, &mut surface, &mut kept, &classes, &edges);
+        stats.recovery_flips += settled.flips;
+        stats.turned_ties += settled.turned;
+        stats.mirrors_lost += settled.lost;
+        if settled.turned > 0 {
+            edges = dt.edge_set();
+            faces = dt.face_set();
+        }
+        let paired = mirror::flip_pairs(&dt.points, &mut surface, &mut kept, &mut classes, &edges);
+        stats.recovery_flips += paired;
+        stats.mirrored_flips += paired;
+        if settled.lost > 0 || paired > 0 {
+            classes = Classes::of(&kept);
+        }
+        // the classes of edges to split
+        let mut wanted: Vec<usize> = Vec::new();
         for (t, _, _) in &surface {
+            let side = |k: usize| key(t[k], t[(k + 1) % 3]);
             let mut missing_edge = false;
             for k in 0..3 {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                let e = (a.min(b), a.max(b));
-                if !edges.contains(&e) {
-                    split.insert(e);
+                if !edges.contains(&side(k)) {
+                    let i = classes.id(side(k));
+                    wanted.push(classes.find(i).0);
                     missing_edge = true;
                 }
             }
             if !missing_edge && !faces.contains(&sorted(*t)) {
-                let k = (0..3)
-                    .max_by(|&i, &j| {
-                        let li = (dt.points[t[i]] - dt.points[t[(i + 1) % 3]]).length();
-                        let lj = (dt.points[t[j]] - dt.points[t[(j + 1) % 3]]).length();
-                        li.total_cmp(&lj)
-                    })
+                // its longest edge, of those a split may cut
+                let length = |k: &usize| (dt.points[t[*k]] - dt.points[t[(*k + 1) % 3]]).length();
+                let free = |k: &usize| {
+                    !classes.upright.contains_key(&side(*k))
+                        && !classes.diagonal.contains_key(&side(*k))
+                };
+                let longest = |a: &usize, b: &usize| length(a).total_cmp(&length(b));
+                let k = ((0..3).filter(free).max_by(longest))
+                    .or_else(|| (0..3).max_by(longest))
                     .unwrap_or(0);
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                split.insert((a.min(b), a.max(b)));
+                let i = classes.id(side(k));
+                wanted.push(classes.find(i).0);
             }
         }
-        if split.is_empty() {
+        if wanted.is_empty() {
             recovered = true;
             break;
         }
-        let mut split: Vec<_> = split.into_iter().collect();
+        let mut members: HashMap<usize, Vec<usize>> = HashMap::default();
+        for i in 0..classes.edges.len() {
+            members.entry(classes.find(i).0).or_default().push(i);
+        }
+        // a class with the diagonal of a strip is not split: the strip's
+        // quadrilateral is halved with its rim edge instead
+        for root in &mut wanted {
+            let quad =
+                (members[root].iter()).find_map(|&i| classes.diagonal.get(&classes.edges[i]));
+            if let Some(&(m, r, _)) = quad {
+                let [a, b] = kept[m].rim[r];
+                let i = classes.id(key(a, b));
+                *root = classes.find(i).0;
+            }
+        }
+        wanted.sort_unstable();
+        wanted.dedup();
+        // a class with an edge through the rows of a swept solid cannot
+        // be split: the last of the solids that tie it lets go
+        let pinned = wanted.iter().find_map(|root| {
+            let class = &members[root];
+            let owner = (class.iter())
+                .filter_map(|&i| classes.upright.get(&classes.edges[i]).copied())
+                .max()?;
+            let tied = class.iter().flat_map(|&i| classes.by[i].iter().copied());
+            Some((tied.max().map_or(owner, |m| m.max(owner)), owner))
+        });
+        // a solid takes one split for each point of its start end
+        let mut asked: BTreeMap<usize, usize> = BTreeMap::new();
+        for root in &wanted {
+            let mut tied: Vec<usize> = (members[root].iter())
+                .flat_map(|&i| classes.by[i].iter().copied())
+                .collect();
+            tied.sort_unstable();
+            tied.dedup();
+            for m in tied {
+                *asked.entry(m).or_default() += 1;
+            }
+        }
+        let spent = (asked.iter()).find(|(m, n)| kept[**m].spent + **n > kept[**m].budget);
+        if pinned.is_none()
+            && let Some((&m, _)) = spent
+        {
+            kept[m].lost = Some(format!(
+                "the tetrahedral scaffold needs more than {} extra points on its two ends to keep them alike",
+                kept[m].budget
+            ));
+            stats.mirrors_lost += 1;
+            limit = pass + 65;
+            continue;
+        }
+        if pinned.is_none() {
+            for (m, n) in asked {
+                kept[m].spent += n;
+            }
+        }
+        if let Some((m, owner)) = pinned {
+            limit = pass + 65;
+            kept[m].lost = Some(if m == owner {
+                "the tetrahedral scaffold cannot keep an edge through its rows".into()
+            } else {
+                "the tetrahedral scaffold has to split an edge of its faces that runs through the rows of the swept solid beside it".into()
+            });
+            stats.mirrors_lost += 1;
+            continue;
+        }
+        let mut split: Vec<(usize, usize)> = (wanted.iter())
+            .flat_map(|root| members[root].iter().map(|&i| classes.edges[i]))
+            .collect();
         split.sort_unstable();
         let (shortest, at) = split
             .iter()
@@ -533,42 +860,135 @@ pub fn build_with_shells(
                 dt.points.len()
             );
         }
+        // every edge of a class is split at the same share of its length,
+        // which the smallest edge of the class sets; `order` names the
+        // class of each split edge
         let mut midpoint = HashMap::default();
-        for (a, b) in split {
-            let m = shell_point(&dt.points, &input, a, b);
-            // a vertex exactly at the midpoint lies on the edge: split there
-            let index = match dt.insert(m) {
-                Ok(i) | Err(Refused::Duplicate(i)) => i,
-                Err(e) => return Err(format!("recovery point not inserted: {e:?}")),
+        let mut order: HashMap<(usize, usize), (usize, usize)> = HashMap::default();
+        // in the order of their first edges: the points of a surface
+        // without swept solids are numbered as they always were
+        let first = |root: &usize| members[root].iter().map(|&i| classes.edges[i]).min();
+        wanted.sort_unstable_by_key(first);
+        for root in &wanted {
+            let class = &members[root];
+            // the edge that is missing sets the point
+            let Some(&lead) = (class.iter())
+                .min_by_key(|&&i| (edges.contains(&classes.edges[i]), classes.edges[i]))
+            else {
+                continue;
             };
-            midpoint.insert((a, b), index);
-            stats.recovery_points += 1;
+            let (a, b) = classes.edges[lead];
+            let m = shell_point(&dt.points, &input, a, b);
+            let length = (dt.points[b] - dt.points[a]).length();
+            let share = if length > 0.0 {
+                (m - dt.points[a]).length() / length
+            } else {
+                0.5
+            };
+            let turned = classes.find(lead).1;
+            stats.mirrored_splits += usize::from(class.len() > 1);
+            for &i in class {
+                let (x, y) = classes.edges[i];
+                let (px, py) = (dt.points[x], dt.points[y]);
+                let p = if i == lead {
+                    m
+                } else if classes.find(i).1 == turned {
+                    px + (py - px) * share
+                } else {
+                    py + (px - py) * share
+                };
+                // a vertex exactly at the midpoint lies on the edge: split there
+                let index = match dt.insert(p) {
+                    Ok(i) | Err(Refused::Duplicate(i)) => i,
+                    Err(e) => return Err(format!("recovery point not inserted: {e:?}")),
+                };
+                midpoint.insert((x, y), index);
+                if class.len() > 1 {
+                    order.insert((x, y), (a, b));
+                }
+                stats.recovery_points += 1;
+            }
         }
-        // split the surface triangles along the split edges
+        let halved: Vec<(usize, Vec<[usize; 3]>)> = (kept.iter_mut().enumerate())
+            .filter(|(_, k)| k.live())
+            .map(|(m, k)| (m, k.split(&midpoint)))
+            .collect();
+        // split the surface triangles along the split edges; a triangle
+        // with several takes the first, or the one of the first class
+        // where an edge of a swept solid is among them, so that a triangle
+        // and its image are cut the same way
         let mut next = Vec::with_capacity(surface.len());
         let mut queue: Vec<([usize; 3], usize, bool)> = surface;
         while let Some((t, g, s)) = queue.pop() {
-            let hit = (0..3).find(|&k| {
-                let (a, b) = (t[k], t[(k + 1) % 3]);
-                midpoint.contains_key(&(a.min(b), a.max(b)))
-            });
+            let tied = (0..3)
+                .filter_map(|k| {
+                    order
+                        .get(&key(t[k], t[(k + 1) % 3]))
+                        .map(|class| (class, k))
+                })
+                .min()
+                .map(|(_, k)| k);
+            let hit = tied
+                .or_else(|| (0..3).find(|&k| midpoint.contains_key(&key(t[k], t[(k + 1) % 3]))));
             match hit {
                 None if t[0] != t[1] && t[1] != t[2] && t[2] != t[0] => next.push((t, g, s)),
                 None => {}
                 Some(k) => {
                     let (a, b, c) = (t[k], t[(k + 1) % 3], t[(k + 2) % 3]);
                     let m = midpoint[&(a.min(b), a.max(b))];
+                    for solid in kept.iter_mut() {
+                        if solid.start.remove(&sorted(t)) {
+                            solid.start.insert(sorted([a, m, c]));
+                            solid.start.insert(sorted([m, b, c]));
+                        }
+                    }
                     queue.push(([a, m, c], g, s));
                     queue.push(([m, b, c], g, s));
                 }
             }
         }
         surface = next;
+        // a halved strip quadrilateral: its old diagonal goes, the edge
+        // between the new points of its two rows comes
+        if halved.iter().any(|(_, h)| !h.is_empty()) {
+            let mut sides = mirror::sides(&surface);
+            for (m, halves) in halved {
+                for [a, b, mid] in halves {
+                    let columns = [a, b, mid].map(|v| kept[m].columns.get(&v).cloned());
+                    let [Some(ca), Some(cb), Some(cm)] = columns else {
+                        continue;
+                    };
+                    for row in 0..kept[m].layers.min(cm.len().saturating_sub(1)) {
+                        let old = [key(ca[row], cb[row + 1]), key(cb[row], ca[row + 1])]
+                            .into_iter()
+                            .find(|d| sides.get(d).is_some_and(|v| v.len() == 2));
+                        let restored = old.is_some_and(|d| {
+                            mirror::flip_edge(&mut surface, &mut sides, &mut kept, d)
+                        }) && sides.contains_key(&key(cm[row], cm[row + 1]));
+                        if !restored && kept[m].live() {
+                            kept[m].lost = Some(
+                                "a quadrilateral of its side faces did not come through a split"
+                                    .into(),
+                            );
+                            stats.mirrors_lost += 1;
+                        }
+                    }
+                }
+            }
+        }
+        if stats.mirrors_lost > lost_before {
+            limit = pass + 65;
+        }
     }
     if !recovered {
         return Err("boundary recovery did not converge".into());
     }
     dt.constrained = surface.iter().map(|(t, _, _)| sorted(*t)).collect();
+    // the two ends of a kept solid keep their triangles from here on
+    let locked: HashSet<[usize; 3]> = (kept.iter().filter(|k| k.live()))
+        .flat_map(|k| k.start.iter().flat_map(|t| [Some(*t), k.image(*t)]))
+        .flatten()
+        .collect();
     // 3. inside / outside: only the wall bounds the domain
     let barrier: HashSet<[usize; 3]> = surface
         .iter()
@@ -576,8 +996,13 @@ pub fn build_with_shells(
         .map(|(t, _, _)| sorted(*t))
         .collect();
     let mut inside = classify(&dt, &barrier);
+    if hole.is_none() {
+        let wall = surface.iter().filter(|(_, _, s)| !s).map(|(t, _, _)| *t);
+        hollow(&dt, &barrier, wall, &mut inside);
+    }
     if opts.flat_walls {
-        stats.flat_wall_tetrahedra = drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface);
+        stats.flat_wall_tetrahedra =
+            drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface, &locked);
     }
     if let Some(hole) = hole {
         for t in 0..dt.tets.len() {
@@ -594,11 +1019,9 @@ pub fn build_with_shells(
         .iter()
         .map(|(t, _, _)| {
             let p = t.map(|v| dt.points[v]);
-            let l =
-                ((p[0] - p[1]).length() + (p[1] - p[2]).length() + (p[2] - p[0]).length()) / 3.0;
             Weighted {
                 primitive: Primitive::Triangle(p),
-                size: l.min(opts.max_size),
+                size: wall_spacing(p).min(opts.max_size),
                 reach: 0.0,
             }
         })
@@ -614,6 +1037,12 @@ pub fn build_with_shells(
         let wall = size.envelope(x, opts.rate, 0.0, opts.max_size);
         field.map_or(wall, |f| wall.min(f.size(x)))
     };
+    let balls = Balls::new(
+        surface
+            .iter()
+            .filter_map(|(t, _, _)| circumcircle(t.map(|v| dt.points[v])))
+            .collect(),
+    );
     let mut queue: VecDeque<usize> = (0..dt.tets.len()).filter(|&t| inside[t]).collect();
     let mut tried: HashSet<[usize; 4]> = HashSet::default();
     while let Some(t) = queue.pop_front() {
@@ -636,6 +1065,18 @@ pub fn build_with_shells(
             continue;
         }
         if !tried.insert(tet) {
+            continue;
+        }
+        // Shewchuk's encroachment rule for a surface that is not refined:
+        // a circumcentre inside the smallest sphere through a surface
+        // triangle is not inserted. The circumsphere of a tetrahedron on
+        // a surface triangle is never smaller than the circle through the
+        // triangle, so beside a triangle whose circumradius is above the
+        // local size no point brings the radius below the size, and the
+        // insertions would pile up at one place (from both sides, where
+        // the surface has the domain on both).
+        if balls.holds(c) {
+            stats.encroached += 1;
             continue;
         }
         // inside the domain and clear of the wall
@@ -682,7 +1123,7 @@ pub fn build_with_shells(
     // of the wall, removes it); an interior one by its circumcentre or a
     // random point near it (the perturbation of Li & Teng 2001).
     let on_wall: HashSet<usize> = surface.iter().flat_map(|(t, _, _)| *t).collect();
-    let surface_edges: HashSet<(usize, usize)> = surface
+    let mut surface_edges: HashSet<(usize, usize)> = surface
         .iter()
         .flat_map(|(t, _, _)| {
             (0..3).map(move |k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))
@@ -699,7 +1140,9 @@ pub fn build_with_shells(
         remove_slivers(
             &mut dt,
             &mut inside,
-            &surface_edges,
+            &mut surface,
+            &mut surface_edges,
+            &locked,
             opts.sliver_quality,
             &mut stats,
         );
@@ -782,7 +1225,9 @@ pub fn build_with_shells(
     remove_slivers(
         &mut dt,
         &mut inside,
-        &surface_edges,
+        &mut surface,
+        &mut surface_edges,
+        &locked,
         opts.sliver_quality,
         &mut stats,
     );
@@ -831,6 +1276,50 @@ pub fn build_with_shells(
     }
     stats.tetrahedra = tetrahedra.len();
     stats.volume = volume;
+    // the swept solids as the scaffold has them
+    let all: HashMap<[usize; 3], [usize; 3]> =
+        surface.iter().map(|(t, _, _)| (sorted(*t), *t)).collect();
+    let mirrored: Vec<Mirrored> = (kept.iter())
+        .map(|k| {
+            if let Some(why) = &k.lost {
+                return Err(why.clone());
+            }
+            let mut start: Vec<[usize; 3]> = k.start.iter().copied().collect();
+            start.sort_unstable();
+            for t in &mut start {
+                if !k.image(*t).is_some_and(|i| all.contains_key(&i)) {
+                    return Err("the tetrahedral scaffold changed a triangle of its far end".into());
+                }
+                *t = all.get(t).copied().unwrap_or(*t).map(|v| map[v]);
+            }
+            for &[a, b] in &k.rim {
+                let (ca, cb) = (&k.columns[&a], &k.columns[&b]);
+                for (x, y) in ca.windows(2).zip(cb.windows(2)) {
+                    let quad = [x[0], y[0], y[1], x[1]];
+                    let drawn = [[0, 1, 2, 0, 2, 3], [0, 1, 3, 1, 2, 3]].iter().any(|w| {
+                        let corner = |i: usize| quad[w[i]];
+                        all.contains_key(&sorted([corner(0), corner(1), corner(2)]))
+                            && all.contains_key(&sorted([corner(3), corner(4), corner(5)]))
+                    });
+                    if !drawn {
+                        return Err(
+                            "the tetrahedral scaffold changed a quadrilateral of its side faces"
+                                .into(),
+                        );
+                    }
+                }
+            }
+            Ok(Mirror {
+                start,
+                far: k.far.iter().map(|(&a, &b)| (map[a], map[b])).collect(),
+                columns: (k.columns.iter())
+                    .map(|(&a, column)| (map[a], column.iter().map(|&v| map[v]).collect()))
+                    .collect(),
+                rim: k.rim.iter().map(|e| e.map(|v| map[v])).collect(),
+                layers: k.layers,
+            })
+        })
+        .collect();
     Ok((
         Scaffold {
             points,
@@ -841,19 +1330,29 @@ pub fn build_with_shells(
             shell_sides: Vec::new(),
             fixed_rims: false,
             weld_sides: Vec::new(),
+            passive_sides: Vec::new(),
+            crease_sides: Vec::new(),
+            region_points: Vec::new(),
             layer_limit: Vec::new(),
             merge_above: None,
+            lift: Default::default(),
+            joined: Default::default(),
         },
         stats,
+        mirrored,
     ))
 }
 
 /// Edge removal around every tetrahedron below the sliver quality, trying
-/// its edges that are not wall edges, longest first.
+/// its edges that are not wall edges, longest first. A flat one on two
+/// triangles of an inner surface that no edge removal mends is turned
+/// ([`turn_inner_diagonal`]).
 fn remove_slivers(
     dt: &mut Delaunay,
     inside: &mut Vec<bool>,
-    surface_edges: &HashSet<(usize, usize)>,
+    surface: &mut [([usize; 3], usize, bool)],
+    surface_edges: &mut HashSet<(usize, usize)>,
+    locked: &HashSet<[usize; 3]>,
     sliver_quality: f64,
     stats: &mut ScaffoldStats,
 ) {
@@ -885,6 +1384,7 @@ fn remove_slivers(
                 }
             }
             edges.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let mut gone = false;
             for (c, d, _) in edges {
                 if let Some(new) = dt.remove_edge(t, c, d, quality) {
                     for n in new {
@@ -895,14 +1395,142 @@ fn remove_slivers(
                     }
                     removed += 1;
                     stats.removed_edges += 1;
+                    gone = true;
                     break;
                 }
+            }
+            if !gone
+                && quality(tet.map(|v| dt.points[v])) < FLAT_QUALITY
+                && turn_inner_diagonal(dt, inside, surface, surface_edges, locked, t)
+            {
+                removed += 1;
+                stats.removed_edges += 1;
+                stats.turned_inner_diagonals += 1;
             }
         }
         if removed == 0 {
             break;
         }
     }
+}
+
+/// Mend the flat tetrahedron `t` that lies on two triangles of an inner
+/// surface in one plane. Four corners of a planar quadrilateral on one
+/// circle make both diagonals Delaunay edges: the surface has one, the
+/// tetrahedra on one side meet the other, and the tetrahedron of no
+/// volume lies between. Removing the other diagonal on that side is the
+/// first cure ([`remove_slivers`]); it fails where the tetrahedra around
+/// it leave no room (the points beside the two corners lie on a line
+/// parallel to the diagonal, as under a strip of quadrilaterals). Then
+/// the surface takes the other diagonal, which puts the flat tetrahedron
+/// on the far side, and the old diagonal is removed there. The two new
+/// triangles keep the plane, the side their normal points to and the
+/// tag. Undone when the far side has no room either. A flat tetrahedron
+/// left inside would be a cell corner of no volume, which a split of the
+/// cell leaves as a cell of its own.
+fn turn_inner_diagonal(
+    dt: &mut Delaunay,
+    inside: &mut Vec<bool>,
+    surface: &mut [([usize; 3], usize, bool)],
+    surface_edges: &mut HashSet<(usize, usize)>,
+    locked: &HashSet<[usize; 3]>,
+    t: usize,
+) -> bool {
+    let tet = dt.tets[t];
+    let faces = FACES.map(|f| f.map(|k| tet[k]));
+    let keys = faces.map(sorted);
+    // the tetrahedron's faces that are triangles of an inner surface
+    let mut on: Vec<(usize, usize)> = Vec::new();
+    for (s, (triangle, _, shell)) in surface.iter().enumerate() {
+        if *shell {
+            let key = sorted(*triangle);
+            if let Some(i) = keys.iter().position(|k| *k == key) {
+                on.push((i, s));
+            }
+        }
+    }
+    if on
+        .iter()
+        .any(|&(_, s)| locked.contains(&sorted(surface[s].0)))
+    {
+        return false;
+    }
+    let [(i, s), (j, u)] = on[..] else {
+        return false;
+    };
+    if surface[s].1 != surface[u].1 {
+        return false;
+    }
+    let normal = |f: [usize; 3]| {
+        let [a, b, c] = f.map(|v| dt.points[v]);
+        (b - a).cross(c - a)
+    };
+    let (n1, n2) = (normal(surface[s].0), normal(surface[u].0));
+    let (l1, l2) = (n1.length(), n2.length());
+    if l1 == 0.0 || l2 == 0.0 {
+        return false;
+    }
+    let (n1, n2) = (n1 / l1, n2 / l2);
+    if n1.dot(n2) <= 0.0 || n1.cross(n2).length() > PLANE_SINE {
+        return false;
+    }
+    let others: Vec<[usize; 3]> = (0..4)
+        .filter(|&k| k != i && k != j)
+        .map(|k| {
+            let f = faces[k];
+            if normal(f).dot(n1) < 0.0 {
+                [f[0], f[2], f[1]]
+            } else {
+                f
+            }
+        })
+        .collect();
+    let [g, h] = others[..] else {
+        return false;
+    };
+    // the old diagonal: the two corners both surface triangles have; the
+    // new one: the other two
+    let old: Vec<usize> = (tet.iter().copied())
+        .filter(|v| surface[s].0.contains(v) && surface[u].0.contains(v))
+        .collect();
+    let new: Vec<usize> = (tet.iter().copied()).filter(|v| !old.contains(v)).collect();
+    let (&[c, d], &[e, f]) = (&old[..], &new[..]) else {
+        return false;
+    };
+    let edge = |a: usize, b: usize| (a.min(b), a.max(b));
+    if surface_edges.contains(&edge(e, f)) {
+        return false;
+    }
+    let before = [surface[s].0, surface[u].0];
+    for triangle in before {
+        dt.constrained.remove(&sorted(triangle));
+    }
+    for (triangle, k) in [(g, s), (h, u)] {
+        dt.constrained.insert(sorted(triangle));
+        surface[k].0 = triangle;
+    }
+    surface_edges.remove(&edge(c, d));
+    surface_edges.insert(edge(e, f));
+    if let Some(made) = dt.remove_edge(t, c, d, quality) {
+        for n in made {
+            if n >= inside.len() {
+                inside.resize(n + 1, false);
+            }
+            inside[n] = true;
+        }
+        return true;
+    }
+    // no room on the far side either: as it was
+    for triangle in [g, h] {
+        dt.constrained.remove(&sorted(triangle));
+    }
+    for (triangle, k) in before.into_iter().zip([s, u]) {
+        dt.constrained.insert(sorted(triangle));
+        surface[k].0 = triangle;
+    }
+    surface_edges.remove(&edge(e, f));
+    surface_edges.insert(edge(c, d));
+    false
 }
 
 /// The mean ratio of a tetrahedron, 12 (3V)^(2/3) / Σ l²: 1 for the
@@ -949,6 +1577,44 @@ fn classify(dt: &Delaunay, barrier: &HashSet<[usize; 3]>) -> Vec<bool> {
     (0..dt.tets.len())
         .map(|t| dt.alive[t] && !outside[t])
         .collect()
+}
+
+/// Take the inside of the bodies that float in the domain out of `inside`:
+/// what lies on the outer side of a wall triangle (they run
+/// counter-clockwise seen from there) and was not reached from the outer
+/// box. A wall of one shell has nothing there.
+fn hollow(
+    dt: &Delaunay,
+    barrier: &HashSet<[usize; 3]>,
+    wall: impl Iterator<Item = [usize; 3]>,
+    inside: &mut [bool],
+) {
+    // from the smallest vertex on, so that the way round is kept
+    let turned = |t: [usize; 3]| {
+        let k = (0..3).min_by_key(|&k| t[k]).unwrap_or(0);
+        [t[k], t[(k + 1) % 3], t[(k + 2) % 3]]
+    };
+    let outward: HashSet<[usize; 3]> = wall.map(turned).collect();
+    let mut stack: Vec<usize> = (0..dt.tets.len())
+        .filter(|&t| {
+            // a face of a tetrahedron looks into it
+            inside[t]
+                && FACES
+                    .iter()
+                    .any(|f| outward.contains(&turned(f.map(|k| dt.tets[t][k]))))
+        })
+        .collect();
+    for &t in &stack {
+        inside[t] = false;
+    }
+    while let Some(t) = stack.pop() {
+        for (f, &n) in FACES.iter().zip(&dt.neighbours[t]) {
+            if n != NONE && inside[n] && !barrier.contains(&sorted(f.map(|k| dt.tets[t][k]))) {
+                inside[n] = false;
+                stack.push(n);
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1012,6 +1678,207 @@ mod tests {
         assert!(s.points.len() > r.vertices.len());
     }
 
+    // Keep rule (FS-15): a body that floats in the domain is no part of it.
+    // The flood from the outer box never reaches its inside, which only the
+    // way its triangles run tells from the fluid; taken for fluid it made
+    // 1,400 of 68,206 cells of a flow space fail.
+    #[test]
+    fn a_floating_body_is_left_out() {
+        let r = sphere(0.02);
+        let n = r.vertices.len();
+        let mut v = r.vertices.clone();
+        v.extend(r.vertices.iter().map(|&p| p * 0.4));
+        let mut t = r.triangles.clone();
+        t.extend(r.triangles.iter().map(|&[a, b, c]| [a + n, c + n, b + n]));
+        let opts = ScaffoldOptions {
+            max_size: 4.0,
+            ..Default::default()
+        };
+        // `check` holds the tetrahedra to the volume between the two
+        let (s, _) = check(&v, &t, &vec![3; t.len()], opts);
+        assert!(s.points.iter().all(|p| p.length() > 3.9));
+    }
+
+    // Keep rule (SW-18). Invariant: the interior beside a wall triangle is
+    // spaced at 0.8 of the triangle's mean edge, at 1.2 times its shortest
+    // edge where that is less, and never below half its mean edge. Breaks
+    // when the spacing goes back to the mean edge (2,187 water cells of
+    // the coarse swept heat exchanger with a face above 70 degrees, not
+    // 1,054), when every triangle is taken by its shortest edge (the air
+    // lost 300 to 400 cells to the jumps in spacing), or when a needle is
+    // followed down to its width. The scaffold tests see only the sum of
+    // this rule and the refinement.
+    #[test]
+    fn the_interior_beside_a_wall_triangle_is_spaced_by_its_edges() {
+        let tri = |w: f64, h: f64| {
+            [
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(w, 0.0, 0.0),
+                Vec3::new(0.0, h, 0.0),
+            ]
+        };
+        let mean = |w: f64, h: f64| (w + h + w.hypot(h)) / 3.0;
+        // half a square: not narrow, a share of its mean edge
+        assert!((wall_spacing(tri(1.0, 1.0)) - 0.8 * mean(1.0, 1.0)).abs() < 1e-12);
+        // a strip of one by two, as a swept plate leaves on a bore
+        assert!((wall_spacing(tri(1.0, 2.0)) - 1.2).abs() < 1e-12);
+        // a needle of one by thirty
+        assert!((wall_spacing(tri(0.1, 3.0)) - 0.5 * mean(0.1, 3.0)).abs() < 1e-12);
+        // the size of the triangle scales the spacing and nothing else
+        assert!((wall_spacing(tri(3.0, 6.0)) - 3.0 * wall_spacing(tri(1.0, 2.0))).abs() < 1e-12);
+    }
+
+    // Keep rule (SW-18). Invariant: an inner point of the scaffold beside
+    // a wall of narrow strips (the rings a swept plate leaves on the bore
+    // of a tube: 64 points round a bore of 8, rows of 1.5) is joined to
+    // few wall points. With the interior spaced by the mean edge of a wall
+    // triangle the inner points beside this wall were joined to 9.3 wall
+    // points each on average (now 7.2, with 98 inner points beside the
+    // wall where there were 73), the merged faces of their dual cells
+    // bent, the cells passed through themselves and were split, and the
+    // pieces held the steep faces (13 steep water cells inside a swept
+    // plate, none inside the same plate left unswept). Breaks when the
+    // spacing beside a narrow wall triangle follows its mean edge again.
+    // The other scaffold tests have walls of near-equilateral triangles.
+    #[test]
+    fn an_inner_point_beside_narrow_wall_strips_faces_few_wall_points() {
+        let (round, rows, radius, height) = (64, 8, 8.0, 1.5);
+        let mut v = Vec::new();
+        for row in 0..=rows {
+            for k in 0..round {
+                let a = std::f64::consts::TAU * k as f64 / round as f64;
+                v.push(Vec3::new(
+                    radius * a.cos(),
+                    radius * a.sin(),
+                    height * row as f64,
+                ));
+            }
+        }
+        let mut t = Vec::new();
+        for row in 0..rows {
+            for k in 0..round {
+                let (a, b) = (row * round + k, row * round + (k + 1) % round);
+                t.push([a, b, b + round]);
+                t.push([a, b + round, a + round]);
+            }
+        }
+        // the two ends, as fans of rings that grow towards the axis
+        for (first, z, up) in [(0, 0.0, false), (rows * round, height * rows as f64, true)] {
+            let mut outer: Vec<usize> = (first..first + round).collect();
+            let mut r = radius;
+            while outer.len() > 8 {
+                r *= 0.5;
+                let n = outer.len() / 2;
+                let inner: Vec<usize> = (0..n)
+                    .map(|k| {
+                        let a = std::f64::consts::TAU * (2 * k) as f64 / outer.len() as f64;
+                        v.push(Vec3::new(r * a.cos(), r * a.sin(), z));
+                        v.len() - 1
+                    })
+                    .collect();
+                for k in 0..n {
+                    let (a, b, c) = (outer[2 * k], outer[2 * k + 1], outer[(2 * k + 2) % (2 * n)]);
+                    let (i, j) = (inner[k], inner[(k + 1) % n]);
+                    for f in [[a, b, i], [b, j, i], [b, c, j]] {
+                        t.push(if up { f } else { [f[0], f[2], f[1]] });
+                    }
+                }
+                outer = inner;
+            }
+            v.push(Vec3::new(0.0, 0.0, z));
+            let centre = v.len() - 1;
+            for k in 0..outer.len() {
+                let f = [outer[k], outer[(k + 1) % outer.len()], centre];
+                t.push(if up { f } else { [f[0], f[2], f[1]] });
+            }
+        }
+        let opts = ScaffoldOptions {
+            max_size: 6.0,
+            ..Default::default()
+        };
+        let (s, _) = check(&v, &t, &vec![3; t.len()], opts);
+        let wall: HashSet<usize> = s.boundary.iter().flat_map(|(t, _)| *t).collect();
+        let mut faced: HashMap<usize, HashSet<usize>> = HashMap::default();
+        for tet in &s.tetrahedra {
+            for &a in tet {
+                // the middle of the tube, away from the ends
+                let z = s.points[a].z;
+                if wall.contains(&a) || !(3.0..=9.0).contains(&z) {
+                    continue;
+                }
+                let at = faced.entry(a).or_default();
+                at.extend(tet.iter().filter(|b| wall.contains(*b)));
+            }
+        }
+        let beside = faced.values().filter(|f| !f.is_empty()).count();
+        let joined: usize = faced.values().map(HashSet::len).sum();
+        assert!(beside > 85, "{beside} inner points beside the wall");
+        let each = joined as f64 / beside as f64;
+        assert!(each < 8.2, "{each} wall points to an inner point");
+    }
+
+    // Keep rule (SW-18). Invariant: the refinement of the interior ends
+    // with points about the asked size apart, also beside a surface that
+    // is coarser than that size. A sheet across a 2 x 2 x 6 box, cut into
+    // four triangles with circumradii up to 1.1, and a size of 0.63 or
+    // 0.43: no fourth point gives the tetrahedron on such a triangle a
+    // circumsphere of that size. Without the encroachment rule its
+    // circumcentre falls on the other side of the sheet, the tetrahedron
+    // there sends one back, and the points of both sides pile up over
+    // the triangle (the first case: 1,130 interior points, the nearest
+    // 0.001 apart; on the heat exchanger 1,175 cells of that kind where
+    // two bores meet in obtuse triangles). Breaks when a circumcentre
+    // inside the smallest sphere through a surface triangle is inserted.
+    // The other tests have surfaces finer than their size.
+    #[test]
+    fn a_surface_coarser_than_the_size_does_not_pile_up_points() {
+        let mut v = Vec::new();
+        for z in [0.0, 3.0, 6.0] {
+            for (x, y) in [(0.0, 0.0), (2.0, 0.0), (2.0, 2.0), (0.0, 2.0)] {
+                v.push(Vec3::new(x, y, z));
+            }
+        }
+        let mut t = vec![[0, 2, 1], [0, 3, 2], [8, 9, 10], [8, 10, 11]];
+        for level in [0, 4] {
+            for k in 0..4 {
+                let (a, b) = (level + k, level + (k + 1) % 4);
+                t.push([a, b, b + 4]);
+                t.push([a, b + 4, a + 4]);
+            }
+        }
+        let tags = vec![3; t.len()];
+        // the sheet at z = 3, round a point off its middle
+        let sheet = [
+            ([4, 5, 12], 0),
+            ([5, 6, 12], 0),
+            ([6, 7, 12], 0),
+            ([7, 4, 12], 0),
+        ];
+        for (x, y, size) in [(1.49, 0.46, 0.63), (0.99, 1.44, 0.43)] {
+            let mut v = v.clone();
+            v.push(Vec3::new(x, y, 3.0));
+            let opts = ScaffoldOptions {
+                max_size: size,
+                max_points: 20_000,
+                ..Default::default()
+            };
+            let (s, st) = build_with_shells(&v, &t, &tags, &sheet, opts, None, None).unwrap();
+            let mut shortest = f64::INFINITY;
+            for tet in &s.tetrahedra {
+                for (i, a) in tet.iter().enumerate() {
+                    for b in &tet[i + 1..] {
+                        shortest = shortest.min((s.points[*a] - s.points[*b]).length());
+                    }
+                }
+            }
+            assert!(
+                shortest > 0.25 * size,
+                "size {size}: shortest edge {shortest}, {st:?}"
+            );
+            assert!(st.encroached > 0, "{st:?}");
+        }
+    }
+
     // Keep rule (SW-18): a nonconvex L-shaped box (two unit cubes, coarse
     // sides that the Delaunay of the corners alone does not respect) is
     // recovered by midpoint splits and keeps its tags and volume 2.
@@ -1062,6 +1929,177 @@ mod tests {
             seen[*g] = true;
         }
         assert!(seen[1] && seen[2] && seen[3]);
+    }
+
+    /// A tube wall as one swept solid: the outside cylinder is the start
+    /// end, the bore its image, the two flat ends the side faces with
+    /// `layers` rows. The points stand in `n` columns along the axis,
+    /// every second column half a step up, so the long edges run along
+    /// the axis. With the step between 1.4 and 2 times the width of a
+    /// column on the outside, an edge along the axis is Delaunay on the
+    /// outside and not on the bore, where the columns stand closer.
+    fn tube_wall(n: usize, layers: usize) -> (Vec<Vec3>, Vec<[usize; 3]>, Mirror) {
+        let (outside, bore, step, steps) = (1.0, 0.7, 0.9, 3);
+        let length = step * steps as f64;
+        let mut v: Vec<Vec3> = Vec::new();
+        let mut far = BTreeMap::new();
+        let mut column: Vec<Vec<usize>> = Vec::new();
+        for c in 0..n {
+            let angle = std::f64::consts::TAU * c as f64 / n as f64;
+            let at = |radius: f64, z: f64| Vec3::new(radius * angle.cos(), radius * angle.sin(), z);
+            let mut heights: Vec<f64> = (0..=steps).map(|k| step * k as f64).collect();
+            if c % 2 == 1 {
+                heights = std::iter::once(0.0)
+                    .chain((0..steps).map(|k| step * (k as f64 + 0.5)))
+                    .chain(std::iter::once(length))
+                    .collect();
+            }
+            let mut ids = Vec::new();
+            for z in heights {
+                ids.push(v.len());
+                far.insert(v.len(), v.len() + 1);
+                v.push(at(outside, z));
+                v.push(at(bore, z));
+            }
+            column.push(ids);
+        }
+        // the strip between two columns: go up the side whose next point is lower
+        let mut start: Vec<[usize; 3]> = Vec::new();
+        for c in 0..n {
+            let (left, right) = (&column[c], &column[(c + 1) % n]);
+            let (mut i, mut j) = (0, 0);
+            while i + 1 < left.len() || j + 1 < right.len() {
+                let up_left = j + 1 == right.len()
+                    || (i + 1 < left.len() && v[left[i + 1]].z <= v[right[j + 1]].z);
+                if up_left {
+                    start.push([left[i], right[j], left[i + 1]]);
+                    i += 1;
+                } else {
+                    start.push([left[i], right[j], right[j + 1]]);
+                    j += 1;
+                }
+            }
+        }
+        let mut triangles = start.clone();
+        triangles.extend(start.iter().map(|t| [far[&t[0]], far[&t[2]], far[&t[1]]]));
+        // the two ends: a column of `layers` rows from every rim point to its image
+        let mut columns: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        let mut rim = Vec::new();
+        for (end, turn) in [(0, false), (1, true)] {
+            let ring: Vec<usize> = (column.iter())
+                .map(|ids| if end == 0 { ids[0] } else { ids[ids.len() - 1] })
+                .collect();
+            for &a in &ring {
+                let mut up = vec![a];
+                for row in 1..layers {
+                    up.push(v.len());
+                    v.push(v[a] + (v[far[&a]] - v[a]) * (row as f64 / layers as f64));
+                }
+                up.push(far[&a]);
+                columns.insert(a, up);
+            }
+            for c in 0..n {
+                let (a, b) = (ring[c], ring[(c + 1) % n]);
+                // as the start triangle on it runs
+                rim.push(if turn { [b, a] } else { [a, b] });
+                for row in 0..layers {
+                    let (a0, a1) = (columns[&a][row], columns[&a][row + 1]);
+                    let (b0, b1) = (columns[&b][row], columns[&b][row + 1]);
+                    for t in [[a0, a1, b0], [b0, a1, b1]] {
+                        triangles.push(if turn { [t[0], t[2], t[1]] } else { t });
+                    }
+                }
+            }
+        }
+        let mirror = Mirror {
+            start,
+            far,
+            columns,
+            rim,
+            layers,
+        };
+        (v, triangles, mirror)
+    }
+
+    /// Whether the far end of `m` holds the image of every triangle of its
+    /// start end, both in the boundary of `s`.
+    fn is_a_sweep(s: &Scaffold, m: &Mirror) -> bool {
+        let wall: HashSet<[usize; 3]> = s.boundary.iter().map(|(t, _)| sorted(*t)).collect();
+        m.start
+            .iter()
+            .all(|t| wall.contains(&sorted(*t)) && wall.contains(&sorted(t.map(|v| m.far[&v]))))
+    }
+
+    // Keep rule (MD-24). Invariant: a swept solid among the surfaces
+    // comes out of the scaffold as a sweep: every triangle of its start
+    // end and the image of it on the far end are faces of the scaffold,
+    // although the recovery has to change the surface. The bore of this
+    // tube wall is its outside pressed together round the axis, so its
+    // long edges are not Delaunay there. Breaks if the edges of a swept
+    // solid are split or flipped one by one as on any other surface (the
+    // second half shows that: without the sweep the bore loses the
+    // image), or if the recovery of the pairs does not end. The duct
+    // fixture of the assembly tests has plates only, whose two ends are
+    // alike; the heat exchanger's tubes are a three minute run.
+    #[test]
+    fn a_tube_wall_stays_a_sweep_through_the_recovery() {
+        let (v, t, mirror) = tube_wall(12, 2);
+        assert_closed(&t);
+        let tags = vec![1; t.len()];
+        let opts = ScaffoldOptions {
+            max_size: 0.6,
+            ..Default::default()
+        };
+        let inner = Inner {
+            shells: &[],
+            mirrors: std::slice::from_ref(&mirror),
+        };
+        let (s, stats, kept) = build_with_mirrors(&v, &t, &tags, inner, opts, None, None).unwrap();
+        let kept = kept[0].as_ref().unwrap();
+        assert!(is_a_sweep(&s, kept));
+        assert!(
+            stats.mirrored_splits + stats.mirrored_flips > 0,
+            "the fixture needs no change of the surface: {stats:?}"
+        );
+        assert_eq!(stats.mirrors_lost, 0);
+        assert!(kept.start.len() >= mirror.start.len());
+        // the same surface without the sweep: the two ends come apart
+        let (plain, plain_stats) = build(&v, &t, &tags, opts).unwrap();
+        assert!(plain_stats.recovery_points + plain_stats.recovery_flips > 0);
+        let alone = Mirror {
+            start: mirror.start.clone(),
+            far: mirror.far.clone(),
+            ..Mirror::default()
+        };
+        assert!(!is_a_sweep(&plain, &alone));
+    }
+
+    // Keep rule (MD-24). Invariant: a swept solid the builder cannot
+    // keep is given back with the reason and the scaffold is built all
+    // the same, its surface recovered like any other. Breaks if a sweep
+    // that does not fit the surface stops the build or is passed on as
+    // kept. No other test gives the builder a sweep it has to let go.
+    #[test]
+    fn a_sweep_that_does_not_fit_the_surface_is_given_back() {
+        let (v, t, mut mirror) = tube_wall(12, 2);
+        // a triangle of the start end that the surface does not have
+        let [a, b, c] = mirror.start[0];
+        let other = mirror.start[5][2];
+        assert!(![a, b, c].contains(&other));
+        mirror.start[0] = [a, b, other];
+        let tags = vec![1; t.len()];
+        let opts = ScaffoldOptions {
+            max_size: 0.6,
+            ..Default::default()
+        };
+        let inner = Inner {
+            shells: &[],
+            mirrors: std::slice::from_ref(&mirror),
+        };
+        let (s, _, kept) = build_with_mirrors(&v, &t, &tags, inner, opts, None, None).unwrap();
+        let why = kept[0].as_ref().unwrap_err();
+        assert!(why.contains("start end is not in the surface"), "{why}");
+        assert!(!s.tetrahedra.is_empty());
     }
 
     // Keep rule (SW-18). Invariant: the boundary recovery stops at its
@@ -1189,6 +2227,82 @@ mod tests {
         assert_eq!(rod, 2 * 32 * 6);
     }
 
+    /// A bar from the origin to (`n`, 1, 1) with a point at every whole x
+    /// on its four long edges. Each long side is a strip of triangles
+    /// between two of those edges; on the top (z = 1) the strip is sheared
+    /// by `shear` points, so its diagonals run from (i, 0) to
+    /// (i + 1 + shear, 1): long edges that are not Delaunay in the plane
+    /// and are no ties. Every triangle of the bar has tag 3.
+    fn sheared_bar(n: usize, shear: usize) -> (Vec<Vec3>, Vec<[usize; 3]>, Vec<usize>) {
+        // the long edges, in order round the bar: (y, z)
+        let lines = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)];
+        let mut v = Vec::new();
+        for (y, z) in lines {
+            for i in 0..=n {
+                v.push(Vec3::new(i as f64, y, z));
+            }
+        }
+        let at = |line: usize, i: usize| (line % 4) * (n + 1) + i;
+        let mut t = Vec::new();
+        // the strip from line a to line b, outward when a -> b turns
+        // against the order of `lines`
+        let mut strip = |a: usize, b: usize, k: usize| {
+            for j in 0..k {
+                t.push([at(a, 0), at(b, j + 1), at(b, j)]);
+            }
+            for i in 0..n - k {
+                t.push([at(a, i), at(a, i + 1), at(b, i + 1 + k)]);
+                t.push([at(a, i), at(b, i + 1 + k), at(b, i + k)]);
+            }
+            for i in n - k..n {
+                t.push([at(a, i), at(a, i + 1), at(b, n)]);
+            }
+        };
+        strip(1, 0, 0); // bottom, z = 0
+        strip(2, 1, 0); // y = 1
+        strip(3, 2, shear); // top, z = 1
+        strip(0, 3, 0); // y = 0
+        for (i, turn) in [(0, false), (n, true)] {
+            for f in [[0, 3, 2], [0, 2, 1]] {
+                let f = f.map(|line| at(line, i));
+                t.push(if turn { [f[0], f[2], f[1]] } else { f });
+            }
+        }
+        let tags = vec![3; t.len()];
+        (v, t, tags)
+    }
+
+    // Keep rule (SW-18). Invariant: a flat wall whose triangles are not
+    // Delaunay in their plane, and no ties, is recovered with a number of
+    // points near the number of its missing edges (23 here). The recovery
+    // splits a missing edge once; what the split leaves (a half, or the
+    // line from the new point to the opposite corner) is flipped in the
+    // plane when it is not Delaunay there, instead of being split again.
+    // Until 2026-12-23 it was split again, each split left edges that were
+    // not Delaunay either, and this bar gave up at its budget (21,930
+    // points after 8 passes); two plates across a box failed the same way
+    // in `kofl mesh`. A change that takes the flip away brings the cascade
+    // back; one that flips across patches or out of the plane fails the
+    // face check of `check` or moves the volume.
+    #[test]
+    fn a_flat_wall_that_is_not_delaunay_is_recovered_by_a_few_points() {
+        let (v, t, tags) = sheared_bar(12, 2);
+        let (s, st) = check(
+            &v,
+            &t,
+            &tags,
+            ScaffoldOptions {
+                max_size: 1.0,
+                ..Default::default()
+            },
+        );
+        assert!(st.recovery_points < 100, "{st:?}");
+        assert!(st.recovery_flips > 0, "{st:?}");
+        let boundary: Vec<[usize; 3]> = s.boundary.iter().map(|(t, _)| *t).collect();
+        let volume = volume(&s.points, &boundary);
+        assert!((volume - 12.0).abs() < 1e-9, "{volume}");
+    }
+
     // Keep rule (SW-18). Invariant: a tetrahedron of no volume on two
     // wall triangles of one plane is not inside: the flood found the one
     // below (inside the pyramid) and the wall moves to its other two faces,
@@ -1240,7 +2354,7 @@ mod tests {
             "no flat tetrahedron inside to begin with"
         );
         assert_eq!(
-            drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface),
+            drop_flat_wall_tetrahedra(&mut dt, &mut inside, &mut surface, &HashSet::default()),
             1
         );
         let (volume, worst) = inside_volume(&dt, &inside);
@@ -1267,6 +2381,117 @@ mod tests {
                 })
                 .count();
             assert_eq!(owners, 1, "{t:?}");
+        }
+    }
+    // Keep rule (SW-18). Invariant: no tetrahedron of no volume stays on
+    // two triangles of an inner surface. The corners of a planar surface
+    // quadrilateral on one circle give one between its two diagonals;
+    // here the two points below lie on a line along the other diagonal
+    // b-d, so no fan around b-d is valid and edge removal on that side
+    // fails (as under a strip of quadrilaterals: the heat exchanger with
+    // swept tube sheets kept 10 such tetrahedra at its tube ends and got
+    // 9 cells of no volume, 2026-12-24). The surface then takes b-d and
+    // a-c is removed above. Breaks when the turn is dropped or leaves the
+    // surface, its constraints or its edges out of step with the
+    // tetrahedra; the arrangement is built by hand because six points on
+    // one sphere do not give it reliably through insertion. The second
+    // half has nothing above: the turn is undone and all is as it was.
+    #[test]
+    fn a_flat_tetrahedron_on_an_inner_surface_goes_when_the_surface_turns_its_diagonal() {
+        let points = vec![
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(0.3, 0.6, -1.0),
+            Vec3::new(-0.3, -0.6, -1.0),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+        let [a, b, c, d, p1, p2, q] = [0, 1, 2, 3, 4, 5, 6];
+        let positive = |t: [usize; 4]| {
+            let [x, y, z, w] = t.map(|v| points[v]);
+            if (y - x).dot((z - x).cross(w - x)) < 0.0 {
+                [t[1], t[0], t[2], t[3]]
+            } else {
+                t
+            }
+        };
+        let below = [[b, d, a, p1], [b, d, p1, p2], [b, d, p2, c]].map(positive);
+        let above = [[a, b, c, q], [a, c, d, q]].map(positive);
+        let edges_of = |surface: &[([usize; 3], usize, bool)]| -> HashSet<(usize, usize)> {
+            surface
+                .iter()
+                .flat_map(|(t, _, _)| {
+                    (0..3).map(move |k| (t[k].min(t[(k + 1) % 3]), t[k].max(t[(k + 1) % 3])))
+                })
+                .collect()
+        };
+        let measure = |dt: &Delaunay| -> (f64, f64) {
+            let mut volume = 0.0;
+            let mut worst = 1.0_f64;
+            for t in (0..dt.tets.len()).filter(|&t| dt.alive[t]) {
+                let p = dt.tets[t].map(|v| dt.points[v]);
+                volume += (p[1] - p[0]).dot((p[2] - p[0]).cross(p[3] - p[0])) / 6.0;
+                worst = worst.min(quality(p));
+            }
+            (volume, worst)
+        };
+        for with_above in [true, false] {
+            let mut tets = vec![[a, b, c, d]];
+            tets.extend(below);
+            if with_above {
+                tets.extend(above);
+            }
+            let mut dt = Delaunay::from_tetrahedra(points.clone(), tets);
+            // the surface with the diagonal a-c, its normal up
+            let mut surface = vec![([a, b, c], 7, true), ([a, c, d], 7, true)];
+            dt.constrained = surface.iter().map(|(t, _, _)| sorted(*t)).collect();
+            let mut edges = edges_of(&surface);
+            let mut inside = vec![true; dt.tets.len()];
+            let mut stats = ScaffoldStats::default();
+            let (volume, worst) = measure(&dt);
+            assert!(worst < FLAT_QUALITY, "{worst}");
+            remove_slivers(
+                &mut dt,
+                &mut inside,
+                &mut surface,
+                &mut edges,
+                &HashSet::default(),
+                0.2,
+                &mut stats,
+            );
+            let (after, worst) = measure(&dt);
+            assert!((after - volume).abs() < 1e-12, "{after} {volume}");
+            assert_eq!(edges, edges_of(&surface));
+            assert_eq!(dt.constrained.len(), 2);
+            for (t, tag, shell) in &surface {
+                assert!(dt.constrained.contains(&sorted(*t)), "{t:?}");
+                assert_eq!((*tag, *shell), (7, true));
+                let [x, y, z] = t.map(|v| dt.points[v]);
+                assert!((y - x).cross(z - x).z > 0.0, "{t:?}");
+            }
+            if !with_above {
+                assert_eq!(stats.turned_inner_diagonals, 0);
+                assert_eq!(surface[0].0, [a, b, c]);
+                assert_eq!(surface[1].0, [a, c, d]);
+                assert!(worst < FLAT_QUALITY, "{worst}");
+                continue;
+            }
+            assert_eq!(stats.turned_inner_diagonals, 1, "{stats:?}");
+            assert!(worst > 0.05, "{worst}");
+            for (t, _, _) in &surface {
+                assert!(t.contains(&b) && t.contains(&d), "{surface:?}");
+                let key = sorted(*t);
+                let owners = (0..dt.tets.len())
+                    .filter(|&k| dt.alive[k] && inside[k])
+                    .filter(|&k| {
+                        FACES
+                            .iter()
+                            .any(|f| sorted(f.map(|i| dt.tets[k][i])) == key)
+                    })
+                    .count();
+                assert_eq!(owners, 2, "{t:?}");
+            }
         }
     }
 }

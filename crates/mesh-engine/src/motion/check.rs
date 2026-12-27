@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use super::law::Law;
 use super::measure::{Replay, Row, classify, closure, row_problem, weight_problems};
+use super::seal;
 use super::{
     ATTRIBUTE_EPOCH, ATTRIBUTE_FORMAT, ATTRIBUTE_VERSION, BUNDLE_FORMAT, BundleIndex, EVENT_LAYERS,
     EVENT_POLYHEDRAL, INDEX_FILE, READ_FORMAT_VERSIONS, bundle_error,
@@ -93,7 +94,7 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
             .is_some_and(|e| e.iter().any(|e| e.get("knots").is_some()));
     if has_knots {
         return Err(bundle_error(
-            "the bundle uses `knots`, which format 0.3 reserves and no reader may ignore",
+            "the bundle uses `knots`, which the format reserves and no reader may ignore",
         ));
     }
     let index: BundleIndex = serde_json::from_value(raw).map_err(|e| {
@@ -115,22 +116,16 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
         return Err(bundle_error("the bundle has no epoch or no body"));
     }
     for event in &index.events {
-        if !(event.seals_opened.is_empty()
-            && event.seals_closed.is_empty()
-            && event.regions_joined.is_empty()
-            && event.regions_split.is_empty())
-        {
-            return Err(bundle_error(format!(
-                "event {} opens or closes seals or regions, which format 0.3 reserves",
-                event.index
-            )));
-        }
         if event.kind != EVENT_LAYERS && event.kind != EVENT_POLYHEDRAL {
             return Err(bundle_error(format!(
-                "event {} has the kind {:?}; format 0.3 has {EVENT_LAYERS:?} and {EVENT_POLYHEDRAL:?}",
+                "event {} has the kind {:?}; the format has {EVENT_LAYERS:?} and {EVENT_POLYHEDRAL:?}",
                 event.index, event.kind
             )));
         }
+    }
+
+    if let Some(problem) = seal::index_problem(&index, !["0.2", "0.3"].contains(&&*version)) {
+        return Err(bundle_error(problem));
     }
 
     // the files and their digests
@@ -231,6 +226,8 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
     let n_epochs = index.epochs.len();
     let mut replays: Vec<Option<Replay>> = Vec::with_capacity(n_epochs);
     let mut epoch_reports = Vec::with_capacity(n_epochs);
+    // per epoch the connected part of the mesh every named region lies in
+    let mut parts: Vec<BTreeMap<String, usize>> = Vec::with_capacity(n_epochs);
     for (k, e) in index.epochs.iter().enumerate() {
         let before = failures.len();
         if e.index != k {
@@ -295,11 +292,19 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
                 .ok_or_else(|| bundle_error(format!("{} has no point array {array}", e.mesh)))?;
             weights.push(values.clone());
         }
+        parts.push(
+            seal::named_regions(&epoch.mesh, &index).unwrap_or_else(|problem| {
+                failures.push(format!("epoch {k}: {problem}"));
+                BTreeMap::new()
+            }),
+        );
         let replay = match classify(
             &epoch.mesh,
             &index.bodies,
             &index.sliding_patches,
             &index.fixed_patches,
+            &index.seals,
+            &e.closed_seals,
         ) {
             Ok(kinds) => {
                 failures.extend(
@@ -602,9 +607,11 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
                 event.transfer
             ));
         }
+        failures.extend(seal::event_problems(event, &parts[k], &parts[to]));
         let mut report = json!({
             "index": k, "theta": event.theta, "from": k, "to": to, "kind": event.kind,
             "transfer": event.transfer,
+            "seals_closed": event.seals_closed, "seals_opened": event.seals_opened,
         });
         if t.from_cells != from_epoch.cells || t.to_cells() != to_epoch.cells {
             failures.push(format!(
@@ -672,6 +679,7 @@ pub fn check(read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>) -> Result<Va
             "every certificate row, computed again from the moved nodes, and its limits",
             "every expected domain volume",
             "the four closure measures and the domain volume of every transfer",
+            "the seals: their patches on the meshes where they are closed, and the regions they part",
         ],
         "digests": {"files": index.files.len(), "passed": true},
         "laws": law_reports,

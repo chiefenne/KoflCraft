@@ -1911,7 +1911,7 @@ fn last_cell(first: f64, length: f64, cells: usize) -> f64 {
 
 /// The fewest cells that reach `length` from a first cell `first` with a
 /// growth of at most `growth`.
-fn geometric_cells(first: f64, length: f64, growth: f64) -> usize {
+pub(super) fn geometric_cells(first: f64, length: f64, growth: f64) -> usize {
     if !(first > 0.0 && length > first && growth > 1.0) {
         return 1;
     }

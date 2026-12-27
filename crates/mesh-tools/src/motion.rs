@@ -83,6 +83,8 @@ fn mesh_input(case: &motion::StlCase, folder: &str) -> Value {
         "patches": format!("{folder}/geometry.patches.json"),
         "output": format!("{folder}/mesh"),
         "handoff": "vtkhdf",
+        // the laws of the bodies and the bundle have the numbers of the STL
+        "units": "m",
     });
     if let Some(settings) = &case.settings {
         input["settings"] = json!(settings);

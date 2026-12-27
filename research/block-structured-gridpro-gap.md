@@ -56,10 +56,10 @@ About 19,000 lines in `mesh-core::block`, `mesh-algorithms::block`,
 | Topology model | `koflcraft.block-topology` JSON: vertices, hex blocks with counts, edges (line, arc, spline) with uniform/geometric/tanh laws, patches, surfaces, T-junctions, non-conformal interfaces | `mesh-core/src/block.rs` |
 | Check | One count per chain of opposite edges, handedness, face sharing, patches; HNF count solve for T-junctions | `block/mod.rs`, `counts.rs` |
 | Templates | channel, pipe O-grid, elbow, airfoil C-grid, multi-element airfoil (rings + cove), revolved, triangle, tetrahedron | `templates.rs`, `multi_element.rs`, `revolved.rs`, `tri_center.rs` |
-| Edit tools | list, set_count, set_distribution, set_edge_curve, move/add/remove vertex, add/remove block, split_block, split_triangle, split_tet, optimize_layout | `mesh-engine/src/block_edit.rs` |
+| Edit tools | list, set_count, set_distribution, set_edge_curve, move/add/remove vertex, add/remove block, split_block, split_triangle, split_tet, optimize_layout | `mesh-blocking/src/edit.rs` |
 | Grid | TFI; elliptic TTM with Steger-Sorenson wall control and frozen TFI residual; symmetry sliding; line Gauss-Seidel; wall sliding on section contours, cylinders, tori | `grid.rs`, `smooth.rs` |
 | Layout | Hooke-Jeeves optimiser of vertex positions, edge bends and end spacings, **extruded 2D only** | `layout.rs` |
-| Special pieces | tri-center triangle (3 quads), prism (3 hexes), tet (4 hexes), automatic 2D and 3D trigger with a measured trial | `block_triangle.rs`, `block_tet.rs`, `block_insert.rs` |
+| Special pieces | tri-center triangle (3 quads), prism (3 hexes), tet (4 hexes), automatic 2D and 3D trigger with a measured trial | `mesh-blocking/src/triangle.rs`, `tet.rs`, `insert.rs` |
 | Non-matching | T-junctions; non-conformal faces joined into polyhedra by an exact overlay | `overlay.rs`, `mesh-io/src/block_join.rs` |
 | Output | `kofl mesh TOPOLOGY.json`, VTKHDF/VTU/MSH, evidence, FoehnCraft read-back in acceptance | `mesh-engine/src/block.rs` |
 | Neighbours | Sweep fill (`regions.fill`) and `--mesher auto` give hexahedra in ducts, but through **their own** model, not the block topology; field region proposal (heat distance, potential, skeleton) | `fields/`, `mesh-engine/src/fill.rs` |

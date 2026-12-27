@@ -7,9 +7,12 @@
 //! checked topology, so every step is journalled and replayable (BS-04);
 //! `block.list` only reads.
 
-use mesh_engine::block::{self, CurveFile, DistributionFile, TemplateConfig, TopologyFile};
+use mesh_engine::block::{
+    self, CurveFile, DistributionFile, TemplateConfig, TopologyFile, ZoneKind,
+};
 use mesh_engine::block_edit::{self, Edit};
 use mesh_engine::patches::PatchRole;
+use mesh_engine::skeleton::topology_skeleton;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -24,6 +27,12 @@ pub const BLOCK_RESULT_FORMAT: &str = "koflcraft.block-result";
 pub struct TemplateInput {
     pub config: TemplateConfig,
     pub output: String,
+    /// Also write the FoehnCraft case skeleton of the topology (BC-05).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub case: Option<String>,
+    /// The mesh file that case reads (default `foehncraft.vtkhdf`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -60,8 +69,7 @@ pub(crate) fn load_meshes(
             }
         }
     }
-    file.load_meshes(&bytes)
-        .map_err(|e| Diagnostic::from(e).with_path(path))
+    block::load_meshes(file, &bytes).map_err(|e| Diagnostic::from(e).with_path(path))
 }
 
 pub(crate) fn template(input: Value, ctx: &Context) -> Run {
@@ -73,7 +81,28 @@ pub(crate) fn template(input: Value, ctx: &Context) -> Run {
         texts.insert(path.to_string(), text);
     }
     let file = block::template_with(&i.config, &texts)?;
-    write_topology(ctx, &i.output, &file)
+    let Some(case) = &i.case else {
+        return write_topology(ctx, &i.output, &file);
+    };
+    if *case == i.output {
+        return Err(
+            Diagnostic::new("invalid_arguments", "case and output are the same file")
+                .with_path(case),
+        );
+    }
+    let mesh = i.mesh.as_deref().unwrap_or(crate::patch::BLOCK_MESH);
+    let skeleton = topology_skeleton(&file, mesh)?;
+    // the target first: no topology is left behind a case that has no place
+    let (dir, name) = ctx.target(case)?;
+    let mut result = write_topology(ctx, &i.output, &file)?;
+    let bytes = skeleton.text.as_bytes();
+    dir.write_new(&name, bytes)
+        .map_err(|e| Diagnostic::new("io_error", e).with_path(case))?;
+    if let Some(files) = result["files"].as_array_mut() {
+        files.push(json!({ "path": case, "blake3": mesh_engine::file_digest(bytes) }));
+    }
+    result["case"] = json!(skeleton);
+    Ok(result)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -175,9 +204,8 @@ fn write_checked(
     file: &TopologyFile,
     check: Value,
 ) -> Result<Value, Diagnostic> {
-    let mut bytes =
-        serde_json::to_vec_pretty(file).map_err(|e| Diagnostic::new("serialization_failed", e))?;
-    bytes.push(b'\n');
+    // at the version it needs: a file without recipes stays as it was
+    let bytes = file.to_text()?.into_bytes();
     let (dir, name) = ctx.target(output)?;
     dir.write_new(&name, &bytes)
         .map_err(|e| Diagnostic::new("io_error", e).with_path(output))?;
@@ -271,6 +299,66 @@ pub(crate) fn set_edge_curve(input: Value, ctx: &Context) -> Run {
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
+pub struct SetTieInput {
+    pub topology: String,
+    pub output: String,
+    pub vertex: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tie: Option<mesh_engine::block::Tie>,
+}
+
+pub(crate) fn set_tie(input: Value, ctx: &Context) -> Run {
+    let i: SetTieInput = decode(input)?;
+    let e = Edit::SetTie {
+        vertex: i.vertex,
+        tie: i.tie,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetEdgeWayInput {
+    pub topology: String,
+    pub output: String,
+    pub edge: [usize; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub way: Option<mesh_engine::block::Way>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub must_pass: Vec<[f64; 3]>,
+}
+
+pub(crate) fn set_edge_way(input: Value, ctx: &Context) -> Run {
+    let i: SetEdgeWayInput = decode(input)?;
+    let e = Edit::SetEdgeWay {
+        edge: i.edge,
+        way: i.way,
+        must_pass: i.must_pass,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetBlockNameInput {
+    pub topology: String,
+    pub output: String,
+    pub block: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
+
+pub(crate) fn set_block_name(input: Value, ctx: &Context) -> Run {
+    let i: SetBlockNameInput = decode(input)?;
+    let e = Edit::SetBlockName {
+        block: i.block,
+        name: i.name,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub struct MoveVertexInput {
     pub topology: String,
     pub output: String,
@@ -309,6 +397,55 @@ pub(crate) fn set_patch(input: Value, ctx: &Context) -> Run {
         name: i.name,
         rename: i.rename,
         role: i.role,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetZoneInput {
+    pub topology: String,
+    pub output: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ZoneKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<Vec<usize>>,
+}
+
+pub(crate) fn set_zone(input: Value, ctx: &Context) -> Run {
+    let i: SetZoneInput = decode(input)?;
+    let e = Edit::SetZone {
+        name: i.name,
+        kind: i.kind,
+        material: i.material,
+        blocks: i.blocks,
+    };
+    edit(ctx, &i.topology, &i.output, e)
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetFacesInput {
+    pub topology: String,
+    pub output: String,
+    pub faces: Vec<[usize; 4]>,
+    pub patch: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<PatchRole>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+}
+
+pub(crate) fn set_faces(input: Value, ctx: &Context) -> Run {
+    let i: SetFacesInput = decode(input)?;
+    let e = Edit::SetFaces {
+        faces: i.faces,
+        patch: i.patch,
+        role: i.role,
+        surface: i.surface,
     };
     edit(ctx, &i.topology, &i.output, e)
 }
@@ -422,6 +559,24 @@ pub(crate) fn remove_vertex(input: Value, ctx: &Context) -> Run {
         &i.topology,
         &i.output,
         Edit::RemoveVertex { vertex: i.vertex },
+    )
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct WeldVerticesInput {
+    pub topology: String,
+    pub output: String,
+    pub pairs: Vec<[usize; 2]>,
+}
+
+pub(crate) fn weld_vertices(input: Value, ctx: &Context) -> Run {
+    let i: WeldVerticesInput = decode(input)?;
+    edit(
+        ctx,
+        &i.topology,
+        &i.output,
+        Edit::WeldVertices { pairs: i.pairs },
     )
 }
 

@@ -84,9 +84,61 @@ The wall deviation from the STL is 2.5·10⁻¹⁶ both ways on main and on the 
 
 With the flips on in `regions.propose`, the loop test of the proposer called the furnace chamber a sweep instead of an obstacle, and after four levels per slab fixed that, the header fill test (`square_tubes_join_both_headers`) failed on CI, not on the development machine: the sweep cuts follow the region scaffold, so a scaffold with two flips moved the cuts, and the remainder behind them then had an interior point 0.03 from a duct edge that the wall offset turned inside out (determinant −6·10⁻⁵ of a tetrahedron of 2.5·10⁻⁵). That fragility of the layer offset is older than this change and is not fixed here. `ScaffoldOptions::flat_walls` (default on) switches the three steps off; the region proposal uses it off, so its scaffolds, cuts and fills are those of main, and the loop test is unchanged.
 
+## Second step (2026-12-23): the edges the recovery makes itself
+
+Question: two flat plates across a box of 2 × 1 × 1 (12 STL triangles), at x = 0.7 and x = 1.4, as `shells` or as the contacts of `domains`, stopped the recovery at its budget: 41,431 points in 40 passes, edges down to 2·10⁻⁶, all of them in the flat top wall near (0.75, 0.88, 1). Plates at 0.5 and 1.5, 0.7 and 1.5 or 0.7 and 1.3 meshed. The input was clean: no point on an edge, no folded triangle, the shortest wall edge 0.05.
+
+**Cause.** The remeshed wall is not Delaunay in its plane at a few edges, and they are no ties. The recovery splits such an edge at its midpoint and cuts the two triangles beside it in two. That leaves four new edges: the two halves, and the lines from the midpoint to the two opposite corners. Nothing makes them Delaunay in the plane. Where one is not, it is split again, and the triangles get thinner with every cut (a cut through the midpoint of an edge that is not the longest one makes the smallest angle smaller). On most walls a few points end it. On this one the splits fed each other: 3 edges in the first pass, 917 in pass 36, 28,466 in pass 39. The note's limit above already named the case ("a missing wall edge between two planar triangles that are not on one circle is still split").
+
+**Candidates.** The same as above. Lawson's full rule (1977) on every pair is the graphics-side answer and was rejected because it changed the wall triangles of the furnace and its third layer collided. The constrained Delaunay recovery (Shewchuk 2002; Si & Gärtner 2005) is the classical one and the larger change. Between them: Lawson's rule only on pairs the recovery made.
+
+**Built.** A missing edge between two triangles of one patch in one plane (the same tests as for a tie: sine of the normal angle at most 10⁻⁹, a strictly convex quadrilateral, the other diagonal an edge of the tetrahedralization) is also flipped when the angles opposite it add up to more than π and at least one of the four corners is a recovery point. The wall's own triangles are flipped on ties only, as before, so a wall that needs no recovery point is the mesh of main bit for bit. A flip in a plane keeps the wall's shape exactly.
+
+**Benchmark** (Linux x86_64, release, 2026-12-23, main 35fe81c):
+
+| Mesh | Main | Built |
+|---|---|---|
+| Box with plates at x = 0.7 and 1.4 (`kofl mesh`, `shells`) | fails (41,431 points, 40 passes) | meshes, volume 2 to round-off, plate areas 1 |
+| Sheared bar (unit test: 12 × 1 × 1, the top strip sheared by two points) | fails (21,930 points, 8 passes) | 23 recovery points, 67 flips |
+| Elbow, level fine | 0 recovery points | the same file |
+| Manifold, level coarse (59,580 cells) | 0 recovery points | the same file |
+| Seat chamber, lift 8 mm (29,297 cells, 535 tie flips) | 0 recovery points | the same file |
+| Flat valve (33,504 cells, 136 tie flips) | 0 recovery points | the same file |
+| Tee (6,834 cells) | 0 recovery points in the main scaffold | the same counts, points and volume; the file differs in a few bytes (the scaffold of the opening-slab field has recovery points) |
+| Furnace, one tube | 48 recovery points, 16,936 cells, smallest cell 6.7·10⁻¹¹ | 23 recovery points, 5 flips, 16,147 cells, smallest cell 4.2·10⁻⁹, no layer collision |
+
+The furnace is the mesh that Lawson's full rule broke. With the flips limited to the recovery's own pairs its layers do not collide, and it needs half the recovery points.
+
+## Flat tetrahedra on inner surfaces (2026-12-24)
+
+An inner surface (a zero-thickness shell, a contact between two regions) has tetrahedra on both sides, so a flat tetrahedron on two of its triangles cannot be left outside the way the outer wall does it. The surface has one diagonal of the planar quadrilateral, the tetrahedra on one side meet the other, and the flat one lies between. It must go: its corner of a dual cell has no volume, and when that cell is split (at a re-entrant edge, or because it fails a rule) the corner can end up as a cell of its own, which no further split mends.
+
+The sliver pass already removed most of them by edge removal around the other diagonal (Shewchuk 2002, the fan triangulation of the ring). It fails on a ring of four where the two points beside the corners lie on a line along that diagonal: then no fan separates the diagonal's two ends. This is what a strip of quadrilaterals makes (the side of a swept plate in a hole, a tube end as a ring of trapezoids): the six points lie on one sphere and the tetrahedralization is free to pick this arrangement.
+
+Candidates:
+
+| candidate | what it does | verdict |
+|---|---|---|
+| Edge removal on the tetrahedron's own side only | as before | leaves the ring-of-four case |
+| Turn, then edge removal on the far side | the surface takes the other diagonal (same plane, same normal side, same tag), the flat tetrahedron is then on the far side, and the old diagonal is removed there; undone when the far side has no room either | **built** (`turn_inner_diagonal`) |
+| A point at the centroid | as for a flat tetrahedron across a gap | not possible: the centroid lies in the surface |
+| Keep the flat corner with a neighbour in the dual | never split a corner of no volume off a cell | not built: it treats the symptom in two places (first split, split again), and the flat tetrahedron still bends the faces of its cell |
+
+Benchmark, heat exchanger assembly (13 solids, sizes 1.5 to 5.5 mm) with its tube sheets and baffles carrying the surface of a sweep (`research/thin-swept-prisms.md`), Linux x86_64:
+
+| | before | with the turn |
+|---|---|---|
+| flat tetrahedra left on inner surfaces | 10 | 0 |
+| cells of no volume at the first check | 8 | 0 |
+| cells that fail the solver rules at the end | 9 (mesh refused) | 0 |
+
+The same assembly with free triangles everywhere has none before or after: the free surface mesh does not line its points up. The turn changes two triangles of the surface mesh; the plane, the patch and the area stay, so the wall deviation and the exact faces behind the mesh are not touched. What depends on the very triangles of the surface (the swept solids of `research/thin-swept-prisms.md`) looks them up after the scaffold is built.
+
 ## Limits
 
-- The region proposal (`regions.propose`) does not use these steps, so a surface like the seat chamber can still fail in it where the recovery blows up. Only ties are flipped. A missing wall edge between two planar triangles that are not on one circle is still split. A synthetic annulus between a square and a 32-gon still cascades. Lawson's full rule would fix it but broke the furnace layers; that collision needs a look first. The constrained Delaunay recovery (Shewchuk 2002; Si & Gärtner 2005) is the general answer.
+- A flat tetrahedron on an inner surface stays when neither side has room for the edge removal; nothing measured shows this case.
+
+- The region proposal (`regions.propose`) does not use these steps, so a surface like the seat chamber can still fail in it where the recovery blows up. Of the wall's own triangles only ties are flipped. A missing wall edge between two planar triangles that are not on one circle is still split once; since 2026-12-23 the edges that split leaves are flipped (second step above), which ends the cascades found so far. A wall that is not Delaunay in its plane still gets one recovery point per such edge. Lawson's full rule would avoid those points but broke the furnace layers; that collision needs a look first. The constrained Delaunay recovery (Shewchuk 2002; Si & Gärtner 2005) is the general answer.
 - A flat tetrahedron with no or one wall face, or one whose centroid lies closer than 0.15 spacings to the wall, stays. If its cells fail, the solver rules then refuse the mesh (`MESH006`).
 - Measured on Linux only. The flips depend on the same rounding as the tetrahedralization, so a lift that meshes here should mesh on the Mac. The Mac check runs the scan again.
 - The cell counts of the chamber meshes change. Gallery row 140 (`engine-chamber-valve`) now has 29,297 cells instead of 34,050. Its worst face at rest is 86.4 instead of 88.0 degrees, so the raised limit is 88.4 instead of the cap of 89.9. One mesh still carries the valve about 1.75 mm towards the seat: 1.75 mm passes and 2 mm breaks the limit at 88.42 degrees. Two chamber meshes (lift 8 and 7.6 mm) hand over to 10⁻¹⁴ in rows and columns and 6·10⁻¹³ in moments. Gallery entry 144 (the planner on the flat valve, `size.max` 0.003) was recorded with the mesher before this change; its meshes now have other cell counts.

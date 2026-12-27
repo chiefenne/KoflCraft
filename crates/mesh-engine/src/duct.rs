@@ -10,8 +10,10 @@ use mesh_algorithms::duct;
 use mesh_algorithms::hexcore::{self, HexCore};
 use mesh_algorithms::sizing::surface::SurfaceGeometry;
 use mesh_algorithms::{remesh, scaffold as scaffold_build, shell_surface};
+use mesh_core::units::Units;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::ffi::OsStr;
 use std::time::Instant;
 
@@ -48,6 +50,9 @@ pub struct Partition {
     /// Rotor and stator cell zones with their interface (MD-01, MD-05).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zones: Option<crate::zones::ZonesConfig>,
+    /// Several regions in one mesh with shared contact faces (MD-01, MD-06).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub domains: Option<crate::domains::DomainsConfig>,
 }
 
 /// The layers of the openings' slabs (see [`Partition::opening_layers`]).
@@ -72,6 +77,7 @@ pub struct OpeningLayers {
 }
 
 /// Default layers of an opening slab.
+/// None on a STEP file unless asked for (see [`setup`]).
 pub const DEFAULT_OPENING_LAYERS: usize = 3;
 
 fn default_opening_growth() -> f64 {
@@ -298,6 +304,15 @@ pub struct ScaffoldConfig {
     /// better; none: no merge. The median dual and hex cores only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_cells_above: Option<f64>,
+    /// Leave the corners of the cells' wall faces on the flat triangles of
+    /// the surface mesh. Otherwise, with a STEP file, they are moved onto
+    /// its faces and edge curves ([`duct::WallLift`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flat_wall_faces: bool,
+    /// Of a STEP assembly: the chord tolerance of single zones and
+    /// patches, by name, where it is below that of the build.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub tolerance_of: std::collections::BTreeMap<String, f64>,
 }
 
 /// How the wall layers meet the Voronoi core.
@@ -457,6 +472,10 @@ pub struct ThicknessBuild {
 fn default_wedge_angle() -> f64 {
     45.0
 }
+
+/// How much sharper than the wedge angle a wedge between two CAD faces must
+/// be for its walls to count as a gap (degrees).
+const WEDGE_SLACK: f64 = 2.0;
 
 /// Cells across a gap with `feature_lines` (FE-06).
 const GAP_CELLS: f64 = 3.0;
@@ -960,6 +979,15 @@ impl PatchMap {
             Self::Map(m) => m.facet_count,
         }
     }
+
+    /// The resolution of the STEP file the map belongs to, where it is not
+    /// the normal one.
+    pub fn resolution(&self) -> Option<mesh_geometry::resolution::Resolution> {
+        match self {
+            Self::Ports(_) => None,
+            Self::Map(m) => m.resolution,
+        }
+    }
 }
 
 #[derive(Deserialize, Serialize)]
@@ -983,11 +1011,30 @@ struct Port {
 }
 /// The viewer files a bundle holds beside the solver mesh and the JSON
 /// files: the ParaView files (`volume.vtu`, one VTU per patch group and
-/// `mesh.vtm`) and the Gmsh `mesh.msh`.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// `mesh.vtm`) and the Gmsh `mesh.msh`; and the unit of the geometry, from
+/// which every mesh file is written in metres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExtraFiles {
     pub paraview: bool,
     pub gmsh: bool,
+    /// What one of the geometry's lengths is; the report keeps its numbers.
+    pub units: Units,
+}
+
+impl Default for ExtraFiles {
+    /// No viewer file, a geometry in metres.
+    fn default() -> Self {
+        Self {
+            paraview: false,
+            gmsh: false,
+            units: Units::Metres,
+        }
+    }
+}
+
+/// The unit the lengths of a report are in, beside that of the mesh files.
+pub(crate) fn units_report(units: Units) -> Value {
+    json!({"report": units.name(), "mesh": "m", "factor": units.metres()})
 }
 
 impl ExtraFiles {
@@ -995,6 +1042,7 @@ impl ExtraFiles {
     pub const ALL: Self = Self {
         paraview: true,
         gmsh: true,
+        units: Units::Metres,
     };
 }
 
@@ -1072,7 +1120,7 @@ pub fn generate_with(
         .and_then(|v| v.as_str().map(str::to_string))
         .unwrap_or_default();
     if let Ok(text) = crate::run_report::failure(
-        &mesh_io::file_digest(data),
+        &mesh_io::file_digest(crate::step_input::named_by(data)),
         &code,
         &error.message,
         stage.get(),
@@ -1107,15 +1155,41 @@ fn generate_run(
         stage_done.set(name);
         if mesh_algorithms::trace_enabled() {
             eprintln!(
-                "kofl trace: stage {name}: {:.1} s",
-                stage.elapsed().as_secs_f64()
+                "kofl trace: stage {name}: {:.1} s{}",
+                stage.elapsed().as_secs_f64(),
+                mesh_algorithms::trace_memory()
             );
         }
         stage = Instant::now();
     };
     let (mut surface, mut patches, mut names) = prepare(data, patch_map, plan)?;
     // STP-05: a STEP file's wall is remeshed onto its exact faces
-    let step = crate::step_input::read(data)?;
+    let step = crate::step_input::read(data, patch_map.resolution())?;
+    // MD-06: the bodies of a STEP assembly are the regions of the mesh
+    let joined = step.as_ref().and_then(|x| x.joined.as_ref());
+    // their kinds and materials are the file's, or those of the settings
+    let joined_domains = joined
+        .map(|j| j.domains(plan.domains.as_ref()))
+        .transpose()?;
+    let domains = joined_domains.as_ref().or(plan.domains.as_ref());
+    // MD-24: the solids of the assembly that are swept
+    let swept_solids = match (&step, &joined_domains) {
+        (Some(x), Some(d)) => x.swept(d)?,
+        _ => Vec::new(),
+    };
+    if joined_domains.is_none() {
+        let asked = (plan.domains.iter())
+            .flat_map(|d| &d.regions)
+            .find(|r| r.mesher == Some(crate::flow::Mesher::ThinPrisms));
+        if let Some(r) = asked {
+            return Err(invalid(&format!(
+                "domains.regions, {}: thin_prisms needs the bodies of a STEP assembly (kofl mesh part.step). The regions of an STL are filled with polyhedral cells: leave the mesher out",
+                r.name
+            )));
+        }
+    }
+    let swept_plan = std::cell::RefCell::new(crate::swept_cells::Plan::default());
+    let mut swept_cells: Vec<Value> = Vec::new();
     // FE-06: dead-end gaps the file marks for capping are closed first, so
     // every later step (scaffold, checks, areas) sees the capped wall
     let mut capped_gaps = Vec::new();
@@ -1150,7 +1224,47 @@ fn generate_run(
         }
         None => Vec::new(),
     };
+    // several regions: their contact surfaces go into the scaffold as the
+    // shells and the rotor interfaces do
+    let domain_surfaces = match domains {
+        Some(d) => {
+            if !median_dual {
+                return Err(invalid(
+                    "domains need the median dual core (mesher.core median_dual)",
+                ));
+            }
+            if !plan.layers_yield.is_empty() {
+                return Err(invalid(
+                    "domains with layers.yield_on in one build are not supported yet",
+                ));
+            }
+            if plan.zones.is_some() || !plan.shells.is_empty() {
+                return Err(invalid(
+                    "domains with zones or shells in one build are not supported yet",
+                ));
+            }
+            Some(match joined {
+                // the contacts of an assembly come with its surface mesh
+                Some(j) => crate::domains::Surfaces::given(j.pairs.len(), d.interface),
+                None => d.surfaces()?,
+            })
+        }
+        None => None,
+    };
     let scaffold_shells = (!plan.shells.is_empty() || plan.zones.is_some()) && median_dual;
+    if let Some(ds) = &domain_surfaces {
+        for k in 0..ds.len() {
+            let (a, b) = ds.provisional(k);
+            for name in [a, b] {
+                if names.iter().any(|(n, _)| *n == name) {
+                    return Err(invalid(&format!(
+                        "patch name {name:?} of the STL is reserved for a contact surface"
+                    )));
+                }
+                names.push((name, "interface".to_string()));
+            }
+        }
+    }
     if scaffold_shells {
         if !plan.layers_yield.is_empty() {
             return Err(invalid(
@@ -1260,24 +1374,42 @@ fn generate_run(
     };
     // Openings with layers along the flow: build on the domain cut at each
     // opening's slab level, then extrude the slabs back out.
-    let mut slab_setup = opening_slabs(&surface, &patches, &names, plan, &steps)?;
     let full_patches = patches.clone();
-    let (surface, patches) = match &slab_setup {
-        Some(s) if !s.slabs.is_empty() => {
-            let (fine, fine_patches) = (&s.wall, &s.wall_patches);
-            let (short, moved) =
-                duct::opening_slab::shorten(fine, fine_patches, &s.field, &s.slabs, &s.projector)
-                    .map_err(|e| invalid(&e))?;
-            if mesh_algorithms::trace_enabled() {
-                eprintln!(
-                    "kofl trace: opening slabs: STL of {} facets remeshed to {}, {moved:?} vertices moved",
-                    surface.facets().len(),
-                    fine.facets().len()
-                );
+    // what the mesh is to enclose: the exact faces of a STEP file, which the
+    // triangles of its start mesh do not hold, else the surface itself
+    let measured = |s: &mesh_geometry::ClosedSurface, p: &[usize]| {
+        let triangles: Vec<_> = s.facets().iter().map(|f| f.triangle.vertices).collect();
+        WallMeasures::of(s.vertices(), &triangles, p)
+    };
+    let full_aim = match &step {
+        Some(x) => WallMeasures::exact(x, &full_patches)?,
+        None => measured(&full_source, &full_patches),
+    };
+    let whole = step.as_ref().map(|input| ExactWall {
+        input,
+        patches: &full_patches,
+        names: &names,
+        moved: &[],
+        exact: &full_aim,
+        swept: &swept_solids,
+        planned: &swept_plan,
+    });
+    let mut slab_setup = opening_slabs(&surface, &patches, &names, plan, &steps, whole)?;
+    let (surface, patches) = match &mut slab_setup {
+        Some(s) => match s.shorten()? {
+            Some((short, moved)) => {
+                if mesh_algorithms::trace_enabled() {
+                    eprintln!(
+                        "kofl trace: opening slabs: STL of {} facets remeshed to {}, {moved:?} vertices moved",
+                        surface.facets().len(),
+                        s.wall.facets().len()
+                    );
+                }
+                (short, s.wall_patches.clone())
             }
-            (short, fine_patches.clone())
-        }
-        _ => (surface, patches),
+            None => (surface, patches),
+        },
+        None => (surface, patches),
     };
     lap("opening slab fields");
     // a wall without layers must be planar in each piece; only the cut of
@@ -1292,8 +1424,15 @@ fn generate_run(
             .and_then(|s| s.skipped.iter().find(|(k, _)| *k == id))
             .map(|(_, w)| format!("; its opening slab was not made: {w}"))
             .unwrap_or_default();
+        let why = if crate::step_input::is_flow_space(data) {
+            format!(
+                "{why}; a duct in front of it ends flat (extend_mm in the flow space file, about as long as it is wide)"
+            )
+        } else {
+            why
+        };
         return Err(invalid(&format!(
-            "patch {:?} has no layers, so each connected piece of it must be planar (a curved inlet or outlet takes opening_layers){why}",
+            "patch {:?} has no layers, so each connected piece of it must be planar (a curved inlet or outlet takes opening layers, layers.openings.count){why}",
             names[id - 1].0
         )));
     }
@@ -1307,12 +1446,20 @@ fn generate_run(
         Option<ShellSizes>,
     )>;
     let grading_field;
+    let mut domain_labels: Option<crate::domains::Labels> = None;
+    // MD-14: the zones of an assembly are checked against the volumes of
+    // their bodies at the end
+    let zones_held =
+        joined_domains.is_some() && plan.zones.is_none() && !full_aim.regions.is_empty();
     let mut voronoi: Option<duct::VoronoiStats> = None;
-    let mut source_areas = vec![0.; names.len()];
     let scale = surface.bounds().extent().max_abs_component();
-    for (f, &tag) in surface.facets().iter().zip(&patches) {
-        source_areas[duct::patch_index(tag) - 1] += f.normalized_area * scale * scale;
-    }
+    let aim = if step.is_some() && plan.layers_yield.is_empty() && cut_ids.is_empty() {
+        full_aim.clone()
+    } else {
+        measured(&surface, &patches)
+    };
+    // the mesh is held to the faces of the CAD model, or to the triangles
+    let source_name = if step.is_some() { "CAD faces" } else { "STL" };
     let Some(spec) = &plan.volume_scaffold else {
         return Err(invalid(
             "the partition has no volume_scaffold; kofl mesh writes one from the settings",
@@ -1323,8 +1470,15 @@ fn generate_run(
         if !limit.is_finite() || !(0.0..1.0).contains(&limit) {
             return Err(invalid("invalid scaffold geometry error limit"));
         }
-        let shell_configs: &[ShellConfig] = if scaffold_shells { &plan.shells } else { &[] };
-        let zone_input = plan.zones.as_ref().map(|z| (z, zone_regions.as_slice()));
+        let shell_configs: &[ShellConfig] = match &domain_surfaces {
+            Some(ds) => &ds.shells,
+            None if scaffold_shells => &plan.shells,
+            None => &[],
+        };
+        let zone_input = match &domain_surfaces {
+            Some(ds) => (!ds.regions.is_empty()).then_some((&ds.revolved, ds.regions.as_slice())),
+            None => plan.zones.as_ref().map(|z| (z, zone_regions.as_slice())),
+        };
         let (input, built, hex, shell_surfaces) = load_scaffold(
             &surface,
             &patches,
@@ -1333,18 +1487,35 @@ fn generate_run(
             shell_configs,
             zone_input,
             stored_marks.as_ref(),
-            step.as_ref(),
+            step.as_ref().map(|input| ExactWall {
+                input,
+                patches: &full_patches,
+                names: &names,
+                moved: &cut_ids,
+                exact: &full_aim,
+                swept: &swept_solids,
+                planned: &swept_plan,
+            }),
         )?;
         lap("scaffold");
         let deviation = match &step {
-            Some(x) => exact_wall_deviation(x, &input),
+            Some(x) if cut_ids.is_empty() => exact_wall_deviation(x, &input),
+            // the openings stand inside the model now: the way back is
+            // measured from the moved surface
+            Some(x) => {
+                let [_, back] = wall_deviation(&surface, &patches, &input);
+                [to_exact_walls(x, &input, &cut_ids), back]
+            }
             None => wall_deviation(&surface, &patches, &input),
         };
         lap("wall deviation");
         // the shells' two sides become boundary faces (patches without
         // layers: the wall layers run into a shell as into a no_layers wall)
-        let sides: Vec<(usize, usize)> = (0..shell_surfaces.len()
-            + plan.zones.as_ref().map_or(0, |z| z.rotors.len()))
+        let inner_surfaces = match (joined, &domain_surfaces) {
+            (Some(_), Some(ds)) => ds.len(),
+            _ => shell_surfaces.len() + zone_input.map_or(0, |(z, _)| z.rotors.len()),
+        };
+        let sides: Vec<(usize, usize)> = (0..inner_surfaces)
             .map(|k| {
                 (
                     stl_patches + 1 + 2 * k + duct::SLIP,
@@ -1352,7 +1523,84 @@ fn generate_run(
                 )
             })
             .collect();
+        // several regions: the flood names the region on each side of
+        // every contact and takes the layers off the walls of the solids
+        let mut input = input;
+        if let (Some(d), Some(ds)) = (domains, &domain_surfaces) {
+            let taken: Vec<String> = names[..stl_patches]
+                .iter()
+                .map(|(n, _)| n.clone())
+                .collect();
+            let labels = match joined {
+                Some(j) => {
+                    // an inner triangle's normal points into the second
+                    // region of its pair
+                    let known: Vec<(usize, usize)> = j.pairs.iter().map(|&(a, b)| (b, a)).collect();
+                    crate::domains::label_known(&mut input, d, ds, &taken, &known)?
+                }
+                None => crate::domains::label(&mut input, d, ds, &taken)?,
+            };
+            for (k, (front, back)) in labels.names.iter().enumerate() {
+                names[stl_patches + 2 * k].0 = front.clone();
+                names[stl_patches + 2 * k + 1].0 = back.clone();
+            }
+            domain_labels = Some(labels);
+            lap("regions");
+        }
+        // MD-13: the side of a fluid against a solid is a wall with layers
+        let sides: Vec<(usize, usize)> = match &domain_labels {
+            Some(l) => sides
+                .iter()
+                .zip(&l.layered)
+                .map(|(&(a, b), &(la, lb))| {
+                    (
+                        if la { a - duct::SLIP } else { a },
+                        if lb { b - duct::SLIP } else { b },
+                    )
+                })
+                .collect(),
+            None => sides,
+        };
         let (mut input, crack) = duct::crack_shells(input, &sides).map_err(validated)?;
+        // MD-24: the swept solids leave the scaffold; their prism columns
+        // come back after the cells of the others are made
+        let swept_regions: std::collections::HashSet<usize> =
+            (swept_plan.borrow().solids.iter().map(|s| s.region)).collect();
+        if let Some(l) = &domain_labels {
+            crate::swept_cells::prune(&mut input, &l.tet_region, &swept_regions);
+            // a cell beside a swept solid shares its faces on it with one
+            // prism: the check of the cells as exported joins them
+            for (k, side) in crate::swept_cells::neighbour_sides(&swept_plan.borrow()) {
+                if let Some(&(front, back)) = sides.get(k) {
+                    input.joined.insert(if side == 0 { front } else { back });
+                }
+            }
+        }
+        if let (Some(d), Some(l)) = (domains, &domain_labels) {
+            // a solid's side of a contact stays where it is: only the two
+            // sides of a contact between fluids move as one
+            let mut together = vec![false; input.points.len()];
+            for (t, tag) in &input.boundary {
+                if sides
+                    .iter()
+                    .enumerate()
+                    .any(|(k, s)| (s.0 == *tag || s.1 == *tag) && l.moves_as_one(k, d))
+                {
+                    for &v in t {
+                        together[v] = true;
+                    }
+                }
+            }
+            input.twins.retain(|&(c, o)| together[c] && together[o]);
+            // a solid's side of a contact never moves
+            let solid = |r: usize| d.regions[r].kind == Some(mesh_io::handoff::ZoneKind::Solid);
+            input.passive_sides = sides
+                .iter()
+                .zip(&l.sides)
+                .flat_map(|(&(a, b), &(ra, rb))| [solid(ra).then_some(a), solid(rb).then_some(b)])
+                .flatten()
+                .collect();
+        }
         // the interface sides are welded after the build: each split part
         // keeps its faces on them as one disk
         if plan
@@ -1365,9 +1613,33 @@ fn generate_run(
                 .flat_map(|&(a, b)| [a, b])
                 .collect();
         }
+        if domains.is_some_and(|d| d.interface == crate::zones::InterfaceMode::Internal) {
+            // a contact with a swept solid has one side in the scaffold
+            let both = |k: usize| {
+                domain_labels.as_ref().is_none_or(|l| {
+                    l.sides.get(k).is_none_or(|&(a, b)| {
+                        !swept_regions.contains(&a) && !swept_regions.contains(&b)
+                    })
+                })
+            };
+            // a contact between two solids keeps its edges: see
+            // `Scaffold::crease_sides`
+            if let (Some(d), Some(l)) = (domains, &domain_labels) {
+                let solid = |r: usize| d.regions[r].kind == Some(mesh_io::handoff::ZoneKind::Solid);
+                input.crease_sides = (sides.iter().zip(&l.sides).enumerate())
+                    .filter(|&(k, (_, &(ra, rb)))| both(k) && solid(ra) && solid(rb))
+                    .flat_map(|(_, (&(a, b), _))| [a, b])
+                    .collect();
+            }
+            input.weld_sides = (sides.iter().enumerate())
+                .filter(|&(k, _)| both(k))
+                .flat_map(|(_, &(a, b))| [a, b])
+                .collect();
+        }
         shell_report = shell_surfaces
             .iter()
             .enumerate()
+            .filter(|_| domains.is_none())
             .map(|(k, st)| {
                 let s = &plan.shells[k];
                 let sizes = s.sizes(&spec.build, surface.bounds().min(), surface.bounds().max())?;
@@ -1399,11 +1671,15 @@ fn generate_run(
             .as_ref()
             .map(|g| g.field(&spec.build))
             .transpose()?;
-        scaffold_report = Some(json!({
+        let mut report = json!({
             "source": "rust_remesh_delaunay_v1",
             "build": built,
             "wall_deviation": {"max_scaffold_to_stl": deviation[0], "max_stl_to_scaffold": deviation[1], "measured_against": if step.is_some() { "the exact STEP faces" } else { "the STL facets" }},
-        }));
+        });
+        if let Some(step) = &step {
+            report["step"] = step.report();
+        }
+        scaffold_report = Some(report);
         if let Some(above) = spec.merge_cells_above {
             if spec.core == CoreKind::Voronoi {
                 return Err(invalid(
@@ -1465,23 +1741,56 @@ fn generate_run(
         lap("core, layers and checks");
         let mut mesh = mesh;
         unmark_slip(&mut mesh, names.len());
-        scaffold_volume = Some(shell.volume());
-        let volume_error = shell.volume() / surface.volume() - 1.;
-        if volume_error.abs() > limit {
+        // MD-24: the prism columns of the swept solids
+        let mut swept_volume = 0.0;
+        if !swept_plan.borrow().solids.is_empty() {
+            let built = crate::swept_cells::append(
+                &mut mesh,
+                &swept_plan.borrow(),
+                names.len(),
+                &|k, s| stl_patches + 1 + 2 * k + s,
+                &duct::patch_index,
+            )
+            .map_err(validated)?;
+            for b in built {
+                swept_volume += b.volume;
+                swept_cells.push(json!({
+                    "region": domains.and_then(|d| d.regions.get(b.region)).map(|r| r.name.clone()),
+                    "cells": b.cells,
+                    "volume": b.volume,
+                    "maximum_inner_non_orthogonality": b.maximum_non_orthogonality,
+                    "inner_faces_above_70": b.faces_above_70,
+                    "corners_left_flat": b.corners_left,
+                    "columns_cut": b.columns_cut,
+                    "cells_from_cuts": b.cells_from_cuts,
+                }));
+            }
+            lap("swept prisms");
+        }
+        scaffold_volume = Some(shell.volume() + swept_volume);
+        let volume_error = (shell.volume() + swept_volume) / aim.volume - 1.;
+        // of an assembly every zone is held to the volume of its body
+        // once its cells are measured (`check_zone_volumes`), and the
+        // volume inside the outer boundary is their sum: the flat
+        // triangles of the scaffold, which the wall corners of the cells
+        // leave for the exact faces, miss more than the cells do
+        if !zones_held && volume_error.abs() > limit {
             return Err(invalid(&format!(
-                "remeshed volume differs from the STL by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
+                "remeshed volume differs from the {source_name} by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
                 100. * volume_error,
                 100. * limit
             )));
         }
-        if let Some((i, (a, b))) = source_areas
+        if let Some((i, (a, b))) = mesh
+            .measurements
+            .areas
             .iter()
-            .zip(&mesh.measurements.areas)
             .enumerate()
-            .find(|&(_, (&a, &b))| a > 0. && (b / a - 1.).abs() > limit)
+            .filter_map(|(i, b)| Some((i, (*aim.areas.get(&(i + 1))?, *b))))
+            .find(|&(_, (a, b))| a > 0. && (b / a - 1.).abs() > limit)
         {
             return Err(invalid(&format!(
-                "remeshed area of patch {:?} differs from the STL by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
+                "remeshed area of patch {:?} differs from the {source_name} by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
                 names[i].0,
                 100. * (b / a - 1.),
                 100. * limit
@@ -1561,10 +1870,10 @@ fn generate_run(
                 names.len(),
             )
             .map_err(validated)?;
-            let volume_error = mesh.measurements.volume / full_source.volume() - 1.;
+            let volume_error = mesh.measurements.volume / full_aim.volume - 1.;
             if volume_error.abs() > limit {
                 return Err(invalid(&format!(
-                    "the mesh with its opening slabs differs from the STL by {:.3}% in volume (limit {:.3}%)",
+                    "the mesh with its opening slabs differs from the {source_name} by {:.3}% in volume (limit {:.3}%)",
                     100. * volume_error,
                     100. * limit
                 )));
@@ -1579,17 +1888,37 @@ fn generate_run(
     unmark_slip(&mut mesh, names.len());
     // the cell zones: each side of the interface its zone, the interface
     // welded into interior faces or kept as two patches
-    let split = match &plan.zones {
-        Some(z) => {
+    let mut zone_tags = Vec::new();
+    let split = match (&plan.zones, domains, &domain_labels) {
+        (Some(z), _, _) => {
             let first = stl_patches + 2 * plan.shells.len();
             let sides: Vec<(usize, usize)> = (0..z.rotors.len())
                 .map(|k| (first + 1 + 2 * k, first + 2 + 2 * k))
                 .collect();
             Some(crate::zones::split(&mut mesh, z, &zone_regions, &sides)?)
         }
-        None => None,
+        (None, Some(d), Some(labels)) => {
+            let sides: Vec<(usize, usize)> = (0..labels.sides.len())
+                .map(|k| (stl_patches + 1 + 2 * k, stl_patches + 2 + 2 * k))
+                .collect();
+            let (split, tags) = crate::domains::split(&mut mesh, d, labels, &sides)?;
+            zone_tags = tags;
+            Some(split)
+        }
+        _ => None,
     };
     lap("zones");
+    // the cells keep the numbers of their points in 32 bits
+    if mesh.points.len() > duct::MOST_POINTS {
+        return Err(EngineError::new(
+            ErrorCode::ValidationFailed,
+            format!(
+                "the mesh has {} points, more than the {} its cells can number",
+                mesh.points.len(),
+                duct::MOST_POINTS
+            ),
+        ));
+    }
     let shells = if scaffold_shells {
         scaffold_shell_report(&mesh, stl_patches, &shell_report)
     } else {
@@ -1617,8 +1946,20 @@ fn generate_run(
         .enumerate()
         .filter(|&(i, _)| source_areas.get(i).is_some_and(|&a| a > 0.) || i >= stl_patches)
         .map(|(i, (name, role))| {
+            // a contact's side grows layers where a fluid meets a solid
+            let contact_layers = i >= stl_patches
+                && domain_labels.as_ref().is_some_and(|l| {
+                    let k = (i - stl_patches) / 2;
+                    l.layered
+                        .get(k)
+                        .is_some_and(|&(a, b)| if (i - stl_patches) % 2 == 0 { a } else { b })
+                });
+            let solid_only = domain_labels
+                .as_ref()
+                .is_some_and(|l| l.solid_only.contains(&(i + 1)));
             json!({"id": i + 1, "name": name, "role": role,
-                   "layered": duct::is_wall(i + 1) && !unlayered.contains(&(i + 1)) && i < stl_patches,
+                   "layered": contact_layers
+                       || (duct::is_wall(i + 1) && !unlayered.contains(&(i + 1)) && i < stl_patches && !solid_only),
                    "stl_area": source_areas.get(i).copied().unwrap_or(0.), "area": m.areas.get(i).copied().unwrap_or(0.)})
         })
         .collect();
@@ -1647,7 +1988,9 @@ fn generate_run(
         "schema_version": 1,
         "grading": grading,
         "shells": shells,
-        "zones": split.as_ref().map(|s| &s.report),
+        "zones": split.as_ref().filter(|_| domains.is_none()).map(|s| &s.report),
+        "domains": split.as_ref().filter(|_| domains.is_some()).map(|s| &s.report),
+        "swept_cells": (!swept_cells.is_empty()).then_some(&swept_cells),
         "algorithm": if voronoi.is_some() {"volume_clipped_voronoi_cvt_v1"} else if spec.core == CoreKind::HexCore {"volume_hex_core_v1"} else {"volume_median_dual_v2"},
         "source_sha256": source_digest,
         "config_sha256": digest(&(patch_map, plan))?,
@@ -1672,6 +2015,11 @@ fn generate_run(
             "most_cells_per_merge": duct::MAX_MERGED_PARTS,
             "worst_left": s.left.iter().map(|(at, deg)| json!({"at": at, "deg": deg})).collect::<Vec<_>>(),
         })),
+        "wall_corners": m.wall_corners.as_ref().map(|c| json!({
+            "points_moved": c.points_moved,
+            "put_back": c.put_back,
+            "given_up": c.given_up,
+        })),
         "polyhedron_face_range": (polyhedra > 0).then_some(face_range),
         "prism_core_faces":m.prism_core_faces,
         "prisms": prisms,
@@ -1691,6 +2039,9 @@ fn generate_run(
         "generation_seconds": start.elapsed().as_secs_f64()
     });
     let mut report = report;
+    if extra.units != Units::Metres {
+        report["units"] = units_report(extra.units);
+    }
     let line_points = report["scaffold"]["build"]["feature_lines"]
         .as_object_mut()
         .and_then(|o| o.remove("line_points"));
@@ -1712,64 +2063,114 @@ fn generate_run(
     let mut bundle = dir
         .bundle(name)
         .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
-    let mesh_ref = &mesh;
-    let mut files: Vec<(&str, mesh_io::Content<'_>)> = Vec::new();
-    if extra.paraview {
-        files.push((
-            "volume.vtu",
-            Box::new(move |w: &mut dyn std::io::Write| mesh_io::duct::volume(mesh_ref, w)),
-        ));
-    }
-    if extra.gmsh {
-        files.push((
-            "mesh.msh",
-            Box::new(move |w: &mut dyn std::io::Write| {
-                mesh_io::duct::gmsh(mesh_ref, mesh_io::GmshVersion::V4_1, w)
-            }),
-        ));
-    }
-    if extra.paraview {
-        files.push((
-            "mesh.vtm",
-            Box::new(|w: &mut dyn std::io::Write| w.write_all(mesh_io::viewer::MULTIBLOCK)),
-        ));
-        for (i, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
-            .into_iter()
-            .enumerate()
-        {
+    // the layer of every cell, for the run report: the cells themselves
+    // may go into the hand-off below
+    let cell_layers: Vec<usize> = mesh.cells.iter().map(|c| c.layer).collect();
+    let report_bytes = &report_json;
+    let metres = extra.units.metres();
+    let (handoff, written) = if extra.paraview || extra.gmsh {
+        let mesh_ref = &mesh;
+        // the viewer files are in metres too
+        let in_metres = (extra.units != Units::Metres).then(|| {
+            let mut m = mesh.clone();
+            for p in &mut m.points {
+                *p = *p * metres;
+            }
+            m
+        });
+        let viewed = in_metres.as_ref().unwrap_or(&mesh);
+        let mut files: Vec<(&str, mesh_io::Content<'_>)> = Vec::new();
+        if extra.paraview {
             files.push((
-                file,
+                "volume.vtu",
+                Box::new(move |w: &mut dyn std::io::Write| mesh_io::duct::volume(viewed, w)),
+            ));
+        }
+        if extra.gmsh {
+            files.push((
+                "mesh.msh",
                 Box::new(move |w: &mut dyn std::io::Write| {
-                    mesh_io::duct::patch(mesh_ref, i + 1, w)
+                    mesh_io::duct::gmsh(viewed, mesh_io::GmshVersion::V4_1, w)
                 }),
             ));
         }
-    }
-    let report_bytes = &report_json;
-    files.push((
-        "report.json",
-        Box::new(move |w: &mut dyn std::io::Write| w.write_all(report_bytes)),
-    ));
-    let (handoff, written) = std::thread::scope(|scope| {
-        let handoff = scope.spawn(|| match &split {
-            Some(s) => mesh_io::duct::handoff_zoned(mesh_ref, Some(&s.cell_zone), s.zones.clone()),
-            None => mesh_io::duct::handoff(mesh_ref),
-        });
-        let written = bundle.stream_all(files);
-        (handoff.join(), written)
-    });
+        if extra.paraview {
+            files.push((
+                "mesh.vtm",
+                Box::new(|w: &mut dyn std::io::Write| w.write_all(mesh_io::viewer::MULTIBLOCK)),
+            ));
+            for (i, file) in ["inlet.vtu", "outlet.vtu", "walls.vtu"]
+                .into_iter()
+                .enumerate()
+            {
+                files.push((
+                    file,
+                    Box::new(move |w: &mut dyn std::io::Write| {
+                        mesh_io::duct::patch(viewed, i + 1, w)
+                    }),
+                ));
+            }
+        }
+        files.push((
+            "report.json",
+            Box::new(move |w: &mut dyn std::io::Write| w.write_all(report_bytes)),
+        ));
+        std::thread::scope(|scope| {
+            let handoff = scope.spawn(|| match &split {
+                Some(s) => {
+                    mesh_io::duct::handoff_zoned(mesh_ref, Some(&s.cell_zone), s.zones.clone())
+                }
+                None => mesh_io::duct::handoff(mesh_ref),
+            });
+            let written = bundle.stream_all(files);
+            (handoff.join(), written)
+        })
+    } else {
+        // Nothing else reads the mesh: the faces of its cells move into
+        // the hand-off. A copy of them, as the branch above needs, is as
+        // much memory again as the mesh.
+        let written = bundle.stream_all(vec![(
+            "report.json",
+            Box::new(move |w: &mut dyn std::io::Write| w.write_all(report_bytes))
+                as mesh_io::Content<'_>,
+        )]);
+        let handoff = match &split {
+            Some(s) => mesh_io::duct::into_handoff_zoned(mesh, Some(&s.cell_zone), s.zones.clone()),
+            None => mesh_io::duct::into_handoff(mesh),
+        };
+        (Ok(handoff), written)
+    };
     // the mesh's own error first, then the file system's
-    let handoff = handoff
+    let mut handoff = handoff
         .map_err(|_| crate::handoff::export_error("the hand-off worker stopped"))?
         .map_err(crate::handoff::export_error)?;
     written.map_err(fail)?;
+    if let (Some(d), Some(labels), Some(s)) = (domains, &domain_labels, &split) {
+        // MD-07: kind and material tag of every zone; MD-14: the faces
+        // between two zones are exactly the contacts
+        handoff.zone_tags = zone_tags;
+        let found: Vec<(String, String, usize, f64)> = handoff
+            .contacts()
+            .into_iter()
+            .map(|c| {
+                let [a, b] = c.zones;
+                (a, b, c.faces, c.area)
+            })
+            .collect();
+        crate::domains::check_contacts(d, labels, &s.report, &found)?;
+        // MD-14: and every zone holds the volume of its body
+        if !full_aim.regions.is_empty() {
+            let limit =
+                (plan.volume_scaffold.as_ref()).map_or(0.002, |v| v.max_relative_geometry_error);
+            handoff.zone_cad_volumes.clone_from(&full_aim.regions);
+            check_zone_volumes(&s.zones, &handoff.zone_volumes(), &full_aim.regions, limit)?;
+        }
+    } else if zones_held {
+        return Err(invalid(
+            "the zones of the assembly were not built, so their volumes cannot be checked against the CAD model",
+        ));
+    }
     lap("hand-off mesh, volume, Gmsh and patch files");
-    bundle
-        .stream(handoff_format.file_name(), |w| {
-            handoff_format.write(&handoff, &[], w)
-        })
-        .map_err(fail)?;
-    lap("hand-off file");
     // FE-10: the run report beside the solver mesh
     let places: Vec<crate::run_report::Place> = match &stored_marks {
         Some(m) => m
@@ -1787,12 +2188,12 @@ fn generate_run(
     };
     // the hand-off keeps the cells' order unless zones renumber them
     let layers: Vec<usize> = if split.is_none() {
-        mesh.cells.iter().map(|c| c.layer).collect()
+        cell_layers
     } else {
         Vec::new()
     };
     let run_report = crate::run_report::success(
-        &mesh_io::file_digest(data),
+        &mesh_io::file_digest(crate::step_input::named_by(data)),
         if stored_marks.is_some() {
             "the surface file"
         } else if report["scaffold"]["build"]["feature_lines"].is_object() {
@@ -1808,6 +2209,17 @@ fn generate_run(
         line_reach.unwrap_or(0.0),
     )
     .map_err(|e| EngineError::new(ErrorCode::SerializationFailed, e))?;
+    // the run report above is read beside the geometry, so it has its
+    // numbers; the mesh for the solver is in metres
+    if extra.units != Units::Metres {
+        handoff.scale(metres);
+    }
+    bundle
+        .stream(handoff_format.file_name(), |w| {
+            handoff_format.write(&handoff, &[], w)
+        })
+        .map_err(fail)?;
+    lap("hand-off file");
     let report_name = format!(
         "{}.report.toml",
         handoff_format
@@ -1895,6 +2307,7 @@ fn opening_slabs(
     names: &Patches,
     plan: &Partition,
     steps: &[f64],
+    step: Option<ExactWall<'_>>,
 ) -> Result<Option<SlabSetup>, EngineError> {
     use duct::opening_slab::{FieldScaffold, PatchProjector, Slab};
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
@@ -1933,15 +2346,18 @@ fn opening_slabs(
                 && patches.contains(&(id + duct::SLIP))
         })
         .collect();
-    if plan.zones.is_some() {
+    if plan.zones.is_some() || plan.domains.is_some() {
         if openings.is_empty() {
             return Ok(None);
         }
         return Err(invalid(
-            "opening layers with zones in one build are not supported yet; set layers.openings.count to 0",
+            "opening layers with zones or domains in one build are not supported yet; set layers.openings.count to 0",
         ));
     }
-    let projector = PatchProjector::new(surface, patches);
+    let mut projector = PatchProjector::new(surface, patches);
+    if let Some(x) = step {
+        projector = projector.on_rails(rails(x, &openings, spec.build.min_size)?, x.input.size());
+    }
     let mut skipped = Vec::new();
     if openings.len() < 2 {
         for &id in &openings {
@@ -1959,7 +2375,7 @@ fn opening_slabs(
         &[],
         None,
         None,
-        None,
+        step,
     )?;
     let tags: Vec<usize> = scaffold.boundary.iter().map(|&(_, t)| t).collect();
     let (wall, wall_patches) = duct::opening_slab::boundary_surface(
@@ -1968,8 +2384,11 @@ fn opening_slabs(
         &["walls".to_string()],
     )
     .map_err(|e| invalid(&format!("opening slab: {e}")))?;
-    let field = FieldScaffold::new(scaffold.points, scaffold.tetrahedra, &scaffold.boundary)
+    let mut field = FieldScaffold::new(scaffold.points, scaffold.tetrahedra, &scaffold.boundary)
         .map_err(|e| invalid(&format!("opening slab field: {e}")))?;
+    if step.is_some() {
+        field = field.stopping_crawls();
+    }
     let mut slabs = Vec::new();
     if openings.len() >= 2 {
         for &id in &openings {
@@ -1978,24 +2397,14 @@ fn opening_slabs(
                 .potential(&tags, id, &others)
                 .map_err(|e| invalid(&format!("opening slab potential: {e}")))?;
             let first = layers.thickness.unwrap_or(potential.edge);
-            let steps: Vec<f64> = (0..layers.layers)
-                .map(|i| first * layers.growth.powi(i as i32))
-                .collect();
-            let d: f64 = steps.iter().sum();
-            match field.level(&potential, d, &projector) {
-                Ok(level) if level.ratio() <= layers.max_thickness_ratio => slabs.push(Slab {
+            // a flat opening does without a slab, a curved one cannot
+            let thinner = curved_slip_patch(surface, patches, &others) == Some(id);
+            match fit_slab(&field, &projector, &layers, &potential, first, thinner) {
+                Ok((level, steps)) => slabs.push(Slab {
                     potential,
                     level,
                     steps,
                 }),
-                Ok(level) => skipped.push((
-                    id,
-                    format!(
-                        "the slab is {:.2} times thicker at its thickest than at its thinnest (limit {:.2}); the opening keeps no slab",
-                        level.ratio(),
-                        layers.max_thickness_ratio
-                    ),
-                )),
                 Err(e) => skipped.push((id, e)),
             }
         }
@@ -2011,6 +2420,105 @@ fn opening_slabs(
         layers,
         seconds: start.elapsed().as_secs_f64(),
     }))
+}
+
+/// The least height of the first opening layer the engine goes down to by
+/// itself where the usual one does not fit, as a part of the opening's cell
+/// size.
+const THINNEST_OPENING_LAYER: f64 = 0.2;
+
+/// The level and the layer heights of the slab of one opening with a first
+/// layer of height `first`; with `thinner` half of it and so on where there
+/// is no room for it and the height was not set.
+fn fit_slab(
+    field: &duct::opening_slab::FieldScaffold,
+    projector: &duct::opening_slab::PatchProjector,
+    layers: &OpeningLayers,
+    potential: &duct::opening_slab::OpeningPotential,
+    first: f64,
+    thinner: bool,
+) -> Result<(duct::opening_slab::SlabLevel, Vec<f64>), String> {
+    let least = if thinner && layers.thickness.is_none() {
+        THINNEST_OPENING_LAYER * potential.edge
+    } else {
+        first
+    };
+    let mut first = first;
+    let mut why: Option<String> = None;
+    loop {
+        let steps: Vec<f64> = (0..layers.layers)
+            .map(|i| first * layers.growth.powi(i as i32))
+            .collect();
+        let e = match field.level(potential, steps.iter().sum(), projector) {
+            Ok(level) if level.ratio() <= layers.max_thickness_ratio => return Ok((level, steps)),
+            Ok(level) => {
+                return Err(format!(
+                    "the slab is {:.2} times thicker at its thickest than at its thinnest (limit {:.2}); the opening keeps no slab",
+                    level.ratio(),
+                    layers.max_thickness_ratio
+                ));
+            }
+            Err(e) => e,
+        };
+        // the reason of the usual height is the one to tell
+        let e = why.take().unwrap_or(e);
+        first *= 0.5;
+        if first < least {
+            return Err(e);
+        }
+        why = Some(e);
+    }
+}
+
+impl SlabSetup {
+    /// The wall with every slab's opening moved in to its cut and the
+    /// vertices moved for each; `None` without a slab. A slab that does not
+    /// fit (its band reaches a corner or another slab) is made half as
+    /// thick, then left out with the reason, unless the height was set.
+    fn shorten(
+        &mut self,
+    ) -> Result<Option<(mesh_geometry::ClosedSurface, Vec<usize>)>, EngineError> {
+        while !self.slabs.is_empty() {
+            let e = match duct::opening_slab::shorten(
+                &self.wall,
+                &self.wall_patches,
+                &self.field,
+                &self.slabs,
+                &self.projector,
+            ) {
+                Ok(done) => return Ok(Some(done)),
+                Err(e) => e,
+            };
+            let Some(k) = e.slab.filter(|_| self.layers.thickness.is_none()) else {
+                return Err(EngineError::new(ErrorCode::InvalidDomain, e.why));
+            };
+            let slab = &self.slabs[k];
+            let first = slab.steps.first().copied().unwrap_or(0.0) * 0.5;
+            let thinner = if first < THINNEST_OPENING_LAYER * slab.potential.edge {
+                Err(e.why)
+            } else {
+                fit_slab(
+                    &self.field,
+                    &self.projector,
+                    &self.layers,
+                    &slab.potential,
+                    first,
+                    true,
+                )
+            };
+            match thinner {
+                Ok((level, steps)) => {
+                    self.slabs[k].level = level;
+                    self.slabs[k].steps = steps;
+                }
+                Err(why) => {
+                    let slab = self.slabs.remove(k);
+                    self.skipped.push((slab.potential.patch, why));
+                }
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// Most layers of an opening slab.
@@ -2038,6 +2546,8 @@ pub(crate) fn mesh_surface(
         wall_join: WallJoinKind::default(),
         hex_core: None,
         merge_cells_above: None,
+        flat_wall_faces: false,
+        tolerance_of: Default::default(),
     };
     let (mut input, built, _, _) = load_scaffold(
         surface,
@@ -2192,7 +2702,7 @@ fn scaffold_shell_report(
                     "shell_edge_median": st.edge_lengths[1],
                     "shell_edge_max": st.edge_lengths[2],
                     "free_edge_piece_mean": (st.free_edge_pieces > 0)
-                        .then(|| st.free_edge_length / st.free_edge_pieces as f64),
+                        .then_some(st.free_edge_length / st.free_edge_pieces as f64),
                     "wall_line_splits": st.wall_line_splits,
                     "free_edge_splits": st.free_edge_splits,
                 },
@@ -2280,7 +2790,8 @@ fn surface_tags(
             "patch map or partition digest differs from input STL",
         ));
     }
-    let (surface, _) = crate::surface::import_closed(data, Some(facet_count))?;
+    let (surface, _) =
+        crate::surface::import_closed_at(data, patch_map.resolution(), Some(facet_count))?;
     if surface.facets().len() != facet_count {
         return Err(invalid("expected a matching facet count"));
     }
@@ -2290,7 +2801,7 @@ fn surface_tags(
     };
     // STEP: every CAD face goes whole to the patch most of its facets
     // carry, so a port is exactly its face (card 2026-12-11)
-    if let Some(step) = crate::step_input::read(data)? {
+    if let Some(step) = crate::step_input::read(data, patch_map.resolution())? {
         step.snap(&mut patches);
     }
     let geometry = SurfaceGeometry::new(&surface);
@@ -2356,6 +2867,13 @@ impl Default for SetupOptions {
     }
 }
 
+/// The smallest and the largest wall size [`setup`] takes for the length
+/// `h` (the equivalent radius of the smallest opening times the level's
+/// factor): h / 38.5 and h / 4.17.
+pub fn wall_sizes(h: f64) -> (f64, f64) {
+    (h / 38.5, h / 4.17)
+}
+
 /// The partition of a polyhedral duct for an STL and its patch map: a
 /// scaffold built in Rust and wall layers, every length a fixed fraction of
 /// the smaller port's equivalent radius r (the fractions of the Manifold
@@ -2375,7 +2893,7 @@ pub fn setup(
     let openings = opening_names(patch_map);
     let slip_openings = match options.openings_without_layers {
         Some(v) => v,
-        None => needs_slip_openings(patch_map) || has_curved_opening(data, patch_map)?,
+        None => needs_slip_openings(patch_map) || has_curved_or_ring_opening(data, patch_map)?,
     };
     let no_layers = if slip_openings { openings } else { Vec::new() };
     let (surface, patches, names) = surface_tags(data, patch_map, &no_layers)?;
@@ -2438,13 +2956,14 @@ pub fn setup(
     let plan = Partition {
         shells: Vec::new(),
         zones: None,
+        domains: None,
         schema_version: 1,
         source_sha256: crate::surface::source_digest(data)?,
         volume_scaffold: Some(ScaffoldConfig {
             build: ScaffoldBuild {
                 tolerance: round(tolerance),
-                min_size: round(h / 38.5),
-                max_size: round(h / 4.17),
+                min_size: round(wall_sizes(h).0),
+                max_size: round(wall_sizes(h).1),
                 rate: 0.4,
                 rim_size: Some(round(h / 29.4)),
                 feature_angle: default_feature_angle(),
@@ -2465,6 +2984,8 @@ pub fn setup(
             wall_join: WallJoinKind::default(),
             hex_core: None,
             merge_cells_above: None,
+            flat_wall_faces: false,
+            tolerance_of: Default::default(),
         }),
         first_thickness: round(first_thickness),
         growth,
@@ -2472,7 +2993,15 @@ pub fn setup(
         no_layers,
         layers_yield: Vec::new(),
         opening_layers: slip_openings.then(|| OpeningLayers {
-            layers: options.opening_layers.unwrap_or(DEFAULT_OPENING_LAYERS),
+            // the openings of a CAD part are flat faces or caps, and its
+            // edges leave little room for layers along short nozzles
+            layers: options
+                .opening_layers
+                .unwrap_or(if crate::step_input::is_step(data) {
+                    0
+                } else {
+                    DEFAULT_OPENING_LAYERS
+                }),
             thickness: options.opening_thickness,
             growth: options
                 .opening_growth
@@ -2531,16 +3060,27 @@ fn curved_slip_patch(
     })
 }
 
-/// Whether an inlet or outlet of a map is not planar (a far-field dome),
-/// which a cap cannot take.
-fn has_curved_opening(data: &[u8], patch_map: &PatchMap) -> Result<bool, EngineError> {
+/// Whether an inlet or outlet of a map is not planar (a far-field dome) or
+/// has a hole in it (the ring between a pipe and its core), which a cap
+/// cannot take.
+fn has_curved_or_ring_opening(data: &[u8], patch_map: &PatchMap) -> Result<bool, EngineError> {
     let (surface, patches, _) = surface_tags(data, patch_map, &[])?;
     let facets = surface.facets();
     for cap in 1..duct::WALL {
         let mut first: Option<mesh_core::geometry::Vec3> = None;
+        // corners - edges + facets: 1 for a disc, 0 for a ring
+        let (mut corners, mut edges) = (BTreeSet::new(), BTreeSet::new());
+        let mut count = 0usize;
         for (f, &p) in facets.iter().zip(&patches) {
             if p != cap {
                 continue;
+            }
+            count += 1;
+            let t = f.triangle.vertices;
+            corners.extend(t);
+            for i in 0..3 {
+                let (a, b) = (t[i], t[(i + 1) % 3]);
+                edges.insert((a.min(b), a.max(b)));
             }
             let n = f.plane.normal();
             match first {
@@ -2548,6 +3088,9 @@ fn has_curved_opening(data: &[u8], patch_map: &PatchMap) -> Result<bool, EngineE
                 Some(m) if m.dot(n) < 1.0 - 1e-6 => return Ok(true),
                 Some(_) => {}
             }
+        }
+        if count > 0 && corners.len() + count != edges.len() + 1 {
+            return Ok(true);
         }
     }
     Ok(false)
@@ -2814,6 +3357,206 @@ pub fn cell_count(
         .ok_or_else(|| invalid("cell count overflow"))
 }
 
+/// The exact faces the wall of a STEP file is remeshed onto.
+#[derive(Clone, Copy)]
+struct ExactWall<'a> {
+    input: &'a crate::step_input::StepInput,
+    /// The patch of every facet of the start mesh, as tags.
+    patches: &'a [usize],
+    /// The name and role of every patch, by its id less one.
+    names: &'a [(String, String)],
+    /// The openings that moved in to their slab's cut, by patch id: the
+    /// surface to mesh has them inside the model.
+    moved: &'a [usize],
+    /// The volume and the patch areas of the exact faces.
+    exact: &'a WallMeasures,
+    /// The solids of an assembly that are swept (MD-24).
+    swept: &'a [mesh_algorithms::assembly_sweep::SweepAsk],
+    /// Out: those solids as the scaffold has them.
+    planned: &'a std::cell::RefCell<crate::swept_cells::Plan>,
+}
+
+/// The volume a wall encloses and the area of each of its patches, by id.
+#[derive(Clone, Debug, Default)]
+struct WallMeasures {
+    volume: f64,
+    areas: std::collections::BTreeMap<usize, f64>,
+    /// Of an assembly: the volume of every region.
+    regions: Vec<f64>,
+}
+
+impl WallMeasures {
+    fn of(
+        vertices: &[mesh_core::geometry::Vec3],
+        triangles: &[[usize; 3]],
+        group: &[usize],
+    ) -> Self {
+        let mut out = Self::default();
+        for (tri, &tag) in triangles.iter().zip(group) {
+            let [a, b, c] = tri.map(|i| vertices[i]);
+            let n = (b - a).cross(c - a);
+            out.volume += a.dot(n) / 6.0;
+            *out.areas.entry(duct::patch_index(tag)).or_insert(0.0) += 0.5 * n.length();
+        }
+        out
+    }
+
+    /// Those of the exact faces of a STEP file, whose start mesh has the
+    /// patches `patches`.
+    fn exact(input: &crate::step_input::StepInput, patches: &[usize]) -> Result<Self, EngineError> {
+        let (m, regions) = input.exact_with_regions()?;
+        let mut out = Self {
+            volume: m.volume,
+            regions,
+            ..Self::default()
+        };
+        // a face inside an assembly has no triangle in the start mesh
+        let mut outer = vec![false; m.areas.len()];
+        for &f in &input.wall.face_of {
+            outer[f] = true;
+        }
+        let by_face = input.face_patches(patches);
+        for ((&tag, area), _) in (by_face.iter().zip(m.areas).zip(outer)).filter(|x| x.1) {
+            *out.areas.entry(duct::patch_index(tag)).or_insert(0.0) += area;
+        }
+        Ok(out)
+    }
+
+    /// The largest relative difference of the volume and a patch area of
+    /// `wall` from these.
+    fn miss(&self, wall: &Self) -> f64 {
+        let mut miss = if self.volume != 0.0 {
+            (wall.volume / self.volume - 1.0).abs()
+        } else {
+            0.0
+        };
+        for (patch, a) in &self.areas {
+            if *a > 0.0 {
+                let w = wall.areas.get(patch).copied().unwrap_or(0.0);
+                miss = miss.max((w / a - 1.0).abs());
+            }
+        }
+        miss
+    }
+
+    /// The relative difference of every measure of an assembly's `wall`
+    /// from these, in an order that is the same for every wall: the patch
+    /// areas, the volumes of the regions. The volume inside the outer
+    /// boundary is the sum of the regions' and has no measure of its own:
+    /// it is within the limit when every region is.
+    fn misses(&self, wall: &Self) -> Vec<(Measure, f64)> {
+        let of = |a: f64, w: f64| (w / a - 1.0).abs();
+        let mut out = Vec::new();
+        for (patch, a) in self.areas.iter().filter(|x| *x.1 > 0.0) {
+            let w = wall.areas.get(patch).copied().unwrap_or(0.0);
+            out.push((Measure::Area(*patch), of(*a, w)));
+        }
+        for (r, (a, w)) in self.regions.iter().zip(&wall.regions).enumerate() {
+            if *a > 0.0 {
+                out.push((Measure::Region(r), of(*a, *w)));
+            }
+        }
+        out
+    }
+}
+
+/// Whether a wall at a finer tolerance, with the misses `now`, shrank a
+/// miss of the wall before it (`was`, in the same order) that was over
+/// what it may be (`allowed`). A miss over it that did not shrink by a
+/// twentieth goes into `stuck`: no finer tolerance mends it, so it asks
+/// for no further wall.
+fn finer_wall_gained(
+    was: &[(Measure, f64)],
+    now: &[(Measure, f64)],
+    allowed: impl Fn(Measure) -> f64,
+    stuck: &mut std::collections::BTreeSet<Measure>,
+) -> bool {
+    let mut gained = false;
+    for ((part, old), (_, new)) in was.iter().zip(now) {
+        if *old > allowed(*part) && !stuck.contains(part) {
+            if *new > 0.95 * old {
+                stuck.insert(*part);
+            } else {
+                gained = true;
+            }
+        }
+    }
+    gained
+}
+
+/// The share of the geometry limit that the surface mesh of an assembly
+/// may miss the volume of a region or the area of a patch by, as its
+/// cells will hold them: the finished mesh has them to a hundredth of
+/// the limit. (With swept solids, whose prisms the forecast does not
+/// know, to a thirtieth: such an assembly gets nine tenths.)
+const FORECAST_ROOM: f64 = 0.99;
+
+/// A surface mesh of an assembly that missed its measures, kept while a
+/// finer one is tried.
+struct TriedWall {
+    wall: crate::step_input::JoinedWall,
+    finer: crate::step_input::FinerWalls,
+    misses: Vec<(Measure, f64)>,
+}
+
+/// The next chord tolerance below `tolerance`: divided by √2, to three
+/// digits.
+fn finer_tolerance(tolerance: f64) -> f64 {
+    let v = tolerance / std::f64::consts::SQRT_2;
+    let digits = 10f64.powi(3 - v.log10().ceil() as i32);
+    (v * digits).round() / digits
+}
+
+/// The parts of the surface the measures in `asking` are made of get the
+/// next finer tolerance (each once, whatever asks for it): the faces of a
+/// region for its volume, the faces of a patch for its area. A part that
+/// had none of its own starts from `set`.
+fn tighten(finer: &mut crate::step_input::FinerWalls, asking: &[Measure], set: f64) {
+    for m in asking {
+        let t = match *m {
+            Measure::Region(r) => finer.regions.entry(r).or_insert(set),
+            Measure::Area(p) => finer.patches.entry(p).or_insert(set),
+        };
+        *t = finer_tolerance(*t);
+    }
+}
+
+/// One of the measures a wall is held to ([`WallMeasures`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Measure {
+    /// The area of a patch, by its id.
+    Area(usize),
+    /// The volume of a region of an assembly, by its number.
+    Region(usize),
+}
+
+/// MD-14: every zone of an assembly holds the volume of its region in the
+/// CAD model (`cad`, one per zone) within `limit`. The volume inside the
+/// outer boundary does not say so: a pin in a block is an eighth of the
+/// two, and what its round contact loses the block gains.
+fn check_zone_volumes(
+    zones: &[String],
+    found: &[f64],
+    cad: &[f64],
+    limit: f64,
+) -> Result<(), EngineError> {
+    let worst = (zones.iter().zip(found).zip(cad))
+        .filter(|x| *x.1 > 0.0)
+        .map(|((name, v), c)| (name, v / c - 1.0))
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()));
+    match worst {
+        Some((name, error)) if error.abs() > limit => Err(EngineError::new(
+            ErrorCode::InvalidDomain,
+            format!(
+                "the zone {name} differs from its volume in the CAD model by {:.3}% (limit {:.3}%); a finer level or a smaller advanced.tolerance in the settings helps",
+                100. * error,
+                100. * limit
+            ),
+        )),
+        _ => Ok(()),
+    }
+}
+
 /// The scaffold of a polyhedral run: the STL wall remeshed onto itself to
 /// the chord tolerance of `build` and tetrahedralized in Rust. Returns the
 /// scaffold, the build's statistics, the hex core (when asked) and the
@@ -2831,7 +3574,7 @@ fn load_scaffold(
         &[mesh_algorithms::revolved_surface::RevolvedRegion],
     )>,
     stored: Option<&crate::features::StoredMarks>,
-    step: Option<&crate::step_input::StepInput>,
+    step: Option<ExactWall<'_>>,
 ) -> Result<
     (
         duct::Scaffold,
@@ -2866,6 +3609,32 @@ fn load_scaffold(
     }
     let field = build_field(b, surface, shells, stored)?;
     let start = Instant::now();
+    if !spec.tolerance_of.is_empty() && step.is_none_or(|x| x.input.joined.is_none()) {
+        return Err(invalid(
+            "advanced.tolerance_of is for STEP files with several bodies: the tolerance of one body is advanced.tolerance",
+        ));
+    }
+    if let Some(x) = step.filter(|x| x.input.joined.is_some()) {
+        return load_joined(
+            JoinedInput {
+                step: x.input,
+                surface,
+                patches,
+                names: x.names,
+            },
+            spec,
+            field.as_ref(),
+            SweptTry {
+                asks: x.swept,
+                left: (x.input.joined.iter())
+                    .flat_map(|j| j.held())
+                    .map(|(body, why)| json!({"body": body, "swept": false, "why": why}))
+                    .collect(),
+                planned: x.planned,
+            },
+            start,
+        );
+    }
     let triangles: Vec<[usize; 3]> = surface
         .facets()
         .iter()
@@ -2876,6 +3645,65 @@ fn load_scaffold(
     // laid flat, so the layers can treat it as the plane it stands for
     let flat = flatten_caps(surface.vertices(), &triangles, patches);
     let stl_v = flat.as_deref().unwrap_or(surface.vertices());
+    // the exact faces, patches and curves of a STEP file's wall
+    let exact_wall = match step {
+        Some(x) => {
+            let by_face = x.input.face_patches(x.patches);
+            let wall = x.input.wall_for(&by_face, b.min_size)?;
+            Some((x, by_face, wall))
+        }
+        None => None,
+    };
+    let on_rim = |p: mesh_core::geometry::Vec3| {
+        use mesh_algorithms::remesh::Closest;
+        exact_wall
+            .as_ref()
+            .and_then(|(_, _, w)| w.curves.closest(p))
+            .map_or(p, |(q, _)| q)
+    };
+    // HEAL-09: the smallest cell size in gaps is the smaller of the
+    // settings' and the prepared file's; zones of the file lower it there
+    let gap_sizes = GapMinSize::new(b, stored);
+    let gap_sizing = b.thickness.map(|t| remesh::ThicknessSizing {
+        // FE-06: a gap is resolved with at least 3 cells across
+        across: if b.feature_lines || stored.is_some() {
+            t.across.max(GAP_CELLS)
+        } else {
+            t.across
+        },
+        min_size: gap_sizes.smallest().min(t.min_size),
+        // a wedge of exactly this angle (every 45 degree bevel of a CAD
+        // part) is no gap: the facets of its cone turn a little to both
+        // sides of it, and only some would count
+        wedge_angle: if step.is_some() {
+            (t.wedge_angle - WEDGE_SLACK).max(1.0).to_radians()
+        } else {
+            t.wedge_angle.to_radians()
+        },
+    });
+    // the length the wall asks for in a gap or a thin wall at a point of
+    // an opening's rim: the wall remesh cannot split the rim, so the caps
+    // cut it as fine as the wall will be there
+    let gap_at_rim = gap_sizing.map(|t| {
+        use mesh_algorithms::sizing::surface::SurfaceGeometry;
+        use mesh_algorithms::sizing::thickness::OrientedSet;
+        let set = OrientedSet::new(&SurfaceGeometry::from_triangles(
+            stl_v.to_vec(),
+            triangles.clone(),
+        ));
+        let reach = b.max_size * t.across;
+        move |p: mesh_core::geometry::Vec3, n: mesh_core::geometry::Vec3| {
+            let gap = set.thickness(p, n, n * -1.0, t.wedge_angle, reach);
+            let wall = set.thickness(p, n, n, t.wedge_angle, reach);
+            match gap
+                .unwrap_or(f64::INFINITY)
+                .min(wall.unwrap_or(f64::INFINITY))
+            {
+                thin if thin.is_finite() => (thin / t.across).max(t.min_size),
+                _ => f64::INFINITY,
+            }
+        }
+    });
     // planar port caps meshed in their own plane at the rim size, so
     // a cap of a few large STL triangles does not force wall slivers
     let capped = match b.rim_size {
@@ -2893,16 +3721,19 @@ fn load_scaffold(
                 rim,
                 b.rate,
                 &background,
+                step.is_some().then_some(&on_rim as _),
+                gap_at_rim.as_ref().map(|g| g as _),
             )
             .map_err(|e| invalid(&e))?;
             if mesh_algorithms::trace_enabled() {
                 let c = m.stats;
                 eprintln!(
-                    "kofl trace: caps meshed in their plane: {} caps ({} fine already, {} not planar), {} rim points, {} inside points, {} triangles, smallest angle {:.1} deg",
+                    "kofl trace: caps meshed in their plane: {} caps ({} fine already, {} not planar), {} rim points ({} for gaps), {} inside points, {} triangles, smallest angle {:.1} deg",
                     c.caps,
                     c.fine,
                     c.not_planar,
                     c.rim_points,
+                    c.gap_rim_points,
                     c.interior_points,
                     c.cap_triangles,
                     c.min_angle_degrees
@@ -2955,9 +3786,6 @@ fn load_scaffold(
     // tolerance; the volume mesh's own check stays the judge
     let mut tolerance = b.tolerance;
     let mut misses = Vec::new();
-    // HEAL-09: the smallest cell size in gaps is the smaller of the
-    // settings' and the prepared file's; zones of the file lower it there
-    let gap_sizes = GapMinSize::new(b, stored);
     let options = |tolerance: f64| remesh::RemeshOptions {
         tolerance,
         min_size: b.min_size,
@@ -2966,16 +3794,8 @@ fn load_scaffold(
         feature_angle: b.feature_angle.to_radians(),
         iterations: b.iterations,
         rim_size: b.rim_size,
-        thickness: b.thickness.map(|t| remesh::ThicknessSizing {
-            // FE-06: a gap is resolved with at least 3 cells across
-            across: if b.feature_lines || stored.is_some() {
-                t.across.max(GAP_CELLS)
-            } else {
-                t.across
-            },
-            min_size: gap_sizes.smallest().min(t.min_size),
-            wedge_angle: t.wedge_angle.to_radians(),
-        }),
+        thickness: gap_sizing,
+        complex: false,
     };
     // FE-03: only the lines proposed to keep are feature lines
     let kept_lines = if b.feature_lines || stored.is_some() {
@@ -2998,11 +3818,10 @@ fn load_scaffold(
     // patches and the kept sharp ones (matched in space on the source,
     // whose caps may be meshed in their plane), and every vertex is
     // projected onto the exact faces and those edges' curves
-    let exact = match step {
-        Some(x) => {
-            let by_face = x.face_patches(patches);
-            let wall = x.wall_for(&by_face, b.min_size)?;
-            let tol = 1e-7 * x.diagonal();
+    let exact = match exact_wall {
+        Some((x, by_face, wall)) => {
+            let ExactWall { input, moved, .. } = x;
+            let tol = ON_CURVE * input.size();
             let followed =
                 mesh_algorithms::exact_source::edges_along(&wall.curves, source_v, source_t, tol);
             let relaxed = mesh_algorithms::exact_source::edges_along(
@@ -3011,13 +3830,44 @@ fn load_scaffold(
                 source_t,
                 tol,
             );
-            Some((wall, followed, relaxed))
+            let ids: Vec<usize> = by_face.iter().map(|&t| duct::patch_index(t)).collect();
+            let moved = (!moved.is_empty()).then(|| {
+                let (walls, curves) = input.walls_without(&wall, &ids, moved);
+                moved_openings(walls, curves, source_v, source_t, source_group, moved)
+            });
+            Some((wall, followed, relaxed, moved))
         }
         None => None,
     };
+    // what the wall is to enclose: the exact faces where they are the source
+    let aim = match step {
+        Some(x) if x.moved.is_empty() => x.exact.clone(),
+        _ => WallMeasures::of(source_v, source_t, source_group),
+    };
+    // the volume mesh is checked again, and its walls come out a little
+    // different: the exact faces leave it that room
+    let allowed = spec.max_relative_geometry_error * if step.is_some() { 0.9 } else { 1.0 };
     let wall = loop {
         let wall = match &exact {
-            Some((w, followed, relaxed)) => remesh::remesh_exact(
+            Some((_, followed, relaxed, Some(m))) => remesh::remesh_exact(
+                source_v,
+                source_t,
+                source_keep,
+                source_group,
+                options(tolerance),
+                field.as_ref(),
+                lines,
+                Some(followed.as_slice()),
+                &[],
+                Some(remesh::ExactSource {
+                    surface: &mesh_algorithms::exact_source::MovedSurface(m),
+                    lines: &mesh_algorithms::exact_source::MovedLines(m),
+                    relaxed,
+                    stretch: None,
+                    tolerance: None,
+                }),
+            ),
+            Some((w, followed, relaxed, None)) => remesh::remesh_exact(
                 source_v,
                 source_t,
                 source_keep,
@@ -3031,6 +3881,8 @@ fn load_scaffold(
                     surface: &w.faces,
                     lines: &w.curves,
                     relaxed,
+                    stretch: None,
+                    tolerance: None,
                 }),
             ),
             None => remesh::remesh_features(
@@ -3046,11 +3898,19 @@ fn load_scaffold(
             ),
         }
         .map_err(validated)?;
-        let miss = wall_miss(
-            (source_v, source_t, source_group),
-            (&wall.vertices, &wall.triangles, &wall.group),
-        );
-        if miss <= spec.max_relative_geometry_error || misses.len() == WALL_TOLERANCE_RETRIES {
+        let miss = aim.miss(&WallMeasures::of(
+            &wall.vertices,
+            &wall.triangles,
+            &wall.group,
+        ));
+        if mesh_algorithms::trace_enabled() {
+            eprintln!(
+                "kofl trace: wall at tolerance {tolerance:.3e} misses its volume or a patch area by {:.3} % (allowed {:.3} %)",
+                100.0 * miss,
+                100.0 * allowed
+            );
+        }
+        if miss <= allowed || misses.len() == WALL_TOLERANCE_RETRIES {
             break wall;
         }
         misses.push(miss);
@@ -3246,6 +4106,20 @@ fn load_scaffold(
             .map(|h| h as &dyn Fn(mesh_core::geometry::Vec3) -> bool),
     )
     .map_err(validated)?;
+    // the wall corners of the cells go onto the exact faces of a STEP part
+    // (not where an opening moved in: its cut is no CAD face)
+    let wall_corners = match &exact {
+        Some((w, _, _, None)) if !spec.flat_wall_faces && spec.core != CoreKind::Voronoi => {
+            let on_faces: Vec<[usize; 3]> = scaffold
+                .boundary
+                .iter()
+                .filter(|(_, tag)| duct::is_wall(*tag))
+                .map(|(t, _)| *t)
+                .collect();
+            Some(lift_wall(&mut scaffold, &w.faces, &w.curves, &on_faces))
+        }
+        _ => None,
+    };
     // FE-06: the layers on a narrow ring fill at most `RING_SHARE` of its
     // width, and grow back to their height along the wall
     let mut ring_limited = 0usize;
@@ -3294,8 +4168,10 @@ fn load_scaffold(
             "recovery_points": st.recovery_points,
             "recovery_flips": st.recovery_flips,
             "flat_wall_tetrahedra": st.flat_wall_tetrahedra,
+            "turned_inner_diagonals": st.turned_inner_diagonals,
             "interior_points": st.interior_points,
             "refused_points": st.refused,
+            "encroached_points": st.encroached,
             "tetrahedra": st.tetrahedra,
             "remesh_seconds": remesh_seconds,
             "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
@@ -3310,6 +4186,9 @@ fn load_scaffold(
         report["feature_lines"]["line_follow"] = json!(2.0 * tolerance);
         report["feature_lines"]["line_reach"] = json!(b.max_size);
     }
+    if let Some(c) = wall_corners {
+        report["wall_corners"] = c;
+    }
     if !misses.is_empty() {
         report["wall_tolerance"] = json!({
             "set": b.tolerance,
@@ -3317,8 +4196,9 @@ fn load_scaffold(
             "misses": misses,
             "limit": spec.max_relative_geometry_error,
             "why": format!(
-                "the wall at tolerance {} missed the STL by {:.3}% (limit {:.3}%), so it was remeshed at tolerance {} (divided by √2 {})",
+                "the wall at tolerance {} missed the {} by {:.3}% (limit {:.3}%), so it was remeshed at tolerance {} (divided by √2 {})",
                 b.tolerance,
+                if step.is_some() { "CAD faces" } else { "STL" },
                 100. * misses[0],
                 100. * spec.max_relative_geometry_error,
                 tolerance,
@@ -3327,6 +4207,487 @@ fn load_scaffold(
         });
     }
     Ok((scaffold, report, core, shell_stats))
+}
+
+/// The assembly [`load_joined`] meshes.
+#[derive(Clone, Copy)]
+struct JoinedInput<'a> {
+    step: &'a crate::step_input::StepInput,
+    /// Its start mesh, with the patch of every facet as tags.
+    surface: &'a mesh_geometry::ClosedSurface,
+    patches: &'a [usize],
+    /// The name and role of every patch, by its id less one.
+    names: &'a [(String, String)],
+}
+
+/// The swept solids of one try of [`load_joined`].
+struct SweptTry<'a> {
+    /// The solids to sweep.
+    asks: &'a [mesh_algorithms::assembly_sweep::SweepAsk],
+    /// The solids asked for that are not swept, as rows of the report.
+    left: Vec<Value>,
+    /// Out: the swept solids as the scaffold has them.
+    planned: &'a std::cell::RefCell<crate::swept_cells::Plan>,
+}
+
+/// The scaffold of a STEP assembly (MD-10, MD-21): the one surface mesh of
+/// its joined bodies is the boundary (its outer faces) and the inner
+/// surfaces (the faces between two regions), each meshed once on its exact
+/// CAD face. No wall is remeshed from the start mesh.
+fn load_joined(
+    input: JoinedInput<'_>,
+    spec: &ScaffoldConfig,
+    field: Option<&mesh_algorithms::sizing::SizeField>,
+    sweep: SweptTry,
+    start: Instant,
+) -> Result<
+    (
+        duct::Scaffold,
+        Value,
+        Option<HexCore>,
+        Vec<shell_surface::ShellSurfaceStats>,
+    ),
+    EngineError,
+> {
+    let SweptTry {
+        asks: swept,
+        left: released,
+        planned: planned_out,
+    } = sweep;
+    let JoinedInput {
+        step: x,
+        surface,
+        patches,
+        names,
+    } = input;
+    let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
+    let validated = |e: String| EngineError::new(ErrorCode::ValidationFailed, e);
+    let b = &spec.build;
+    if spec.core != CoreKind::MedianDual {
+        return Err(invalid(
+            "a STEP file with several bodies needs the median dual core (mesher.core median_dual)",
+        ));
+    }
+    let by_face = x.face_patches(patches);
+    let options = |tolerance: f64| remesh::RemeshOptions {
+        tolerance,
+        min_size: b.min_size,
+        max_size: b.max_size,
+        rate: b.rate,
+        feature_angle: b.feature_angle.to_radians(),
+        iterations: b.iterations,
+        rim_size: None,
+        thickness: None,
+        complex: true,
+    };
+    // a patch of the outer boundary that misses the area of its exact
+    // faces by more than the build's limit is meshed again with a
+    // tighter chord tolerance on its faces, and so are the faces of a
+    // region whose cells will miss its volume by more; the other faces
+    // keep their triangles
+    let aim = WallMeasures::exact(x, patches)?;
+    // the volume mesh is checked again; the areas and volumes judged
+    // here are the ones its cells will hold, so they need next to no
+    // room, unless solids are swept
+    let room = if swept.is_empty() { FORECAST_ROOM } else { 0.9 };
+    let allowed = room * spec.max_relative_geometry_error;
+    let tolerance = b.tolerance;
+    let tags: BTreeSet<usize> = by_face.iter().map(|&t| duct::patch_index(t)).collect();
+    let patch_name = |id: usize| {
+        id.checked_sub(1)
+            .and_then(|i| names.get(i))
+            .map(|n| n.0.as_str())
+    };
+    let zone_names: Vec<&str> = (x.joined.iter())
+        .flat_map(|j| j.regions.iter().map(|r| r.name.as_str()))
+        .collect();
+    // what the settings ask for by name: such a zone or patch keeps its
+    // tolerance whatever it misses, so that a build from the settings a
+    // build wrote gives the same surface mesh
+    let mut finer = crate::step_input::FinerWalls::default();
+    let mut stuck: BTreeSet<Measure> = Default::default();
+    for (name, &t) in &spec.tolerance_of {
+        let zone = zone_names.iter().position(|n| n == name);
+        let patch = tags
+            .iter()
+            .copied()
+            .find(|&id| patch_name(id) == Some(name));
+        if zone.is_none() && patch.is_none() {
+            let patches: Vec<&str> = tags.iter().filter_map(|&id| patch_name(id)).collect();
+            return Err(invalid(&format!(
+                "advanced.tolerance_of names {name}, which is no zone ({}) and no patch ({}) of this model",
+                zone_names.join(", "),
+                patches.join(", ")
+            )));
+        }
+        finer.regions.extend(zone.map(|r| (r, t)));
+        finer.patches.extend(patch.map(|p| (p, t)));
+        stuck.extend(zone.map(Measure::Region));
+        stuck.extend(patch.map(Measure::Area));
+    }
+    let mut misses = Vec::new();
+    let mut first_miss: Option<Measure> = None;
+    let mut before: Option<TriedWall> = None;
+    let wall = loop {
+        let Some(wall) = x.joined_wall(&by_face, options(tolerance), &finer, field, swept)? else {
+            return Err(invalid("the STEP file is no assembly"));
+        };
+        // what the cells will hold: the forecast of the patch areas and
+        // of the volumes of the regions (with flat wall faces, what the
+        // triangles hold)
+        let flat = WallMeasures::of(&wall.vertices, &wall.hull, &wall.tags);
+        let found = if spec.flat_wall_faces {
+            WallMeasures {
+                regions: wall.flat_volumes.clone(),
+                ..flat.clone()
+            }
+        } else {
+            WallMeasures {
+                regions: wall.volumes.clone(),
+                areas: wall.areas.clone(),
+                ..flat.clone()
+            }
+        };
+        let parts = aim.misses(&found);
+        if mesh_algorithms::trace_enabled() {
+            let miss = parts.iter().map(|x| x.1).fold(0.0, f64::max);
+            eprintln!(
+                "kofl trace: joined wall at tolerance {tolerance:.3e} (finer: regions {:?}, patches {:?}; {} boundary and {} inner triangles) misses a patch area or the volume of a region by {:.3} % at most",
+                finer.regions,
+                finer.patches,
+                wall.hull.len(),
+                wall.inner.len(),
+                100.0 * miss
+            );
+            for (part, miss) in parts.iter().filter(|x| x.1 > allowed) {
+                eprintln!(
+                    "kofl trace:   {part:?} misses by {:.3} % (allowed {:.3} %)",
+                    100.0 * miss,
+                    100.0 * allowed
+                );
+            }
+            for (id, a) in &aim.areas {
+                eprintln!(
+                    "kofl trace:   patch {}: exact {a:.6e}, flat {:+.3} %, cells {:+.3} %",
+                    patch_name(*id).unwrap_or("?"),
+                    100.0 * (flat.areas.get(id).copied().unwrap_or(0.0) / a - 1.0),
+                    100.0 * (found.areas.get(id).copied().unwrap_or(0.0) / a - 1.0)
+                );
+            }
+            for (r, (a, w)) in aim.regions.iter().zip(&found.regions).enumerate() {
+                eprintln!(
+                    "kofl trace:   region {}: volume {w:.6e}, exact {a:.6e}, {:+.3} %",
+                    x.joined.as_ref().map_or("", |j| j.regions[r].name.as_str()),
+                    100.0 * (w / a - 1.0)
+                );
+            }
+        }
+        // a miss that a finer tolerance does not shrink is no chord error
+        // of the wall (the rim of a round cap keeps its points where its
+        // chords are within the tolerance already): it is left out from
+        // here on, and where nothing over the limit shrank the wall
+        // before stands
+        if let Some(last) = before.take()
+            && !finer_wall_gained(&last.misses, &parts, |_| allowed, &mut stuck)
+        {
+            misses.pop();
+            finer = last.finer;
+            break last.wall;
+        }
+        // the measures over what they may miss, the furthest first: the
+        // parts of the surface they are made of are meshed finer, the
+        // rest keeps its triangles
+        let over = |x: &(Measure, f64)| x.1 / allowed;
+        let mut asking: Vec<(Measure, f64)> = (parts.iter())
+            .filter(|x| !stuck.contains(&x.0) && over(x) > 1.0)
+            .copied()
+            .collect();
+        asking.sort_by(|a, b| over(b).total_cmp(&over(a)));
+        let Some(worst) = asking.first().copied() else {
+            break wall;
+        };
+        if misses.len() == WALL_TOLERANCE_RETRIES {
+            break wall;
+        }
+        misses.push(worst.1);
+        first_miss.get_or_insert(worst.0);
+        before = Some(TriedWall {
+            wall,
+            finer: finer.clone(),
+            misses: parts,
+        });
+        let asking: Vec<Measure> = asking.iter().map(|x| x.0).collect();
+        tighten(&mut finer, &asking, tolerance);
+    };
+    let remesh_seconds = start.elapsed().as_secs_f64();
+    let w = wall.stats;
+    if mesh_algorithms::trace_enabled() {
+        eprintln!(
+            "kofl trace: surface of the joined bodies {remesh_seconds:.1} s, {} rounds: {} boundary and {} inner triangles, edges {:.3e} to {:.3e}",
+            w.rounds,
+            wall.hull.len(),
+            wall.inner.len(),
+            w.min_edge,
+            w.max_edge,
+        );
+    }
+    let extent = (surface.bounds().max() - surface.bounds().min()).max_abs_component();
+    if w.min_edge < WALL_EDGE_FLOOR * extent {
+        return Err(validated(format!(
+            "the surface mesh of the joined bodies has edges down to {:.2e} (model size {extent:.3}, sizes {} to {}), far below what the volume mesh can follow",
+            w.min_edge, b.min_size, b.max_size
+        )));
+    }
+    // MD-24: the swept solids, which the scaffold keeps as sweeps
+    let asked: Vec<(usize, usize)> = (x.joined.iter())
+        .flat_map(|j| {
+            (swept.iter().zip(&wall.swept))
+                .enumerate()
+                .filter_map(move |(i, (ask, built))| {
+                    let region = j.region_of(mesh_geometry::assembly::Side::Body(ask.body))?;
+                    built.is_ok().then_some((i, region))
+                })
+        })
+        .collect();
+    let mirrors: Vec<scaffold_build::Mirror> = (asked.iter())
+        .filter_map(|&(i, _)| wall.swept[i].as_ref().ok())
+        .map(|s| scaffold_build::Mirror {
+            start: s.master_triangles.clone(),
+            far: s.far.clone(),
+            columns: s.columns.clone(),
+            rim: s.rim.clone(),
+            layers: s.layers,
+        })
+        .collect();
+    let (mut scaffold, st, mirrored) = scaffold_build::build_with_mirrors(
+        &wall.vertices,
+        &wall.hull,
+        &wall.tags,
+        scaffold_build::Inner {
+            shells: &wall.inner,
+            mirrors: &mirrors,
+        },
+        scaffold_build::ScaffoldOptions {
+            max_size: b.max_size,
+            rate: b.rate,
+            max_points: MAX_SCAFFOLD_POINTS,
+            ..Default::default()
+        },
+        field,
+        None,
+    )
+    .map_err(validated)?;
+    scaffold.region_points.clone_from(&wall.alone);
+    // One the scaffold could not keep is built again without its sweep.
+    let mut plan = crate::swept_cells::Plan::default();
+    let mut kept_sizes: std::collections::BTreeMap<usize, (usize, usize)> = Default::default();
+    if let Some(j) = x.joined.as_ref().filter(|_| !swept.is_empty()) {
+        let solids: Vec<(usize, &scaffold_build::Mirrored)> = (asked.iter().zip(&mirrored))
+            .map(|(&(_, region), m)| (region, m))
+            .collect();
+        let planned = crate::swept_cells::plan(&scaffold, &j.pairs, &solids);
+        let changed = (planned.iter().zip(&asked))
+            .find_map(|(p, &(i, _))| p.as_ref().err().map(|why| (i, why.clone())));
+        if let Some((i, why)) = changed {
+            let mut fewer = swept.to_vec();
+            let ask = fewer.remove(i);
+            let mut released = released;
+            released.push(json!({
+                "body": x.brep.bodies.get(ask.body).map_or("?", |b| b.name.as_str()),
+                "swept": false,
+                "why": format!("{why}, so it is filled with polyhedral cells"),
+            }));
+            return load_joined(
+                input,
+                spec,
+                field,
+                SweptTry {
+                    asks: &fewer,
+                    left: released,
+                    planned: planned_out,
+                },
+                start,
+            );
+        }
+        for (p, &(i, _)) in planned.iter().zip(&asked) {
+            if let Ok(p) = p {
+                kept_sizes.insert(i, (p.start.len(), p.strips.len() / p.layers.max(1)));
+            }
+        }
+        plan.solids = planned.into_iter().flatten().collect();
+        let regions: std::collections::HashSet<usize> =
+            plan.solids.iter().map(|s| s.region).collect();
+        plan.between = (j.pairs.iter().enumerate())
+            .filter(|(_, (a, b))| regions.contains(a) && regions.contains(b))
+            .map(|(k, _)| k)
+            .collect();
+    }
+    // the wall corners of the cells go onto the exact faces: every
+    // triangle of the surface mesh, outside and inside, lies on one
+    let wall_corners = (!spec.flat_wall_faces).then(|| {
+        let on_faces: Vec<[usize; 3]> = scaffold
+            .boundary
+            .iter()
+            .chain(&scaffold.shells)
+            .map(|(t, _)| *t)
+            .collect();
+        lift_wall(
+            &mut scaffold,
+            &wall.exact.faces,
+            &wall.exact.curves,
+            &on_faces,
+        )
+    });
+    let mut report = json!({
+        "settings": b,
+        "wall_triangles": wall.tags.iter().filter(|&&t| duct::is_wall(t)).count(),
+        "inner_triangles": wall.inner.len(),
+        "feature_edges": w.feature_edges,
+        "feature_corners": w.corners,
+        "wall_edge_range": [w.min_edge, w.max_edge],
+        "deviation_splits": w.deviation_splits,
+        "remesh_rounds": w.rounds,
+        "short_edges": w.short_edges,
+        "surface_points": st.surface_points,
+        "recovery_points": st.recovery_points,
+        "recovery_flips": st.recovery_flips,
+        "flat_wall_tetrahedra": st.flat_wall_tetrahedra,
+        "turned_inner_diagonals": st.turned_inner_diagonals,
+        "mirrored_splits": st.mirrored_splits,
+        "mirrored_flips": st.mirrored_flips,
+        "turned_ties": st.turned_ties,
+        "interior_points": st.interior_points,
+        "refused_points": st.refused,
+        "encroached_points": st.encroached,
+        "tetrahedra": st.tetrahedra,
+        "remesh_seconds": remesh_seconds,
+        "tetrahedralize_seconds": start.elapsed().as_secs_f64() - remesh_seconds,
+    });
+    if let Some(c) = wall_corners {
+        report["wall_corners"] = c;
+    }
+    if !plan.solids.is_empty() {
+        crate::swept_cells::straighten_strips(&mut scaffold, &plan.solids);
+        plan.points = scaffold.points.clone();
+        plan.edges = scaffold.lift.edges.clone();
+        plan.faces = scaffold.lift.faces.clone();
+    }
+    *planned_out.borrow_mut() = plan;
+    if !swept.is_empty() || !released.is_empty() {
+        let name = |b: usize| x.brep.bodies.get(b).map_or("?", |b| b.name.as_str());
+        let mut rows: Vec<Value> = (swept.iter().zip(&wall.swept))
+            .enumerate()
+            .map(|(i, (ask, built))| match built {
+                Ok(s) => {
+                    let mut row = json!({
+                        "body": name(ask.body),
+                        "swept": true,
+                        "layers": s.layers,
+                        "from": if s.master == 0 { "start" } else { "far" },
+                        "start_triangles": kept_sizes.get(&i).map_or(s.master_triangles.len(), |k| k.0),
+                        "rim_edges": kept_sizes.get(&i).map_or(s.rim.len(), |k| k.1),
+                        "neighbour_points_moved": s.moved,
+                        "neighbour_triangles_fanned": s.fanned,
+                        "neighbour_edges_flipped": s.flipped,
+                    });
+                    if let Some(Some([along, round])) = wall.start_edges.get(i) {
+                        row["start_edges"] = json!({"along_axis": along, "round_axis": round});
+                    }
+                    row
+                }
+                Err(why) => json!({"body": name(ask.body), "swept": false, "why": why}),
+            })
+            .collect();
+        rows.extend(released);
+        report["swept_surfaces"] = json!(rows);
+    }
+    if !misses.is_empty() {
+        // the zones and patches with a tolerance of their own, by name
+        let by_name: std::collections::BTreeMap<&str, f64> = (finer.regions.iter())
+            .filter_map(|(&r, &t)| Some((*zone_names.get(r)?, t)))
+            .chain((finer.patches.iter()).filter_map(|(&p, &t)| Some((patch_name(p)?, t))))
+            .fold(Default::default(), |mut all, (name, t)| {
+                let had = all.entry(name).or_insert(t);
+                *had = had.min(t);
+                all
+            });
+        let (who, what) = match first_miss {
+            Some(Measure::Region(r)) => (
+                format!("the zone {}", zone_names.get(r).unwrap_or(&"?")),
+                "would miss the volume of its body in the STEP file",
+            ),
+            Some(Measure::Area(p)) => (
+                format!("the patch {}", patch_name(p).unwrap_or("?")),
+                "would miss the area of its faces in the STEP file",
+            ),
+            None => ("the surface".into(), "missed the STEP file"),
+        };
+        let mut parts: Vec<&str> = by_name.keys().copied().collect();
+        let more = parts.len().saturating_sub(4);
+        parts.truncate(4);
+        let smallest = finer.smallest().unwrap_or(tolerance);
+        report["wall_tolerance"] = json!({
+            "set": tolerance,
+            "used": smallest,
+            "finer": by_name,
+            "misses": misses,
+            "limit": spec.max_relative_geometry_error,
+            "why": format!(
+                "{who} at tolerance {tolerance} {what} by {:.3}% (limit {:.3}%, of which the surface mesh may use {:.3}%), so the faces of {}{} were meshed again, down to tolerance {smallest} (divided by √2 {}); all other faces keep {tolerance}",
+                100. * misses[0],
+                100. * spec.max_relative_geometry_error,
+                100. * allowed,
+                parts.join(", "),
+                if more > 0 { format!(" and {more} more") } else { String::new() },
+                if misses.len() > 1 { "twice" } else { "once" }
+            ),
+        });
+    }
+    Ok((scaffold, report, None, Vec::new()))
+}
+
+use crate::step_input::END_ON_CURVE;
+
+/// Give `scaffold` the moves of its wall corners onto the exact `faces`
+/// and `curves` ([`duct::WallLift`]) for `triangles`, its surface
+/// triangles that lie on them. Returns the report entry.
+fn lift_wall(
+    scaffold: &mut duct::Scaffold,
+    faces: &mesh_algorithms::exact_source::ExactFaces,
+    curves: &mesh_algorithms::exact_source::ExactCurves,
+    triangles: &[[usize; 3]],
+) -> Value {
+    let start = Instant::now();
+    let (lift, st) = mesh_algorithms::exact_source::wall_lift(
+        faces,
+        curves,
+        &scaffold.points,
+        triangles,
+        END_ON_CURVE,
+    );
+    scaffold.lift = lift;
+    if mesh_algorithms::trace_enabled() {
+        eprintln!(
+            "kofl trace: wall corners onto the exact faces: {} of {} move ({} onto edge curves, {} kept as too far), largest {:.3e}, mean {:.3e}, {:.1} s",
+            st.moved,
+            st.corners,
+            st.on_curves,
+            st.kept,
+            st.largest,
+            st.mean,
+            start.elapsed().as_secs_f64()
+        );
+    }
+    json!({
+        "on": "the exact faces and edge curves of the STEP file",
+        "corners": st.corners,
+        "moved": st.moved,
+        "moved_onto_edge_curves": st.on_curves,
+        "kept_too_far": st.kept,
+        "largest_move": st.largest,
+        "mean_move": st.mean,
+        "seconds": start.elapsed().as_secs_f64(),
+    })
 }
 
 /// Split the wall triangles at the wall-line edges a shell split: each
@@ -3543,40 +4904,6 @@ fn build_field(
         .map_err(|e| EngineError::new(ErrorCode::InvalidSizeField, format!("{e:?}")))
 }
 
-/// How far a remeshed wall misses the surface it was remeshed from: the
-/// larger of the relative volume error and the worst relative area error
-/// of a patch (the tags summed per patch, as the volume mesh's own check
-/// does).
-fn wall_miss(
-    source: (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize]),
-    wall: (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize]),
-) -> f64 {
-    let measure = |(v, t, g): (&[mesh_core::geometry::Vec3], &[[usize; 3]], &[usize])| {
-        let mut volume = 0.0;
-        let mut areas = std::collections::BTreeMap::new();
-        for (tri, &tag) in t.iter().zip(g) {
-            let [a, b, c] = tri.map(|i| v[i]);
-            volume += a.dot((b - a).cross(c - a)) / 6.0;
-            *areas.entry(duct::patch_index(tag)).or_insert(0.0) +=
-                0.5 * (b - a).cross(c - a).length();
-        }
-        (volume, areas)
-    };
-    let (v0, a0) = measure(source);
-    let (v1, a1) = measure(wall);
-    let mut miss = if v0 != 0.0 {
-        (v1 / v0 - 1.0).abs()
-    } else {
-        0.0
-    };
-    for (patch, a) in &a0 {
-        if *a > 0.0 {
-            miss = miss.max((a1.get(patch).copied().unwrap_or(0.0) / a - 1.0).abs());
-        }
-    }
-    miss
-}
-
 /// The largest sampled distance from the scaffold wall to the STL wall and
 /// from the STL wall to the scaffold wall (each facet at its centroid,
 /// edge midpoints and three interior points).
@@ -3608,6 +4935,92 @@ fn wall_deviation(
             .fold(0.0, f64::max)
     };
     [one_way(&wall, &stl), one_way(&stl, &wall)]
+}
+
+/// The exact faces of every patch of a STEP file and the curves its wall
+/// follows, without the rims of the openings `openings` (patch ids).
+fn rails(
+    x: ExactWall<'_>,
+    openings: &[usize],
+    cell: f64,
+) -> Result<mesh_algorithms::exact_source::Rails, EngineError> {
+    let by_face = x.input.face_patches(x.patches);
+    let wall = x.input.wall_for(&by_face, cell)?;
+    let ids: Vec<usize> = by_face.iter().map(|&t| duct::patch_index(t)).collect();
+    let mut faces = std::collections::HashMap::new();
+    for &id in &ids {
+        faces
+            .entry(id)
+            .or_insert_with(|| x.input.faces_of(|f| ids[f] == id));
+    }
+    let (_, curves) = x.input.walls_without(&wall, &ids, openings);
+    Ok(mesh_algorithms::exact_source::Rails {
+        faces,
+        curves,
+        tol: ON_CURVE * x.input.size(),
+    })
+}
+
+/// A point this close to a curve of a STEP file lies on it, as a part of
+/// the model's size.
+const ON_CURVE: f64 = 1e-7;
+
+/// The openings of `moved` (patch ids) in a surface whose slabs took them in,
+/// with the walls they stand on.
+fn moved_openings(
+    walls: mesh_algorithms::exact_source::ExactFaces,
+    curves: mesh_algorithms::exact_source::ExactCurves,
+    vertices: &[mesh_core::geometry::Vec3],
+    triangles: &[[usize; 3]],
+    group: &[usize],
+    moved: &[usize],
+) -> mesh_algorithms::exact_source::MovedOpenings {
+    use mesh_algorithms::sizing::surface::Primitive;
+    let of = |f: usize| duct::patch_index(group[f]);
+    let mut ahead = std::collections::HashMap::new();
+    for (f, t) in triangles.iter().enumerate() {
+        for i in 0..3 {
+            ahead.insert((t[i], t[(i + 1) % 3]), f);
+        }
+    }
+    let mut openings = Vec::new();
+    let mut rims = Vec::new();
+    for (f, t) in triangles
+        .iter()
+        .enumerate()
+        .filter(|(f, _)| moved.contains(&of(*f)))
+    {
+        openings.push(Primitive::Triangle(t.map(|v| vertices[v])));
+        for i in 0..3 {
+            let (a, b) = (t[i], t[(i + 1) % 3]);
+            if ahead.get(&(b, a)).is_some_and(|&g| of(g) != of(f)) {
+                rims.push(Primitive::Segment([vertices[a], vertices[b]]));
+            }
+        }
+    }
+    mesh_algorithms::exact_source::MovedOpenings {
+        walls,
+        openings: remesh::ClosestSet::new(openings),
+        curves,
+        rims: remesh::ClosestSet::new(rims),
+    }
+}
+
+/// The largest sampled distance from the scaffold's walls to the exact faces
+/// where the openings `moved` have left them.
+fn to_exact_walls(
+    step: &crate::step_input::StepInput,
+    scaffold: &duct::Scaffold,
+    moved: &[usize],
+) -> f64 {
+    use mesh_algorithms::remesh::Closest;
+    scaffold
+        .boundary
+        .iter()
+        .filter(|(_, p)| !duct::is_hex(*p) && !moved.contains(&duct::patch_index(*p)))
+        .flat_map(|(t, _)| remesh::samples(t.map(|v| scaffold.points[v])))
+        .map(|x| step.wall.faces.closest(x).map_or(f64::INFINITY, |(_, d)| d))
+        .fold(0.0, f64::max)
 }
 
 /// [`wall_deviation`] of a STEP file's wall: from the scaffold wall to
@@ -3882,5 +5295,99 @@ mod gap_min_size_tests {
             ..Default::default()
         };
         assert_eq!(GapMinSize::new(&b, Some(&larger)).used, 0.09);
+    }
+}
+
+#[cfg(test)]
+mod zone_volume_tests {
+    use super::*;
+
+    /// Invariant (MD-14): a zone whose cells miss the volume of its body
+    /// by more than the limit is refused by name with the difference, the
+    /// worst zone first; a zone within the limit and a zone without a
+    /// body (CAD volume 0) pass. Breaks when the check takes the volumes
+    /// of all zones together (a pin loses what its block gains) or the
+    /// absolute difference. The tests on whole assemblies pass through
+    /// this check and never see it refuse.
+    #[test]
+    fn a_zone_off_its_cad_volume_is_refused_by_name() {
+        let zones: Vec<String> = ["block", "pin", "gap"].map(String::from).to_vec();
+        let cad = [10.0, 1.0, 0.0];
+        assert!(check_zone_volumes(&zones, &[10.004, 0.9985, 0.3], &cad, 2e-3).is_ok());
+        let e = check_zone_volumes(&zones, &[10.004, 0.996, 0.3], &cad, 2e-3).unwrap_err();
+        assert!(
+            e.message
+                .starts_with("the zone pin differs from its volume in the CAD model by -0.400%"),
+            "{}",
+            e.message
+        );
+        assert!(e.message.contains("(limit 0.200%)"), "{}", e.message);
+        // together the two hold their volume
+        assert!((10.004f64 + 0.996 - 11.0).abs() < 1e-12);
+    }
+
+    /// Invariant (MD-14): a measure that asks tightens the tolerance of
+    /// its own part of the surface, one step of √2 from where that part
+    /// stands, and nothing else: a zone and a patch that ask at the first
+    /// surface go from the tolerance of all to 0.707 of it, the zone that
+    /// asks again goes on to half, and the patch stays. Breaks when a
+    /// second ask starts again from the tolerance of all (the pin would
+    /// never get below 0.707), or when every part in the table is
+    /// tightened with the one that asks. The builds that try twice (the
+    /// pin, the valve) show the end of it, not the steps.
+    #[test]
+    fn what_asks_gets_the_next_finer_tolerance_and_nothing_else_does() {
+        let mut finer = crate::step_input::FinerWalls::default();
+        assert_eq!(finer.smallest(), None);
+        tighten(&mut finer, &[Measure::Region(1), Measure::Area(4)], 4.41e-5);
+        assert_eq!(finer.regions, [(1, 3.12e-5)].into());
+        assert_eq!(finer.patches, [(4, 3.12e-5)].into());
+        tighten(&mut finer, &[Measure::Region(1)], 4.41e-5);
+        assert_eq!(finer.regions, [(1, 2.21e-5)].into());
+        assert_eq!(finer.patches, [(4, 3.12e-5)].into());
+        assert_eq!(finer.smallest(), Some(2.21e-5));
+    }
+
+    /// Invariant: the surface of an assembly is meshed finer as long as
+    /// that shrinks a miss over its allowance, whatever else stands
+    /// still: the area of a small round cap that keeps its rim points at
+    /// any tolerance does not stop the finer wall that a zone's volume
+    /// asks for, and does not ask for one alone. Breaks when the largest
+    /// miss of all decides (the cap's, which never shrinks: the first
+    /// wall stood and the zone stayed off), or when a miss that cannot
+    /// shrink is tried at every tolerance. No fixture has both a cap that
+    /// stands still and a zone over its allowance.
+    #[test]
+    fn a_miss_that_stands_still_neither_stops_nor_asks_for_a_finer_wall() {
+        let allowed = |m: Measure| {
+            if matches!(m, Measure::Region(_)) {
+                2e-3
+            } else {
+                1.8e-3
+            }
+        };
+        let was = [
+            (Measure::Area(1), 1e-4),
+            (Measure::Area(2), 5.5e-3),
+            (Measure::Region(1), 3.7e-3),
+        ];
+        let shrank = [
+            (Measure::Area(1), 1e-4),
+            (Measure::Area(2), 5.5e-3),
+            (Measure::Region(1), 2.1e-3),
+        ];
+        let mut stuck = std::collections::BTreeSet::new();
+        assert!(finer_wall_gained(&was, &shrank, allowed, &mut stuck));
+        assert_eq!(stuck.into_iter().collect::<Vec<_>>(), [Measure::Area(2)]);
+        // the cap alone: nothing gained, the wall before stands
+        let mut stuck = std::collections::BTreeSet::new();
+        let cap = [(Measure::Area(2), 5.5e-3), (Measure::Region(1), 1.5e-3)];
+        assert!(!finer_wall_gained(&cap, &cap, allowed, &mut stuck));
+        // and once it is known to stand still, a later wall is judged by
+        // the rest
+        let later = [(Measure::Area(2), 5.5e-3), (Measure::Region(1), 2.5e-3)];
+        let after = [(Measure::Area(2), 5.5e-3), (Measure::Region(1), 2.45e-3)];
+        assert!(!finer_wall_gained(&later, &after, allowed, &mut stuck));
+        assert_eq!(stuck.len(), 2);
     }
 }

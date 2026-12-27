@@ -1125,6 +1125,13 @@ pub fn smooth(grid: &mut BlockGrid, options: &SmoothOptions) -> Result<Smoothing
             }
         }
     }
+    // the faces between two domains keep their shape: their nodes stay
+    // where the interpolation put them, on the topology's curves
+    for c in &grid.contacts().quads {
+        for v in c.quad {
+            role[v] = Some(Role::Fixed);
+        }
+    }
     slides_on.retain(|v, _| role[*v].is_none());
     for (b, blk) in blocks.iter().enumerate() {
         let n = blk.n;

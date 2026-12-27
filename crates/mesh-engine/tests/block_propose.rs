@@ -175,7 +175,7 @@ fn pipe_is_proposed_as_the_pipe_template() {
         block::check(&back).is_err(),
         "the wall facets are not read yet"
     );
-    back.load_meshes(&files).unwrap();
+    block::load_meshes(&mut back, &files).unwrap();
     assert_eq!(&back, t);
     assert_eq!(back.meshes, t.meshes);
     block::check(&back).unwrap();
@@ -2486,6 +2486,408 @@ fn a_vaned_wheel_passage_is_blocked_whole_as_a_stack_from_hub_to_shroud() {
     }
 }
 
+// Invariant (BS-06, BS-24): a wall spacing asked of a blade passage
+// (`layers.first_height`) reaches its stack: the made-up vaned passage
+// with a first height of 0.03 is blocked whole and good, its gate reports
+// the wall cells of the trial grid at the height asked on the vane, the
+// hub and the shroud (median within 5 %, the tallest within 25 %), the
+// ring round the vane has more than one cell across, and the span has
+// more cells than the passage from cut face to cut face (its layers), where
+// without a spacing it has as many. Breaks if the proposal does not hand
+// the first height to the stack (the wall cells are then 0.08 high), or
+// if the span falls back to the cell size from the vane's perimeter (6
+// cells). The passages above are proposed without a wall spacing.
+#[test]
+fn a_blade_passage_gets_the_wall_spacing_asked_on_its_vane_hub_and_shroud() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::vaned_sector();
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "zmax", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let cells_of = |first_height: Option<f64>| {
+        let opts = ProposeOptions {
+            first_height,
+            ..ProposeOptions::default()
+        };
+        let p = propose(&stl, &json, &opts, &BTreeMap::new()).unwrap();
+        assert_eq!(p.report["complete"], true);
+        let g = p.report["regions"][0].clone();
+        assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+        g
+    };
+    let plain = cells_of(None);
+    assert_eq!(plain["cells"]["across_ring"], 1);
+    assert_eq!(plain["cells"]["span"], plain["cells"]["cut_to_cut"]);
+    assert_eq!(plain["cells"]["span"], 12);
+    assert!(plain["gate"]["wall_spacing"].is_null());
+    let asked = 0.03;
+    let g = cells_of(Some(asked));
+    let wall = &g["gate"]["wall_spacing"];
+    assert_eq!(num(&wall["asked"]), asked);
+    assert!((num(&wall["median"]) / asked - 1.0).abs() < 0.05, "{wall}");
+    assert!(num(&wall["largest"]) < 1.25 * asked, "{wall}");
+    let cells = &g["cells"];
+    assert!(cells["across_ring"].as_u64().unwrap() > 1, "{cells}");
+    assert!(
+        cells["span"].as_u64().unwrap() > cells["cut_to_cut"].as_u64().unwrap(),
+        "{cells}"
+    );
+}
+
+// Invariant (BS-32, BS-24, BS-26): the made-up passage of a radial wheel,
+// whose hub and shroud curve from along the axis to outward and whose
+// outlet is the rim, from the bare surface with only its inlet and its
+// outlet named, is blocked whole as the stack of 16 blocks and passes the
+// gate as good; the rim keeps its patch as the outlet. The vane is thin
+// (0.16 at its middle, 2.7 long), so the two blocks at its nose are 0.006
+// wide, as short as the facets of the curved shroud are off its meridian
+// (4e-4). Breaks if the block vertices on the walls are moved onto the
+// wall and the points of the edges between them are not (those short
+// edges then leave their ends toward the wall and block.check refuses
+// the two nose blocks as not right-handed: the state before this test),
+// or if the rim is not offered as an opening. The two passages above
+// have straight meridians, whose stations lie on the walls' facets.
+#[test]
+fn a_radial_wheel_passage_with_a_curved_hub_and_shroud_is_blocked_whole() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::radial_vaned_sector();
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert!(patches.sector.as_ref().is_some_and(|s| s.paired));
+    assert_eq!(patches.needs_role, ["opening_1", "zmin"]);
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    dump("radial-wheel", &stl, &p);
+    let r = &p.report;
+    assert_eq!(r["complete"], true, "{}", r["blade_passage"]);
+    assert_eq!(r["passage"]["pitch_deg"], 45.0);
+    let regions = r["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1);
+    let g = &regions[0];
+    assert_eq!(g["kind"], "blade_passage");
+    assert_eq!(g["route"], "stack_blocks");
+    assert_eq!(g["blocks"]["count"], 16);
+    assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+    assert_eq!(g["gate"]["folded_corners"], 0);
+    assert!(
+        num(&g["gate"]["min_scaled_jacobian"]) > 0.5,
+        "{}",
+        g["gate"]
+    );
+    assert!(
+        num(&g["gate"]["max_non_orthogonality_deg"]) < 30.0,
+        "{}",
+        g["gate"]
+    );
+    let t = p.topology.as_ref().unwrap();
+    for (name, role) in [
+        ("walls", PatchRole::Wall),
+        ("zmin", PatchRole::Inlet),
+        ("opening_1", PatchRole::Outlet),
+        ("periodic_1", PatchRole::Periodic),
+        ("periodic_2", PatchRole::Periodic),
+    ] {
+        let patch = t.patches.iter().find(|q| q.name == name).unwrap();
+        assert_eq!(patch.role, Some(role), "{name}");
+    }
+}
+
+// Invariant (BS-32, BS-24, BS-26): the made-up passage of a radial wheel
+// whose vane is swept back by 45° and whose cut faces are curved and
+// follow the vane, from the bare surface with only its inlet and its
+// outlet named, is blocked whole and passes the gate as good; the cut
+// lines of every station are read from the first cut face, so the blocks
+// lie between the curved faces, and the pair keeps its turn about the
+// axis. Its sharp tail is swept back between them, so it gets the
+// layout of a swept tail by itself, 21 blocks, whose cells do not
+// lean with the sweep (scaled Jacobian 0.47, 37°; the ring and ten H
+// blocks reach 0.43 and 54°), and the ring and ten H blocks are named as
+// its other layout. Breaks if the passage keeps the ring and ten H
+// blocks (the two bounds below), if the cut lines stay at the
+// angle of the cut face's start (the vane, which wraps 48° across a
+// pitch of 45°, then reaches a cut line: no layout), if the ring's
+// corners are the section's nearest points (they step along the nose
+// from station to station and the first grid is folded there: the gate
+// then sends the passage on or takes two minutes), or if the patch
+// proposal leaves the curved faces as walls. The passages above are cut
+// along planes.
+#[test]
+fn a_passage_with_a_swept_back_vane_is_blocked_whole_between_its_curved_cut_faces() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_vaned_sector(45.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert!(patches.sector.as_ref().is_some_and(|s| s.paired));
+    assert_eq!(patches.needs_role, ["opening_1", "zmin"]);
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    dump("swept-vane-wheel", &stl, &p);
+    let r = &p.report;
+    assert_eq!(r["complete"], true, "{}", r["blade_passage"]);
+    assert_eq!(r["passage"]["pitch_deg"], 45.0);
+    let regions = r["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1);
+    let g = &regions[0];
+    assert_eq!(g["kind"], "blade_passage");
+    assert_eq!(g["route"], "stack_blocks");
+    assert_eq!(g["layout"], "ring_h_swept_tail");
+    assert_eq!(
+        g["alternatives"],
+        serde_json::json!(["ring_h", "ring_h_swept_tail"])
+    );
+    assert_eq!(g["blocks"]["count"], 21);
+    assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+    assert_eq!(g["gate"]["folded_corners"], 0);
+    // the cells behind the tail stand square on the cut faces
+    assert!(
+        num(&g["gate"]["min_scaled_jacobian"]) > 0.45,
+        "{}",
+        g["gate"]
+    );
+    assert!(
+        num(&g["gate"]["max_non_orthogonality_deg"]) < 45.0,
+        "{}",
+        g["gate"]
+    );
+    // the first grid is sound: the smoother has nothing to untangle
+    assert!(
+        num(&g["gate"]["smoother_iterations"]) < 3000.0,
+        "{}",
+        g["gate"]
+    );
+    let t = p.topology.as_ref().unwrap();
+    for (name, role) in [
+        ("walls", PatchRole::Wall),
+        ("zmin", PatchRole::Inlet),
+        ("opening_1", PatchRole::Outlet),
+        ("periodic_1", PatchRole::Periodic),
+        ("periodic_2", PatchRole::Periodic),
+    ] {
+        let patch = t.patches.iter().find(|q| q.name == name).unwrap();
+        assert_eq!(patch.role, Some(role), "{name}");
+        assert_eq!(
+            patch.periodic.is_some(),
+            role == PatchRole::Periodic,
+            "{name}"
+        );
+    }
+}
+
+// Invariant (BS-24): every block of a stacked passage is a right-handed
+// hexahedron, also the ring's thin block along the side of a vane swept
+// back by 50°, which is bent round the axis with the vane through 55°
+// on a hub that curves from along the axis to outward: `block.check`
+// passes the proposal, with the layout of a swept tail the passage gets
+// by itself and with the ring and ten H blocks chosen by name (BS-25:
+// the engineer's choice is taken). Breaks if each block is wound by the
+// turn of its own four corners against the span (that block is then
+// wound inside out and the passage is refused; at 45° the test above
+// does not show it), or if a layout chosen by name is passed over. The
+// gate is left out here: its smoother takes a minute and a half on this
+// part with the ring and ten H blocks.
+#[test]
+fn the_blocks_of_a_passage_swept_back_by_50_degrees_are_right_handed() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_vaned_sector(50.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let options = ProposeOptions {
+        gate: false,
+        ..ProposeOptions::default()
+    };
+    for (choice, layout, blocks) in [
+        (BTreeMap::new(), "ring_h_swept_tail", 21),
+        (BTreeMap::from([(0, "ring_h".to_string())]), "ring_h", 16),
+    ] {
+        let p = propose(&stl, &json, &options, &choice).unwrap();
+        assert_eq!(p.report["complete"], true, "{}", p.report["blade_passage"]);
+        assert_eq!(p.report["regions"][0]["layout"], layout);
+        let t = p.topology.as_ref().unwrap();
+        assert_eq!(t.blocks.len(), blocks, "{layout}");
+        block::check(t).unwrap();
+    }
+}
+
+// Invariant (BS-25): the layout of a swept tail chosen by name for a
+// passage that cannot have it (the vane swept back by 10°: the lines
+// from its twin feet find no room on the vane's far side) is refused
+// with the reason and the layout the passage has; left alone the same
+// passage keeps the ring and ten H blocks, its only layout. Breaks if a
+// choice that does not fit is passed on as "not a blade passage" (the
+// proposal then tries the sweep and the cross field and answers with
+// their reasons, none of which names the choice); the tests above have
+// the layout fit.
+#[test]
+fn a_swept_tail_layout_chosen_where_it_does_not_fit_is_refused_by_name() {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_vaned_sector(10.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let options = ProposeOptions {
+        gate: false,
+        ..ProposeOptions::default()
+    };
+    let choice = BTreeMap::from([(0, "ring_h_swept_tail".to_string())]);
+    let Err(why) = propose(&stl, &json, &options, &choice) else {
+        panic!("the layout of a swept tail was taken");
+    };
+    assert_eq!(why.code, ErrorCode::InvalidArguments);
+    assert!(
+        why.message
+            .contains("region 0 cannot have the layout ring_h_swept_tail")
+            && why.message.contains("its layout is ring_h"),
+        "{}",
+        why.message
+    );
+    let p = propose(&stl, &json, &options, &BTreeMap::new()).unwrap();
+    let g = &p.report["regions"][0];
+    assert_eq!(g["layout"], "ring_h");
+    assert_eq!(g["alternatives"], serde_json::json!(["ring_h"]));
+    assert_eq!(g["blocks"]["count"], 16);
+}
+
+// Invariant (BS-32, BS-25, BS-26): the made-up passage whose vane leaves
+// the radius by 65° at its round nose and by 50° at its sharp tail,
+// between cut faces that follow it and lose their lean ahead of the
+// nose, from the bare surface with only its inlet and its outlet named,
+// is blocked whole and passes the gate as good. It gets the layout of a
+// swept nose by itself, 40 blocks: the nose's line stands square on
+// both cut faces, and the cross line ahead of it lies where they lean
+// less. The two plainer layouts are named as its others; with them the
+// first grid is folded beside the nose and is not untangled in a
+// minute. Breaks if the passage keeps the layout of a swept tail (the
+// lines from the nose's ring then run to feet at the same m′ on both
+// cut lines, nearly along the vane), if the cross line stands at the
+// nose's foot, where the cut faces lean most (scaled Jacobian 0.10), if
+// the centre point's line ends anywhere but where the first cut line
+// turns (0.39, at the shroud). No other test part has a nose swept back
+// by more than 45° with room ahead of it.
+#[test]
+fn a_passage_with_a_nose_swept_back_by_65_degrees_is_blocked_whole_with_the_layout_of_a_swept_nose()
+{
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_nose_sector(65.0, 50.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    assert!(patches.sector.as_ref().is_some_and(|s| s.paired));
+    assert_eq!(patches.needs_role, ["opening_1", "zmin"]);
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let p = propose(&stl, &json, &ProposeOptions::default(), &BTreeMap::new()).unwrap();
+    dump("swept-nose-wheel", &stl, &p);
+    let r = &p.report;
+    assert_eq!(r["complete"], true, "{}", r["blade_passage"]);
+    assert_eq!(r["passage"]["pitch_deg"], 45.0);
+    let g = &r["regions"][0];
+    assert_eq!(g["kind"], "blade_passage");
+    assert_eq!(g["layout"], "ring_h_swept_nose_tail");
+    assert_eq!(
+        g["alternatives"],
+        serde_json::json!(["ring_h", "ring_h_swept_tail", "ring_h_swept_nose_tail"])
+    );
+    assert_eq!(g["blocks"]["count"], 40);
+    assert_eq!(g["gate"]["verdict"], "good", "{}", g["gate"]);
+    assert_eq!(g["gate"]["folded_corners"], 0);
+    assert!(
+        num(&g["gate"]["min_scaled_jacobian"]) > 0.43,
+        "{}",
+        g["gate"]
+    );
+    // the first grid is sound: the smoother has nothing to untangle
+    assert!(
+        num(&g["gate"]["smoother_iterations"]) < 2000.0,
+        "{}",
+        g["gate"]
+    );
+    let t = p.topology.as_ref().unwrap();
+    for (name, role) in [
+        ("walls", PatchRole::Wall),
+        ("zmin", PatchRole::Inlet),
+        ("opening_1", PatchRole::Outlet),
+        ("periodic_1", PatchRole::Periodic),
+        ("periodic_2", PatchRole::Periodic),
+    ] {
+        let patch = t.patches.iter().find(|q| q.name == name).unwrap();
+        assert_eq!(patch.role, Some(role), "{name}");
+    }
+}
+
+// Invariant (BS-25): where the nose is swept back by less than 40° (the
+// same passage with 20° at the nose and 15° at the tail) the passage
+// keeps the layout of a swept tail by itself, and the layout of a swept
+// nose is one of its others: chosen by name it is taken, 40 right-handed
+// blocks. A layout chosen by name that does not pass the gate (the ring
+// and ten H blocks: the needle of a tail leaves their ring cells at 0.12)
+// is refused with the layout's name and the gate's number. Breaks if the
+// layout of a swept nose is taken wherever it fits (below 40° the tail's
+// layout does as well or better with 21 blocks), or if a chosen layout
+// that fails the gate is passed on as "not a blade passage" (the answer
+// then is that region 0 is a junction without layouts, which names
+// neither the layout nor the gate); in the tests above a chosen layout
+// either fits and is not gated, or does not fit.
+#[test]
+fn a_nose_swept_by_less_than_40_degrees_keeps_the_tail_layout_and_a_chosen_layout_must_pass_the_gate()
+ {
+    use mesh_engine::patches::{PatchRole, PatchSurface, set_role};
+    let d = ducts::swept_nose_sector(20.0, 15.0);
+    let (stl, _) = ducts::files(&d);
+    let surface = PatchSurface::import(&stl, None).unwrap();
+    let patches = surface.propose_patches(Default::default()).unwrap();
+    let (map, _) = set_role(&patches.map, "zmin", PatchRole::Inlet).unwrap();
+    let (map, _) = set_role(&map, "opening_1", PatchRole::Outlet).unwrap();
+    let json = serde_json::to_value(&map).unwrap();
+    let options = ProposeOptions {
+        gate: false,
+        ..ProposeOptions::default()
+    };
+    let nose = BTreeMap::from([(0, "ring_h_swept_nose_tail".to_string())]);
+    for (choice, layout, blocks) in [
+        (BTreeMap::new(), "ring_h_swept_tail", 21),
+        (nose, "ring_h_swept_nose_tail", 40),
+    ] {
+        let p = propose(&stl, &json, &options, &choice).unwrap();
+        let g = &p.report["regions"][0];
+        assert_eq!(g["layout"], layout);
+        assert_eq!(
+            g["alternatives"],
+            serde_json::json!(["ring_h", "ring_h_swept_tail", "ring_h_swept_nose_tail"])
+        );
+        let t = p.topology.as_ref().unwrap();
+        assert_eq!(t.blocks.len(), blocks, "{layout}");
+        block::check(t).unwrap();
+    }
+    let ring_h = BTreeMap::from([(0, "ring_h".to_string())]);
+    let Err(why) = propose(&stl, &json, &ProposeOptions::default(), &ring_h) else {
+        panic!("the ring and ten H blocks passed the gate");
+    };
+    assert_eq!(why.code, ErrorCode::InvalidArguments);
+    assert!(
+        why.message
+            .contains("region 0 does not pass the gate with the layout ring_h: its least scaled Jacobian is 0.1"),
+        "{}",
+        why.message
+    );
+}
+
 // Invariant (BS-32, BS-24, BS-26, plan step 3): the made-up wheel passage
 // with a cambered, staggered vane (camber 40° at the mid radius, its nose
 // 29° off the axis at the hub and 48° at the shroud), from the bare
@@ -2536,4 +2938,113 @@ fn a_passage_with_a_cambered_staggered_vane_is_blocked_whole_its_cut_faces_moved
     let twins = &smoother["periodic_nodes"];
     assert!(num(&twins["moved_with_their_twins"]) > 100.0, "{twins}");
     assert_eq!(twins["left_apart"], 0, "{twins}");
+}
+
+/// The half T of `test-fixtures/tjunction` (a main pipe of radius 0.5
+/// along x from -3 to 3, a branch of radius 0.25 along y up to 2, cut at
+/// z = 0) as an STL with its patch map; `whole` puts its mirror image in
+/// place of the cut face.
+fn round_tee(whole: bool) -> (Vec<u8>, Value) {
+    let text = std::fs::read_to_string(format!(
+        "{}/../../test-fixtures/tjunction/tjunction.stl",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut patches: Vec<Value> = Vec::new();
+    let mut facet_patch: Vec<usize> = Vec::new();
+    let mut facets: Vec<[[f64; 3]; 3]> = Vec::new();
+    let mut corners: Vec<[f64; 3]> = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        match words[..] {
+            ["solid", name] => {
+                let role = match name {
+                    "main_inlet" | "branch_inlet" => "inlet",
+                    "walls" => "wall",
+                    other => other,
+                };
+                patches.push(serde_json::json!({"name": name, "role": role}));
+            }
+            ["vertex", x, y, z] => {
+                corners.push([x, y, z].map(|w| w.parse().unwrap()));
+                if let [a, b, c] = corners[..] {
+                    corners.clear();
+                    let patch = patches.len() - 1;
+                    if whole && patches[patch]["name"] == "symmetry" {
+                        continue;
+                    }
+                    facets.push([a, b, c]);
+                    facet_patch.push(patch);
+                    if whole {
+                        facets.push([a, c, b].map(|[x, y, z]| [x, y, -z]));
+                        facet_patch.push(patch);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut stl = String::from("solid tee\n");
+    for f in &facets {
+        stl += "facet normal 0 0 0\nouter loop\n";
+        for [x, y, z] in f {
+            stl += &format!("vertex {x} {y} {z}\n");
+        }
+        stl += "endloop\nendfacet\n";
+    }
+    stl += "endsolid tee\n";
+    (
+        stl.into_bytes(),
+        serde_json::json!({"patches": patches, "facet_patch": facet_patch}),
+    )
+}
+
+// Invariant (BS-28): a T of two round pipes is blocked whole by its
+// template, cut in half or not, every patch of the part on the blocks with
+// its own area, the main pipe read from the openings alone. Breaks if a
+// block of the template is turned inside out or left out, if the mirrored
+// half is not welded in the plane, or if an end takes another's name.
+#[test]
+fn a_round_tee_is_blocked_whole_as_half_model_and_as_full_part() {
+    use std::f64::consts::PI;
+    for (whole, blocks) in [(false, 27), (true, 54)] {
+        let (stl, map) = round_tee(whole);
+        let opts = ProposeOptions {
+            first_height: Some(0.04),
+            max_growth: 1.3,
+            ..ProposeOptions::default()
+        };
+        let p = propose(&stl, &map, &opts, &BTreeMap::new()).unwrap();
+        dump(if whole { "round-tee" } else { "half-tee" }, &stl, &p);
+        let r = &p.report;
+        assert_eq!(r["complete"], true, "{}", r["regions"]);
+        assert_eq!(r["regions"][0]["kind"], "tee");
+        assert_eq!(r["tee"]["half_model"], !whole);
+        assert_eq!(num(&r["tee"]["main_radius"]), 0.5);
+        assert_eq!(num(&r["tee"]["branch_radius"]), 0.25);
+        let g = &r["regions"][0]["gate"];
+        assert_eq!(g["verdict"], "good", "{g}");
+        // coarse chords inside a round pipe, no hole and no overlap
+        let off = num(&g["relative_volume_difference"]);
+        assert!((-0.04..0.0).contains(&off), "{off}");
+        let t = p.topology.as_ref().unwrap();
+        assert_eq!(t.blocks.len(), blocks);
+        let areas = patch_areas(t);
+        let share = if whole { 1.0 } else { 0.5 };
+        for (name, exact) in [
+            ("main_inlet", 0.25 * PI * share),
+            ("outlet", 0.25 * PI * share),
+            ("branch_inlet", 0.0625 * PI * share),
+        ] {
+            let a = areas[name];
+            assert!((a / exact - 1.0).abs() < 0.04, "{name}: {a} for {exact}");
+        }
+        // the cut plane: 6 by 1, and the branch from the wall up to y = 2
+        assert_eq!(areas.contains_key("symmetry"), !whole);
+        if let Some(a) = areas.get("symmetry") {
+            assert!((a / (6.0 + 0.5 * 1.5) - 1.0).abs() < 0.01, "{a}");
+        }
+        assert!(confirm(t, false).unwrap().proposal.unwrap().confirmed);
+        assert!(picture(&p, "tee", &[]).contains("round T blocked by the junction template"));
+    }
 }

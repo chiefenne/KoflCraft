@@ -1,5 +1,7 @@
 # `kofl mesh`: one command for every mesh
 
+New here? The [quick start](quickstart.md) makes a first mesh step by step.
+
 `kofl mesh` builds a mesh from a geometry file. How it meshes is a matter of
 settings, not of the command: there is one command and one settings file.
 
@@ -62,6 +64,40 @@ that gives it one (`kofl call patch.set_role`); for a bare STL,
 sector (proposed as symmetry planes). A domain without any opening
 (a closed cavity, walls only) is fine.
 
+### Broken surfaces
+
+The mesher takes one closed shell wound outward. A surface that is one is
+meshed as it is. One that is not gets the **safe repairs** first: points
+closer than a millionth of the part's size are joined, duplicate
+triangles and triangles without area are taken out, and every shell is
+wound outward. When that makes it one closed shell it is meshed; the
+answer lists the repairs under `healed`, and the healed surface lies
+beside the mesh as `healed.vtkhdf`. Your file is never changed.
+
+Holes, crossings, fins and loose pieces are not repaired without asking,
+because the repair can change the shape. Then nothing is meshed, and the
+error (`broken_surface`, MESH008) lists everything that is wrong at once,
+each with its place:
+
+```
+kofl heal part.stl                         # the list
+kofl heal part.stl healed.vtkhdf           # the safe repairs
+kofl heal part.stl healed.vtkhdf --all     # also: fins and small loose pieces out, holes filled, crossings cut
+```
+
+With `--all` a flat hole is closed as an opening, a patch of its own
+(`opening`) that waits for its role; a curved one is filled as wall. To
+choose for one place, give its number from the list to `heal.repair`:
+`{"surface": "part.stl", "output": "healed.vtkhdf", "items": [3],
+"repair": {"repair": "fill_hole", "fill": "smooth"}}`. MurmelCraft reads
+`healed.vtkhdf` with its patches and the list of repairs. A surface in
+several closed pieces (a cavity is one too) is not meshed.
+
+A closed surface that crosses itself is meshed, because the wall is made
+anew at the cell size and small crossings of the triangles go; the
+answer says where it crosses (`surface_note`), and so does the error when
+the mesh fails.
+
 ### STEP files
 
 A STEP file is meshed on its exact CAD faces (STP-05, route 2):
@@ -75,6 +111,23 @@ kofl mesh part.step out
 - The faces are tessellated into a start mesh that stands in for the STL:
   the `patch.*` tools work on it, and its facet numbers are the same in
   every run, so a patch map stays valid for the file.
+- How finely the faces are cut is the `resolution`: `coarse`, `normal`
+  (without a choice) or `fine`, within 1/500, 1/2,000 and 1/10,000 of the
+  model's size, turning at most 15°, 15° and 5° over one triangle. Own
+  values go on top of a preset: `chord` (largest distance from the exact
+  face, m), `angle_deg` (1 to 15) and `max_edge` (longest triangle edge,
+  m). Give it where the patch map is made:
+  `{"surface": "part.step", "output": "part.patches.json", "resolution":
+  {"preset": "fine", "angle_deg": 3}}` for `patch.init`, `patch.propose`
+  and `patch.detect_ports`. The map keeps it, and every tool that takes the
+  map uses it; `kofl mesh --resolution fine` and the settings key
+  `resolution` are for a file without a map, and are refused when they
+  differ from the map's. MurmelCraft shows the same triangles at the same
+  resolution.
+- The cells do not get finer with it (that is `size`): the wall follows the
+  exact faces at any resolution. It decides how well small roundings are
+  seen when the cell sizes are chosen. `kofl mesh` starts from the normal
+  resolution at least.
 - Every CAD face goes whole to the patch most of its facets have, so a
   port is exactly its face, even when a map hands a stray facet elsewhere.
 - The wall remesh projects every vertex onto the exact faces, follows the
@@ -84,9 +137,240 @@ kofl mesh part.step out
   STL facet error does not raise the tolerance.
 - `report.json` measures the wall against the exact faces:
   `scaffold.wall_deviation.measured_against` is `"the exact STEP faces"`.
+- The cells of the polyhedral mesh have more wall corners than the surface
+  mesh has vertices: the middle of every surface edge and the centre of
+  every surface triangle. These lie on the exact faces too, and those of
+  an edge along a CAD edge on its curve (the rim of a port, a sharp
+  edge). Every layer row moves with its wall corner, and both sides of a
+  contact between two bodies move alike. `scaffold.build.wall_corners`
+  counts them (`corners`, `moved`, `moved_onto_edge_curves`,
+  `kept_too_far`, `largest_move`, `mean_move`); `wall_corners` gives the
+  points of the mesh that moved (`points_moved`) and the surface edges
+  and triangles whose corners were put back onto the triangle because a
+  cell would have folded (`put_back`: a flat cell under a curved wall has
+  less room than the move). A mesh that does not pass its checks with the
+  moves is built with flat wall faces and says why (`given_up`).
+  `"advanced": {"flat_wall_faces": true}` leaves every corner on the
+  triangles of the surface mesh, as an STL is meshed. Not with
+  `mesher.core` `voronoi`, and not with layers on an opening
+  (`layers.openings.count`) ([what it gains](../research/wall-corners-on-exact-faces.md)).
 - A face the tessellator cannot mesh in its parameter plane, or a solid
   that is not closed, is refused with the face number or the count of
   open edges; `kofl call step.inspect` and the heal report list them.
+
+### The flow space of a CAD part
+
+A CAD file usually holds the metal: a housing, a valve body, a manifold.
+The fluid inside it need not be drawn (FS-09 to FS-16, FS-18):
+
+```sh
+kofl flow find housing.step                       # its openings, each with a reason
+kofl flow propose housing.step housing.flow.toml  # the likely ones, in a file
+kofl flow check housing.flow.toml                 # what the file makes
+kofl mesh housing.flow.toml out
+```
+
+- **The openings.** `find` gives every opening a rank and a reason: the
+  ends of the largest passage are `likely`; a straight drilled hole beside
+  a much larger passage (a bolt hole) is `unlikely`, unless it is the bore
+  of a pipe that runs through that passage.
+- **Several parts** are taken together: all the file shows, or those named
+  with `--part NAME`, once for each. See the next section.
+- **The file** lies beside the STEP file and names it with its BLAKE3; a
+  changed STEP file is refused. It is TOML with comments, made to be read
+  and changed:
+
+  ```toml
+  inside = []                 # a CAD face inside, where a part has two passages
+
+  [[opening]]
+  name = "water_inlet"
+  role = "inlet"              # inlet, outlet, wall (closed) or symmetry
+  extend_mm = 60.0            # a straight duct in front of it; 0 for none
+  edges = [57]                # the CAD edges round it
+  out = [0.0, 0.0, 1.0]       # the way out of the part
+
+  [[patch]]                   # CAD faces under a name of their own
+  name = "tube_side"
+  role = "wall"
+  faces = [31, 32]
+  ```
+
+  Edges and faces are the numbers of the CAD file, so the choices hold at
+  every `[resolution]`. To add an opening `find` did not list, point at one
+  of its edges or at the end face: `kofl flow find housing.step --edge 57`.
+- **The walls** are the CAD faces the fluid touches, found by walking from
+  the inside of the openings over shared edges. Every opening is closed by
+  a cap: a plane where its edges are flat, the surface of the CAD file
+  that closes it where there is one, else a smooth surface through the
+  edges.
+- **A leak is shown, not closed.** When one can still get outside, `check`
+  and `kofl mesh` name every hole that is open and not marked, with its
+  size and place. Mark it as an opening, or close it with the role `wall`.
+- **A duct** (`extend_mm`) moves the inlet or outlet away from the part. It
+  ends flat, also in front of a curved or slanted mouth. An opening that is
+  not flat, such as a port cut into a round wall, needs one, about as long
+  as it is wide. Its walls are the patch `<name>_duct`.
+- The mesh is held to the volume and the areas of the exact faces. Opening
+  layers are off (`layers.openings.count` turns them on; along short
+  nozzles there is little room for them).
+- A part with several spaces gives one mesh with a zone per space, and
+  the metal can be meshed with them (both below). MurmelCraft makes the
+  same file with the mouse.
+
+### The flow spaces of an assembly
+
+A heat exchanger, a valve or a pump is several parts, and the flow runs
+along all of them (FS-15, FS-16). The same four commands take the parts
+together:
+
+```sh
+kofl flow propose exchanger.step exchanger.flow.toml   # all parts the file shows
+kofl flow check exchanger.flow.toml                    # the spaces, the gaps, the parts
+kofl mesh exchanger.flow.toml both                     # every space, a zone each
+kofl mesh exchanger.flow.toml water --space fluid_1    # or one of them alone
+kofl mesh exchanger.flow.toml air --space fluid_2
+```
+
+- **Parts that touch** are cut along their contact and are one from there
+  on: what lies between them is no wall, and the flow cannot pass. This
+  holds for contacts on planes, cylinders, cones and spheres that agree
+  within the tolerance the file states. Leave a part out with `--part` to
+  see the flow without it.
+- **Gaps are listed, never closed in silence.** Where two parts run along
+  each other with play between them, the file has a `[[gap]]` with the two
+  parts, its width and its place:
+
+  ```toml
+  [[gap]]
+  parts = ["tank", "pipe"]
+  state = "ask"               # ask, close (filled) or keep (the fluid is in it)
+  width_mm = [0.1, 0.1]
+  at_mm = [2.5, 20.0, 20.0]
+  faces = [[5], [16]]
+  ```
+
+  Until you decide, `check` takes a gap for closed, so that the spaces show
+  as they are most often meant; `kofl mesh` waits for the answer. `--gaps
+  close` or `--gaps keep` answers for all at once. Listed is what is wider
+  than the file's tolerance and up to 0.3 % of the size of all the parts,
+  1.2 mm on a machine of 400 mm (`--gap-limit` in metres, `gap_limit_mm` in
+  the file). Gaps between parallel planes and between cylinders on parallel
+  axes can be closed; a gap of another kind is listed with the reason why
+  not.
+- **Several spaces.** Every opening says which space it leads into
+  (`space = "fluid_1"`; where the CAD file names its caps `water_inlet` and
+  `water_outlet`, the space is `water`). Rename them as you like. Two
+  spaces with different names that meet are refused, with the way from one
+  into the other. `kofl mesh` takes all spaces of the file into one mesh,
+  each a cell zone with its own inlets and outlets (MD-08); they touch
+  nowhere, the parts between them are left out. `--space NAME` picks one
+  to mesh alone, for `bc.skeleton` too (`space`); `keep = ["water"]`
+  writes the choice into the file.
+- **The walls** of each part are a patch of their own, `<part>_wall`
+  (`wall_per_part = false` makes one `wall` of them).
+- **The parts** keep their name, kind and material in `[[solid]]`; the
+  material is the one the CAD file names, where it names one. Every row
+  says whether the part is meshed with the fluid: `meshed = false` leaves
+  it out, and its faces are walls of the fluid; `meshed = true` makes it
+  a region of the same mesh, for the heat transfer in the metal (see
+  [the metal in the same mesh](#the-metal-in-the-same-mesh) below).
+- **The table of regions** is the `[[solid]]` and `[[fluid]]` rows
+  together (file version 1.3). `flow propose` gives every solid a
+  `mesher` (`polyhedral`, or `thin_prisms` for a thin one that can be
+  swept), its `thickness_mm` (measured; of a swept one the exact distance
+  of its two faces) and a `note` with the reason, by the rules of
+  [the table of regions](#a-step-assembly-the-table-of-regions) at the
+  coarse sizes of `kofl mesh`; every space gets a `[[fluid]]` row with
+  `material` (the name of the space where its openings name it) and
+  `mesher = "polyhedral_layers"`. Change `kind`, `material` and `mesher`
+  as you like; `thickness_mm` and `note` are written by the program and
+  only read back. A part made a fluid takes `polyhedral_layers`. A fluid
+  row is found by the name of its space: rename it with the space.
+  `flow check` lists the rows (`solids`, `fluids`) and names fluid rows
+  without a space. MurmelCraft reads and writes the same file. Files of
+  version 1.0 to 1.2 are read; their solids have no `meshed` line and are
+  left out, those of 1.0 and 1.1 have no mesher either.
+- A part that touches nothing (a ball in a cage) floats in the space and is
+  taken out of it.
+- Refused, with the parts and the place: parts that run into each other (a
+  press fit drawn with overlap), and a part that pokes out through an
+  opening. Leave the part out or mend the CAD file. Parts that touch on a
+  torus or a free-form surface are not joined there.
+
+### The metal in the same mesh
+
+The table of regions decides what `kofl mesh` builds from a flow space
+file (MD-06, MD-26). A proposal leaves every solid out, so the first mesh
+is the fluid alone. Switch a row on and the part is meshed with the fluid:
+
+```toml
+[[solid]]
+name = "tube_center"
+kind = "solid"
+material = "copper"
+meshed = true            # false: left out, its faces are walls of the fluid
+mesher = "thin_prisms"   # the suggestion; polyhedral always works
+```
+
+```sh
+kofl flow propose exchanger.step exchanger.flow.toml --solids   # all rows on
+kofl mesh exchanger.flow.toml out                               # fluids and metal, one mesh
+```
+
+- **One mesh, one zone per row.** Every space the openings lead into and
+  every part that is switched on is a cell zone with the name, the kind and
+  the material of its row. Where two of them touch they share their faces
+  (a conformal interface, as in a
+  [STEP assembly](#a-step-assembly-the-table-of-regions)). No `--space` is
+  needed: all spaces of the file are meshed; `--space NAME` or `keep`
+  still takes one of them, with the parts that are switched on.
+- **The mesher of a row is built.** `thin_prisms` gives a plate or a tube
+  wall three cells through its thickness, `polyhedral` cells like the
+  fluid's without wall layers. A row that asks swept prisms for a part that
+  cannot be swept is refused with the face in the way; a swept solid the
+  mesher has to give back is listed in the report
+  (`scaffold.build.swept_surfaces`) and gets polyhedral cells.
+- **A part that is left out** bounds the fluid as before: its faces the
+  fluid touches are the wall patch the file names (`<part>_wall`, or a
+  `[[patch]]` of yours). A meshed part that lies on it is cut where the
+  two touch, and its face there is a wall of that part (`<part>_wall` of
+  the meshed one).
+- **Names and roles** of the openings are those of the file: `water_inlet`
+  with `role = "inlet"` is the inlet patch of the zone `water`.
+- **Regions need not hang together.** Two fluids with every part between
+  them left out, or two tube walls with the block between them left out,
+  are groups of regions that touch nowhere, and one mesh holds them all.
+  The report lists the groups (`domains.groups`), and the answer of
+  `kofl mesh` names them in its first sentence when there is more than
+  one, so that a part left out by mistake shows.
+- **A closed gap between two meshed parts** makes them touch: its
+  filling is part of one of the two, and that one and the other share
+  their faces there, so heat passes. The filling goes to the part whose
+  faces at the gap are the smaller (the wall with the hole, not the pipe
+  through it; the side wall, not the roof on it): the wall of that part
+  then runs on over the ends of the filling, and no strip as narrow as
+  the gap is left in the mesh. A part with a filling on it is not swept
+  (`scaffold.build.swept_surfaces` in the report says so) and gets
+  polyhedral cells; the other one keeps its swept prisms.
+- **A closed gap beside a part that is left out** keeps the fluid in:
+  the end of the gap is a narrow wall of the fluid, and a meshed part
+  has a wall towards the gap.
+- **A part that floats** in a space (a ball in a cage) is a region inside
+  the fluid when it is switched on, and a hole in the fluid when it is
+  not.
+- **Sizes.** The mesh of an assembly is checked against its exact CAD
+  faces: the volume and the patch areas of its outer boundary, and the
+  volume of every zone against the volume of its body
+  ([below](#every-zone-against-its-cad-volume)). Where a small round
+  cap or a small round part misses
+  `advanced.max_relative_geometry_error`, its own faces are meshed again
+  at a finer tolerance, twice at most, and the other faces keep their
+  triangles; where that is not enough, raise the limit (`"advanced": {"max_relative_geometry_error": 0.012}`), as in
+  [the heat exchanger recipe](recipes/polyhedral.md#flow-assembly-solids).
+
+Files written before version 1.3 have no `meshed` line: they mesh the
+fluid alone, as they always did.
 
 ## Settings
 
@@ -96,7 +380,9 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 ```json
 {
   "format": "koflcraft.mesh-settings",
-  "format_version": 1,
+  "format_version": 2,
+  "units": "mm",
+  "resolution": { "preset": "normal" },
   "size":     { "level": "coarse", "min": 0.03, "max": 0.27, "sources": [] },
   "layers":   { "count": 3, "first_height": 0.0036, "growth": 1.4,
                 "none_on": [], "yield_on": [],
@@ -111,8 +397,10 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 
 | Key | What it sets |
 | --- | --- |
+| `units` | the unit of the numbers of the STL or surface file, and with it of every length in this file: `mm`, `cm`, `m` or `in` ([below](#units)) (`--units`) |
+| `resolution` | STEP files only: how finely the exact faces are cut into the start mesh, `{"preset": "coarse"}`, `"normal"` or `"fine"`, with own values `chord`, `angle_deg` and `max_edge` ([above](#step-files)) (`--resolution` for a preset) |
 | `size.level` | `coarse` (default), `medium` or `fine`; each is sqrt(2) finer than the one before |
-| `size.min`, `size.max` | smallest and largest cell size, in model units (`--min-size`, `--max-size`) |
+| `size.min`, `size.max` | smallest and largest cell size, in the unit of the geometry (`--min-size`, `--max-size`) |
 | `size.sources` | local sizes from datum objects and coordinate regions, as `grading.add` writes them ([below](#editing-the-settings-with-tools)); `size.frames` names their frames |
 | `layers.count`, `layers.first_height`, `layers.growth` | the wall layers: how many, the height of the first cell at the wall, the growth from layer to layer |
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
@@ -131,9 +419,40 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
 | `output.full_part` | a block topology whose cut faces are a periodic pair turned by 360°/n: `true` writes the whole part, n turned copies of the sector welded at the cut faces, in place of the sector ([block-mesher.md](block-mesher.md#periodic-pairs)); not with `output.gmsh` |
-| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above` |
+| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above`, `flat_wall_faces` (STEP files: the wall corners of the cells stay on the triangles of the surface mesh, [above](#step-files)), `tolerance_of` (STEP assemblies: a tolerance of their own for single zones and patches, by name, [below](#every-zone-against-its-cad-volume)) |
 
 Unknown keys are refused, so a typo never passes silently.
+
+### Units
+
+The mesh for the solver is always in **metres**. An STL holds numbers
+without a unit, so `kofl mesh` takes the first of these that says one:
+
+1. `units` in the settings, or `--units` on the command line: `mm`, `cm`,
+   `m` or `in`;
+2. the file itself: a STEP file and a flow space say their unit and are
+   read in metres, a surface file may say it (attribute `length_unit`; one
+   made from a STEP file is in metres);
+3. settings with `"format_version": 1` and no `units`: the numbers stay as
+   they are, as they did when these settings were written, so an old case
+   gives its old mesh (and keeps its `scale` in FoehnCraft);
+4. millimetres.
+
+The result names the unit, where it is from and the size of the part in
+metres (`units`), so a part that is 1000 times too large or too small shows
+at once. `--units m` gives the mesh the numbers of the STL.
+
+| In the unit of the geometry | In metres |
+| --- | --- |
+| every length you give: `size`, `layers`, `advanced`, `shells`, `zones`, the points of `domains` | the solver mesh (`foehncraft.vtkhdf` or `.vtu`) |
+| `report.json` and the run report `*.report.toml`, which are shown on the STL; `report.json` says so in `units` | the viewer files (`volume.vtu`, the patch files, `mesh.msh`) |
+| the proposed blocks (`blocks.json`), which say their unit (`"units": "mm"`, format 1.4) | `mesh-evidence.json`, and the grid of the blocks |
+
+A STEP file with another unit than metres in `units` is refused: its
+lengths and those of its settings are metres. A block topology without
+`units` is in metres. The meshes of a motion bundle built from an STL
+(`motion.build`) keep the numbers of the STL, because the laws of motion
+are in metres: give that STL in metres.
 
 ### Where the sizes come from
 
@@ -225,6 +544,538 @@ into the solid and the build fails.
 Zones need the median-dual core and refuse `layers.yield_on` and the layers
 of openings (`layers.openings.count` 0 when the model has inlets or outlets).
 The Gmsh viewer file (`--gmsh`) still has one volume group.
+
+## Several regions: fluids and solids
+
+`domains` meshes several regions of one model in one mesh: fluids, solids
+and porous bodies that touch, each a cell zone with its kind and material
+for the solver (conjugate heat transfer: water, a metal wall, air). The
+cells of two regions share their faces and points on the contact, so
+nothing is interpolated there.
+
+The STL is the outer hull of all regions together. Each region is named by
+a point inside it, and each contact between two regions is a surface given
+in the settings: a flat polygon or a surface of revolution.
+
+```json
+"domains": {
+  "regions": [
+    { "name": "water", "kind": "fluid", "material": "water", "point": [0, 0, 0.1] },
+    { "name": "tube",  "kind": "solid", "material": "copper", "point": [0.0175, 0, 0.1] },
+    { "name": "air",   "kind": "fluid", "material": "air", "point": [0.04, 0.04, 0.1] }
+  ],
+  "contacts": [
+    { "shape": "revolved", "origin": [0, 0, 0], "axis": [0, 0, 1],
+      "profile": [[0.015, 0], [0.015, 0.2]] },
+    { "shape": "revolved", "origin": [0, 0, 0], "axis": [0, 0, 1],
+      "profile": [[0.02, 0], [0.02, 0.2]] }
+  ],
+  "interface": "internal"
+}
+```
+
+| Key | What it sets |
+| --- | --- |
+| `regions[].name` | the zone name in the hand-off (`zone_names`) |
+| `regions[].kind` | `fluid` (default), `solid` or `porous` (`zone_kinds`) |
+| `regions[].material` | a material name for the solver (`zone_materials`), optional |
+| `regions[].point` | a point inside the region; it must not lie on a contact or a wall |
+| `contacts[]` with `shape: plane` | `polygon`: the corners of a flat polygon; the contact is the part of it inside the model, so the polygon may reach past the walls |
+| `contacts[]` with `shape: revolved` | `origin`, `axis`, `profile`: a meridian of (r, z) points about an axis, as for a [rotor](#rotor-and-stator-zones) |
+| `contacts[].size` | the cell size on the contact (default: the local size there) |
+| `interface` | `internal` (default): the contact faces are interior faces between the two zones, which a solver couples by itself; `patches`: the two sides stay boundaries `<a>_to_<b>` and `<b>_to_<a>` with role `interface` |
+
+How it is built: every contact goes into the tetrahedral scaffold as an
+inner surface, like a [shell](nonconvex-duct.md#thin-shells-baffles-and-plates)
+or a rotor interface. The scaffold is then flooded from each region's
+point: the contacts and the walls must close every region, a part that no
+region claims and two regions in one part are refused with the place. Each
+contact is named by the two regions the flood finds on its sides.
+
+Wall layers grow in fluids and porous regions only. The fluid's side of a
+contact with a solid is a wall with layers like every other wall, and the
+layers turn the corner from the outer wall onto the contact. A solid gets
+no layers, on its outer walls and on its contacts. Between two fluids the
+contact gets no layers either, and the wall layers of both end on it.
+
+Every cell is checked by the solver rules with the contact as the hand-off
+joins it, and the finished mesh is checked against the settings: each zone
+has cells, the two sides of every contact agree in faces and area, and the
+interior faces between two zones lie on a contact between exactly those
+two regions (no leak between regions that do not touch). The report's
+`domains` section gives the cells per region, each contact's regions,
+faces and area and the number of welded points; the evidence lists the
+zones with volume, kind and material and the contacts between them.
+
+The STL has to carry a patch edge where a contact meets the outer hull:
+split the hull there (the end ring of a tube wall as its own solid, apart
+from the two ports beside it), as for a rotor interface. Limits for now:
+contacts are given by hand as planes and surfaces of revolution (a STEP
+assembly brings its own, see below), flat
+contacts must not touch each other, and `domains` needs the median-dual
+core and does not combine with `zones`, `shells`, `layers.yield_on`, the
+layers of openings (they are left off), the Voronoi or hex core, mesher
+`auto` or blocks. A block topology has its own
+[zones and materials](block-mesher.md#zones-and-materials).
+
+### A STEP assembly: look at the bodies first
+
+`kofl call domain.bodies` reads a STEP file with several bodies and lists
+what a mesh with several regions starts from. It writes nothing.
+
+```sh
+echo '{"file": "exchanger.step"}' > bodies.json
+kofl call domain.bodies --input bodies.json
+```
+
+- `solids`: every solid body with its volume, its surface area, its
+  thickness, its box, the solids it touches (`touches`, with the area),
+  the spaces it bounds and the area each of them wets (`wetted`).
+  `thickness` is measured on the body's own surface: at a wall point it
+  is the diameter of the largest ball inside the solid that touches the
+  wall there and is stopped by the wall opposite; the number is the
+  middle value over the surface and `thickness_range` the values a tenth
+  of the surface lies below and above. It is the wall thickness of a
+  plate or a tube and the side of a cube. `mean_thickness` is twice the
+  volume over the area, which reads a plate with holes too thin. `sweep`
+  says whether the solid can be swept from one face to the face opposite
+  (see [the table of regions](#a-step-assembly-the-table-of-regions)):
+  `shape` (`plate` or `tube`), the exact `thickness` between the two CAD
+  faces, the `direction` (of a plate its normal, of a tube its axis) and
+  how many CAD `faces` it starts from, ends on and runs along; or
+  `refused` with the reason. `region` is the name of the body's cell zone
+  in the mesh.
+- `contacts`: every pair of solids that touch, with the area and the
+  patch names the two sides get (`<a>_to_<b>`, `<b>_to_<a>`).
+- `spaces`: every room closed by solids and caps, with its volume and
+  the area of its wall on every solid (`walls`). These are the fluids. A
+  space is named after the word its caps share: `water` for the caps
+  `water_inlet` and `water_outlet`.
+- `hull`: the volume and the outer area of the whole model.
+- `caps`: the surface bodies of the file (faces over openings) with their
+  area and the space they close.
+- `problems`: bodies that run into each other, bodies that are not
+  closed, faces that could not be joined. `summary.joined` is `false`
+  when there is one. Nothing is moved or closed to make bodies touch.
+- `notes`: for example that no space is closed because the nozzles have
+  no caps.
+
+The contacts are found on the CAD faces themselves: two faces on the same
+plane, cylinder, cone or sphere are cut along each other's edges, and the
+common area becomes one face with a solid on each side. Areas and volumes
+are measured on triangles at `resolution` (`{"preset": "fine"}` for
+closer numbers). Contacts on tori and free-form faces are not joined yet.
+
+### A STEP assembly: the table of regions
+
+`kofl call domain.propose` answers with the table of regions of a STEP
+assembly: one row per cell zone the mesh will have, with what the mesher
+would do with it and why. It writes nothing. Read it, change the rows
+that are wrong, and save the list it returns as the settings of the
+mesh.
+
+```sh
+echo '{"file": "exchanger.step"}' > table.json
+kofl call domain.propose --input table.json
+```
+
+Each row of `regions` has:
+
+| Key | What it says |
+|---|---|
+| `name` | the name of the cell zone: the body's name, or the space's (`water` after caps named `water_inlet` and `water_outlet`, also `water_outlet_a`; a second space of that word is `water_2`; else `space_1`) |
+| `kind` | `fluid` for a space, `solid` for a body, unless changed |
+| `material` | the material tag: of a body from the file, of a space the name its openings share; `material_from` says which |
+| `mesher` | the suggested mesher: `polyhedral_layers`, `polyhedral` or `thin_prisms` |
+| `meshed_as` | what `kofl mesh` builds for the row today |
+| `layers` | the wall layers: 3 in a fluid, 0 in a solid |
+| `interfaces` | the regions it touches, each with the area; all are `conformal` (shared faces) |
+| `reason` | one sentence on why this mesher |
+| `thickness`, `thickness_range`, `cells_across` | of a solid: its thickness as `domain.bodies` measures it, and how many cells of the largest and of the smallest size fit across |
+| `sweep` | of a solid: how it can be swept (`shape`, `thickness`, `direction`, `faces`), or `refused` with the reason |
+| `openings` | of a fluid: its caps |
+| `changed` | whether an entry of `regions` in the input spoke for this row |
+
+The rules are the defaults of the mesher menu:
+
+- A fluid gets polyhedral cells with layers on its walls.
+- A solid gets polyhedral cells without layers.
+- A thin solid gets swept prisms with three cells across. A solid is thin
+  when its thickness is under four cells of the largest cell size and
+  under a quarter of its longest side. A cube that the sizes give three
+  cells is coarse, not thin, and the reason says so.
+- A solid that is thin between its walls but can only be swept along a
+  long way (a block with bores, swept along the bores) gets swept prisms
+  too, in rows along that way: as many as keep a row at most one and a
+  half times as tall as the edges on the rim of its ends are long. Its
+  reason names the way and says so. Three rows along such a solid would
+  put needle faces on its sides, and the cells of its neighbours stand
+  on those: the block of the test file `two_tubes_in_block.step` with
+  its two tube walls had 56,005 faces above 70° that way and has 81 with
+  33 rows.
+- A thin solid gets swept prisms only when it can be swept: it lies
+  between two faces that are copies of each other one thickness apart,
+  and every other face runs along the sweep. Two shapes are found, on the
+  CAD faces of the body as the file has them:
+  - a **plate** between two parallel planes; its rim, its holes and its
+    cut edges are planes and cylinders that stand upright on it;
+  - a **tube wall** between two cylinders about one axis; its ends are
+    planes across the axis, a cut along it is a plane through the axis.
+
+  A thin solid with a step, a chamfer, a fillet or a branch, or one made
+  of several walls (a housing with nozzles, a tank), cannot be swept in
+  one go. It keeps polyhedral cells, and `reason` ends with the way that
+  came closest and the CAD face that is in the way, for example "As a
+  tube wall 6.00 mm thick it cannot be swept: CAD face 32 (a free-form
+  face) is neither an end nor a cut through its axis." A smaller
+  `size.max` resolves such a wall; cutting the body into a tube and its
+  nozzles in the CAD system makes the pieces sweepable.
+
+The sizes are `size.min` and `size.max` of the input, the same keys as in
+the mesh settings; without them the table takes the sizes of `kofl mesh`
+at `size.level` (default `coarse`). `size` in the answer says which sizes
+were used, where they come from and below which thickness a solid counts
+as thin (`thin_below`).
+
+Swept prisms are built for plates and tube walls. Such a row has
+`meshed_as: thin_prisms`, and the list under `settings` carries
+`"mesher": "thin_prisms"` for it, so a mesh built from that list has
+them. `cells_across` says how many polyhedral cells would fit across
+the wall instead. `summary.thin` counts the rows with `thin_prisms`,
+`summary.swept` those that are built so.
+
+To change a row, give `regions` in the input: the same list the mesh
+settings take as `domains.regions` (below), with a name or a pattern,
+`kind`, `material` and `mesher`. `mesher` is your own pick for a row:
+`polyhedral` for a thin plate or tube wall that shall be filled with
+polyhedral cells, `thin_prisms` for a plate or tube wall the table does
+not call thin. A mesher
+that does not fit is refused: a fluid takes `polyhedral_layers` only,
+and `thin_prisms` needs a body that can be swept.
+
+```json
+{
+  "file": "exchanger.step",
+  "size": {"min": 0.0015, "max": 0.0055},
+  "regions": [
+    {"name": "tube_*", "material": "copper"},
+    {"name": "housing", "material": "steel"}
+  ]
+}
+```
+
+The answer is the table with the changes applied and, under `settings`,
+the list for every region. Save `settings` as a file and mesh with it:
+
+```sh
+kofl mesh exchanger.step mesh --settings regions.json
+```
+
+`notes` says what still needs a look: the plates and tube walls that get swept prisms, a file that gives every body the same material (CAD exports
+often lose the real ones), regions without a material. A file whose
+bodies do not join is refused with the first problem; `domain.bodies`
+lists them all.
+
+### A STEP assembly: mesh the bodies
+
+`kofl mesh` reads a STEP file with two or more solids as an assembly: the
+bodies are the regions, and no settings are needed. One solid with
+surface bodies beside it is an assembly too: a pipe with a cap on each
+end is the pipe and the fluid its caps close.
+
+```sh
+kofl mesh exchanger.step mesh
+```
+
+- Every solid is a cell zone of kind `solid`, named after its body, with
+  the material the file names for it.
+- Every space the solids and caps close between them is a zone of kind
+  `fluid`, named as `domain.bodies` names it: by the word its caps
+  share. `water_inlet` and `water_outlet` close `water`; a cap may count
+  its kind after the role (`water_outlet_a`, `water_outlet_2`: a T-piece
+  with three caps is still `water`); a second space with the same word
+  (the two sides of a closed valve) is `water_2`; a space whose caps
+  share no word is `space_1`.
+- Where two walls of a fluid meet at 45° or less (a plug that lies on
+  its seat, the edge of a wedge), the wall layers along the tip are as
+  high as the layers beside it on the wall: thinner than elsewhere, but
+  never flat. A duct is meshed whatever that angle is (ducts with an
+  edge of 20° to 90° were tried, 26 of them). Where such an edge ends at
+  an inlet or outlet, three things hold on the opening: its rim is cut
+  as fine as the wall beside it asks in the gap, not in even pieces of
+  the rim size; the wall layers on the rim give way with the wall, so
+  that the way of a rim point along the opening is no more than the
+  share of the gap the layers take; and the points inside the opening
+  move with their rim (no more than the mean of the shares around
+  them). The wall beside the rim slides along with it. Before, every
+  duct with an edge of 40.01° to 45° stopped with `MESH006` ("it needs
+  more than 50000 extra points").
+- Contacts are joined on planes, cylinders, cones and spheres. A ball in
+  its socket, a pin with a round end in a round hole and the ball of a
+  ball valve in its seat share their part of the sphere, also where the
+  two faces cover the sphere all round. In a ball valve that is shut the
+  water is two zones that end at the ball, and the bore of the ball, shut
+  by the body, is a closed space and so a zone of its own (`space_3`).
+- `domains.regions` in the settings changes the kind and the material of
+  a region by its name (see below).
+- Where two regions touch, their cells share faces and points
+  (`interface: internal`). A contact is meshed once, on its exact CAD
+  face, for both sides. Where a contact between two solids turns round
+  an edge (a block in the corner of a bracket), the cell round the edge
+  is split, one part per plane, so the edge stays sharp and the flat
+  faces of the contact are exact.
+- The outer boundary gets a patch per cap, named after the cap with the
+  role its name says (`water_inlet` is an inlet), and a wall patch
+  `<body>_wall` for the outside of every solid. A patch map made with the
+  `patch.*` tools on the same file replaces these.
+- Wall layers grow on the fluid's side of every wall between a fluid and
+  a solid, and nowhere in a solid. Over a point of such a wall stands one
+  polygon prism per layer, also under a very thin first layer (a column
+  is cut only where a cell would fold). On an outer
+  wall that bulges into the fluid (a tube left out of the mesh) and has a
+  first layer much thinner than the triangles are curved, a column is cut
+  into slices round its wall point: there the triangles stay faces of the
+  mesh, each with its own distance to the centre of the cell, and the
+  centre of a wide flat cell would lie behind some of them. It is cut
+  into the fewest slices that keep each distance at a tenth of the
+  cell's height or more, two to four in most cases
+  ([how](../research/wall-column-slices.md)).
+- A solid is filled with polyhedral cells at the local size. A thin
+  plate can be built as swept prisms instead, three cells across, and
+  more where it is thick beside the edges of its rim (see below).
+
+The report's `domains` section and the evidence list the zones, their
+volumes and the contacts as for `domains`.
+
+<a id="every-zone-against-its-cad-volume"></a>
+**Every zone against its CAD volume.** Each zone of an assembly is held
+to the volume of its body in the CAD model, within
+`advanced.max_relative_geometry_error` (0.2 %): `mesh-evidence.json`
+gives every zone its `volume` as the solver measures the cells, its
+`cad_volume` and the relative difference `volume_error`. The volume of
+the whole model does not say this: a pin of 5 mm radius in a block is an
+eighth of the two, and what the cells take from the pin on their round
+contact they give to the block. Where a zone would miss the limit at the
+set sizes, the faces of that zone are meshed again at a finer tolerance
+(divided by √2, twice at most), before any cell is built, and so are the
+faces of a patch of the outer boundary whose area would miss it. All
+other faces keep their triangles. Volume and area are judged as the
+cells will hold them, not by the triangles of the surface: the faces of
+the cells have the middles of the triangles' edges as corners too, on
+the exact CAD faces and edges, so the rim of a round cap has twice the
+points of its triangles and the cap a quarter of their miss. A cap of
+8 mm radius whose triangles are 0.26 % small is 0.07 % small in the
+mesh and asks for nothing (the valve of the fixtures: 47,822 cells with
+nothing meshed finer, 49,105 when the triangles of its caps decided,
+64,227 when the whole surface was meshed finer for them; the same mesh
+has 51,722 cells since the points inside stand closer to the wall).
+`scaffold.build.wall_tolerance` in report.json names the zone or patch
+that was furthest off and by how much, and lists under `finer` every
+zone and patch with the tolerance it got. The volume inside the outer
+boundary asks for nothing of its own: it is the sum of the zones.
+
+The written `settings.json` keeps these tolerances by name, so a build
+from it gives the same mesh without trying again:
+
+```json
+{"advanced": {"tolerance": 4.41e-05, "tolerance_of": {"pin": 2.21e-05}}}
+```
+
+The table is yours to edit. A name is a zone or a patch of the outer
+boundary (a wrong one is refused with the names there are), a value is
+at most `advanced.tolerance`, and a zone or patch named there keeps its
+value: no finer one is tried for it. A zone that still misses ends the
+run with its name and the difference: take a finer level, a smaller
+`advanced.tolerance` or a smaller value for the zone in
+`advanced.tolerance_of`, or allow more with
+`advanced.max_relative_geometry_error`. Round parts lose a little and
+the parts round them gain it (the pin of the fixtures −0.19 %, its block
++0.03 %); a thin tube gains from the fluid in its bore. With coarse
+sizes the limit must fit them: the tube walls of the heat exchanger
+recipe hold 0.9 % too little at its sizes, so its settings allow 1.2 %;
+with 0.5 % the faces of the seven tubes are meshed finer twice (and
+those of the four caps once) and the tubes come out 0.43 % small, in
+about six minutes in place of three and a half; the tubes are most of
+the round faces there, so the mesh is nearly as large as with every
+face finer (421,435 cells against 434,753).
+
+Check a new file with
+`domain.bodies` first: bodies that do not join, a cap that closes
+nothing and a surface body inside a fluid stop the build with the body's
+name. Bodies that touch no other body are meshed all the same, as
+groups of regions of one mesh: `domains.groups` of the report lists
+which regions hang together, and with more than one group the answer of
+`kofl mesh` begins with them ("The mesh holds 2 groups of regions that
+touch nowhere: (left, right), (far)."). Where two of them should touch,
+there is a gap between the bodies in the CAD file.
+
+**Kind and material of a region.** CAD files rarely carry them right (an
+export may call every body the same plastic), so the settings take a
+list by name:
+
+```json
+{
+  "domains": {
+    "regions": [
+      {"name": "tube_*", "material": "copper"},
+      {"name": "tube_sheet_*", "material": "steel"},
+      {"name": "housing", "material": "steel"},
+      {"name": "water", "material": "water"},
+      {"name": "coolant", "kind": "fluid", "material": "glycol"}
+    ]
+  }
+}
+```
+
+- `name` is the name of a body or a space, as `domain.bodies` and the
+  zones of a first run show them. `*` stands for any run of characters,
+  so `tube_*` is every tube. The exact name goes before a pattern and a
+  longer pattern before a shorter one (`tube_sheet_inlet` above is steel,
+  not copper).
+- `kind` (`fluid`, `solid`, `porous`) and `material` are both optional;
+  what an entry leaves out, and every region no entry names, keeps what
+  the file says: a body is a solid with the file's material, a space a
+  fluid.
+- A body made a `fluid` (a fluid volume that the CAD file holds as a
+  solid body) grows wall layers on its walls and on its side of every
+  contact with a solid.
+- A name that no body has stops the run with the names there are. A
+  region takes no `point`, and `contacts` are left out: the bodies and
+  the faces they share are known from the file. `interface` works as for
+  an STL (`internal`, or `patches` for two interface patches per
+  contact).
+- `settings.json` of every run lists all regions with their kind and
+  material: copy that list, change it and pass it back with
+  `--settings`.
+
+**Thin plates and tube walls as swept prisms.** An entry of `domains.regions` may name
+the mesher of a solid:
+
+```json
+{
+  "domains": {
+    "regions": [
+      {"name": "baffle_*", "mesher": "thin_prisms"},
+      {"name": "tube_sheet_*", "material": "steel", "mesher": "thin_prisms"}
+    ]
+  }
+}
+```
+
+- `mesher` is `polyhedral` (the default of a solid) or `thin_prisms`; a
+  fluid has `polyhedral_layers`. `domain.propose` writes the list with
+  the mesher it suggests for every thin solid.
+- A plate with `thin_prisms` gets three cells through its thickness,
+  whatever the cell size: a column of prisms over every point of one of
+  its two flat faces (the one with clearly more points on its rim,
+  where they differ, so that the cells beside the other can follow it
+  point by point). The other flat
+  face carries the same triangles,
+  the rim and the walls of its holes one strip per layer. The cells
+  around it (a fluid with its layers, a solid, a tube through a hole,
+  another swept plate) share its faces and points as at every contact.
+- A tube wall with `thin_prisms` gets its three cells the same way: a
+  column of prisms over every point of its outside, down to the bore,
+  each row a little narrower around than the one before. The bore
+  carries the triangles of the outside pressed together around the axis
+  (by bore radius over outside radius), the two end rings one strip per
+  layer.
+- Where a tube passes through a swept plate, the strips of the plate's
+  hole are part of the tube's outside, and the tube's cells stand on
+  them. A strip is as wide as the edge of the hole it stands on, and
+  such an edge can be a fifth of its neighbours. The corners the cells
+  share on a strip lie close to the middle of each of its
+  quadrilaterals, so the tube's cells there are bricks with faces
+  square to their neighbours, also where the strip is much narrower
+  than its row is high (over the very narrowest a column is still cut
+  into sectors, `columns_cut`). The bore of the tube carries the image
+  of the strips, rings of right-angled triangles narrower than they
+  are high, and the points inside the fluid follow them: beside a wall
+  triangle the interior is spaced at 0.8 of the triangle's mean edge,
+  and at 1.2 times its shortest edge where that is less (never below
+  half the mean edge). Spaced by the mean edge alone, one inner point
+  faced a dozen wall points over such rings, its cell passed through
+  itself and was split, and the pieces had steep faces: on the heat
+  exchanger at default sizes 166 and 297 water cells inside the two
+  swept tube sheets, 9 inside a sheet that is not swept. Now they are
+  70 and 52. The narrowest strips are gone as well: where a rim edge
+  of a plate's hole has to be split beside a close point of the tube,
+  it is split as near to its middle as that point allows, not right
+  beside it, which left pieces a fifth to a third as long as their
+  neighbours.
+- A plate with two free ends that is refused from one of them is tried
+  from the other. The faces beside the far end of a plate take the
+  points of the sweep, and where one of them folds over that on one
+  side of the plate, the other side may do. `from` in the row of the
+  plate in `swept_surfaces` says which end it started from.
+- The fluid in a swept tube pays for it. Its wall is no longer meshed
+  for itself: the bore has the triangles of the outside, narrower
+  around the axis than along it, and the cells over such triangles have
+  faces that stand askew. So that the bore does not carry that alone,
+  the side a tube wall is swept from is meshed with edges a little
+  shorter along the axis than around it; the row of the tube in
+  `swept_surfaces` gives the aim as `start_edges` (`along_axis` 0.9
+  and `round_axis` 1 on the tubes of the heat exchanger: nine tenths of
+  the free length along the axis). The cells of that fluid are still
+  more and less regular than with a bore meshed for itself (heat
+  exchanger of the fixtures: 2.1 % of the water cells have a face above
+  70 degrees, against 1.4 % with polyhedral cells in the tube walls;
+  it was 3.7 % before the start side was meshed so). To keep the bore's
+  own mesh, give the tubes `"mesher": "polyhedral"`.
+- The body must be a plate or a tube wall as the sweep check of the
+  table finds it (`sweep` of its row); thin it need not be. A body that
+  cannot be swept is refused with the CAD face in the way.
+- A solid is given back to the polyhedral cells when its surface cannot
+  be swept as the cells need it, when the tetrahedra behind a contact
+  changed a triangle of its faces, or when the tetrahedra cannot keep
+  its two ends alike without more extra points than its start end has;
+  the build then goes on without it.
+- The report says what became of every solid asked.
+  `scaffold.build.swept_surfaces` has a row per solid: `swept: true`
+  with the triangles of its start face, its rim edges and its layers,
+  or `swept: false` with `why`. `swept_cells` has a row per solid that
+  is built: `region`, `cells`, `volume`,
+  `maximum_inner_non_orthogonality` (degrees, at the faces between its
+  own cells), `inner_faces_above_70` (how many of those faces are above
+  70 degrees; a face is all the pieces two cells share, as in the
+  solver file), `corners_left_flat` (corners of its faces that stay on
+  the flat triangle because the neighbour's cells could not follow the
+  exact CAD face there), and `columns_cut` with `cells_from_cuts`: a
+  column of prisms is cut from its point into sectors, each a column of
+  its own, where one of its cells, or the cell of a neighbour across
+  it, would break a solver rule in the solver file. That file holds one
+  face between two cells, so the pieces two cells share are judged as
+  the one polygon they become there: a column is cut where that polygon
+  would fold over on a curved wall or would be no single polygon, and at
+  a tube wall point whose triangles leave a corner turned in.
+  `scaffold.build.mirrored_splits`,
+  `mirrored_flips` and `turned_ties` count what the tetrahedra needed to
+  keep the two ends of the swept solids alike: edges split together
+  with their image, pairs of edges turned together, and strip diagonals
+  turned back.
+- The regions of an STL have no CAD faces to sweep between:
+  `thin_prisms` there is refused.
+
+**Sizes of a large assembly.** Sizes follow `size` and the curvature as
+for one body, so a model with many small tubes gives a large mesh at the
+default level. The shell and tube heat exchanger of the fixtures has
+about 310,000 surface triangles there and 777,000 cells; the build takes
+about ten minutes and holds 4.7 GB at the peak, and
+with these sizes every zone is within 0.2 % of its CAD volume with no
+setting ([note](../research/mesher-memory.md)). For a
+first look, raise `size.min`, `size.max` and `advanced.tolerance`
+([recipe](recipes/polyhedral.md#heat-exchanger)); with a tolerance above
+the default, the checks `advanced.max_wall_deviation` and
+`advanced.max_relative_geometry_error` must be raised with it, and the
+run says by how much.
+
+Limits for now: the median-dual core only; no `zones`, shells,
+`layers.yield_on`, opening layers or mesher `auto` with an assembly; a
+region cannot be renamed, and the openings of a body made a fluid are
+part of its wall patch (give them patches with the `patch.*` tools); a
+file with one solid is meshed as before, as one region, whatever caps it
+has; a wall thinner than a cell gets one cell across unless it is
+swept.
 
 ## Mesher auto
 
@@ -377,7 +1228,17 @@ closes on itself (a ring, a coil), which has no inlet and no outlet,
 a sector of a part of revolution between two symmetry planes, and one
 passage of a vaned wheel whose two cut faces are a turned periodic pair
 (a ring round the vane, H blocks beside it, stacked from hub to shroud;
-`patch.propose` pairs its cut faces from the bare surface).
+`patch.propose` pairs its cut faces from the bare surface). The hub and
+the shroud of the passage may be straight (an axial wheel) or curved from
+along the axis to outward (a radial wheel, whose outlet on the rim
+`patch.propose` offers as an opening); its cut faces are planes through
+the axis or curved faces that follow a swept-back vane. From hub to
+shroud the passage has at least as many cells as from cut face to cut
+face past the vane, and with `layers.first_height` it gets wall layers on
+the vane, the hub and the shroud: the ring round the vane takes the cells
+that grow from the first height through its thickness, the lines that
+leave the ring go on from its last cell, and the edges from hub to shroud
+grow from both ends ([meshing guide](meshing-guide.md)).
 
 A region's section layouts are:
 
@@ -394,7 +1255,7 @@ pipe keeps the O-grid of the pipe template (0.81; the cross-field layout
 reaches 0.85, inside the margin), a slot gets the cross-field layout,
 whose core is as long as the slot (0.80 against 0.50). The lines of a
 cross field bend beside a curved wall, and the block edges follow them as
-curves. Junctions, chambers and bodies in the
+curves. Junctions other than a round T, chambers and bodies in the
 flow are not blocked yet; they are listed with the reason, the picture
 shows them orange, and the result says that the proposal is not a whole
 blocking (`mesher.made`, `mesher.why`).
@@ -416,6 +1277,20 @@ loop, such as
 a pipe whose caps are walls, is refused at once: set an inlet and an
 outlet with `patch.set_role`. `--mesher auto` and `regions.propose` still
 need an inlet and an outlet.
+
+**A round T-junction.** Two round pipes, a main pipe that runs straight
+through and a branch that meets it at a right angle, are blocked whole by
+a template (`tee_ogrid`; recipe 293), as a full part or as a half model cut by the
+plane through both axes (its cut face has the role `symmetry`). The radii
+and the axes are read from the rims of the three openings (two inlets and
+an outlet, or an inlet and two outlets). The half has 27 blocks, the full
+part 54: an O-grid with an H-core in every arm, the core of the branch
+standing on the core of the main pipe. The corners at the wall are moved
+onto the wall of the surface, so the edge between the pipes may be sharp or
+rounded, up to half a branch radius. `proposal.json` has the axes, the radii
+and `half_model` under `tee`; the region's kind is `tee`. A T with a step or a
+taper, an oblique branch, a branch wider than the main pipe or square pipes
+keep the region route: their straight arms are blocked, the junction is not.
 
 **A sector of a part of revolution.** A part cut out of a body of
 revolution between two planes through its axis (a bowl, a chamber), with

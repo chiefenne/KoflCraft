@@ -16,157 +16,11 @@ use std::io::{self, Write};
 use mesh_algorithms::duct::{FaceKey, KeyMap};
 use mesh_core::geometry::Vec3;
 use mesh_core::mesh::{FaceAdjacency, Mesh};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
-/// The role of a boundary patch, mapped to a FoehnCraft boundary condition
-/// in `docs/foehncraft.md` (FC-04, GEO-06).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PatchRole {
-    Wall,
-    Inlet,
-    Outlet,
-    Symmetry,
-    Interface,
-    /// One side of a periodic pair (BC-04): the patch repeats on its
-    /// partner under a translation or a rotation ([`Pairing`]).
-    Periodic,
-    Unspecified,
-}
+use crate::rings::{Rings, parallel};
 
-impl PatchRole {
-    /// The role a patch name suggests: `inlet`, `outlet`, `wall`,
-    /// `symmetry` anywhere in the lower-case name, else unspecified. A
-    /// periodic patch needs its partner and motion, which a name does not
-    /// give, so no name suggests that role.
-    pub fn from_name(name: &str) -> Self {
-        let n = name.to_ascii_lowercase();
-        if n.contains("inlet") {
-            Self::Inlet
-        } else if n.contains("outlet") {
-            Self::Outlet
-        } else if n.contains("wall") {
-            Self::Wall
-        } else if n.contains("symmetry") {
-            Self::Symmetry
-        } else if n.contains("interface") {
-            Self::Interface
-        } else {
-            Self::Unspecified
-        }
-    }
-
-    /// The FoehnCraft boundary-condition type a case would start from.
-    pub fn foehncraft_type(self) -> Option<&'static str> {
-        match self {
-            Self::Wall => Some("wall"),
-            Self::Inlet => Some("velocity-inlet"),
-            Self::Outlet => Some("static-pressure-outlet"),
-            Self::Symmetry => Some("symmetry"),
-            Self::Periodic => Some("periodic"),
-            Self::Interface | Self::Unspecified => None,
-        }
-    }
-
-    /// The OpenFOAM patch type of the `boundary` file.
-    pub fn openfoam_type(self) -> &'static str {
-        match self {
-            Self::Wall => "wall",
-            Self::Symmetry => "symmetry",
-            _ => "patch",
-        }
-    }
-}
-
-/// The motion that carries one side of a periodic pair onto the other
-/// (BC-04): a translation, or a turn about an axis (right-handed about
-/// `axis`, through `point`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum Motion {
-    Translation([f64; 3]),
-    Rotation {
-        point: [f64; 3],
-        axis: [f64; 3],
-        angle_deg: f64,
-    },
-}
-
-impl Motion {
-    /// Where the motion carries `p`.
-    pub fn apply(&self, p: Vec3) -> Vec3 {
-        match *self {
-            Self::Translation(t) => p + Vec3::new(t[0], t[1], t[2]),
-            Self::Rotation {
-                point,
-                axis,
-                angle_deg,
-            } => {
-                let o = Vec3::new(point[0], point[1], point[2]);
-                o + turn(axis, angle_deg, p - o)
-            }
-        }
-    }
-
-    /// Where the motion turns the direction `v` (a translation keeps it).
-    pub fn turn(&self, v: Vec3) -> Vec3 {
-        match *self {
-            Self::Translation(_) => v,
-            Self::Rotation {
-                axis, angle_deg, ..
-            } => turn(axis, angle_deg, v),
-        }
-    }
-
-    /// The motion back.
-    pub fn inverse(&self) -> Self {
-        match *self {
-            Self::Translation(t) => Self::Translation(t.map(|x| -x)),
-            Self::Rotation {
-                point,
-                axis,
-                angle_deg,
-            } => Self::Rotation {
-                point,
-                axis,
-                angle_deg: -angle_deg,
-            },
-        }
-    }
-
-    /// Whether every number is finite and a rotation has an axis.
-    pub fn is_valid(&self) -> bool {
-        match *self {
-            Self::Translation(t) => t.iter().all(|x| x.is_finite()),
-            Self::Rotation {
-                point,
-                axis,
-                angle_deg,
-            } => {
-                point.iter().chain(&axis).all(|x| x.is_finite())
-                    && angle_deg.is_finite()
-                    && Vec3::new(axis[0], axis[1], axis[2]).length() > 0.0
-            }
-        }
-    }
-}
-
-/// `v` turned by `angle_deg` about `axis` (Rodrigues' formula).
-fn turn(axis: [f64; 3], angle_deg: f64, v: Vec3) -> Vec3 {
-    let k = Vec3::new(axis[0], axis[1], axis[2]);
-    let k = k / k.length();
-    let (s, c) = angle_deg.to_radians().sin_cos();
-    v * c + k.cross(v) * s + k * (k.dot(v) * (1.0 - c))
-}
-
-/// The partner of a periodic patch and the motion that carries the patch
-/// onto it; the partner carries the inverse motion back (BC-04, FC-13).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Pairing {
-    pub partner: String,
-    pub motion: Motion,
-}
+pub use mesh_core::patch::{Motion, Pairing, PatchRole, ZoneKind, ZoneTag, handoff_name};
 
 /// A named boundary patch.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -178,23 +32,6 @@ pub struct Patch {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_name: Option<String>,
     pub role: PatchRole,
-}
-
-/// The name FoehnCraft gets for a KoflCraft patch or zone name: ASCII
-/// letters, digits, `_` and `-` are kept, every other character becomes
-/// `_`; an empty name becomes `patch`.
-pub fn handoff_name(name: &str) -> String {
-    let n: String = name
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect();
-    if n.is_empty() { "patch".to_string() } else { n }
 }
 
 /// Patches from KoflCraft names: hand-off names made unique by a suffix,
@@ -232,11 +69,12 @@ impl fmt::Display for HandoffError {
 
 impl std::error::Error for HandoffError {}
 
-fn fail<T>(message: impl Into<String>) -> Result<T, HandoffError> {
+pub(crate) fn fail<T>(message: impl Into<String>) -> Result<T, HandoffError> {
     Err(HandoffError(message.into()))
 }
 
 /// One cell as its outward face rings, and its zone.
+#[derive(Clone)]
 pub struct CellFaces {
     pub faces: Vec<Vec<usize>>,
     pub zone: usize,
@@ -280,8 +118,14 @@ pub struct HandoffMesh {
     pub patches: Vec<Patch>,
     pub cell_zone: Vec<usize>,
     pub zones: Vec<String>,
+    /// What each zone is made of, one entry per zone, or empty when nothing
+    /// is said (MD-07).
+    pub zone_tags: Vec<ZoneTag>,
+    /// The volume of each zone in the CAD model, one entry per zone, or
+    /// empty when the mesh comes from no CAD assembly.
+    pub zone_cad_volumes: Vec<f64>,
     /// Faces of KoflCraft's mesh that were merged into their neighbours
-    /// because two cells shared more than one face (see [`merge_shared`]).
+    /// because two cells shared more than one face.
     pub merged_faces: usize,
 }
 
@@ -309,6 +153,9 @@ impl CellFaceList {
     }
 }
 
+/// Volume, |Σ n dS|, Σ |dS| and centroid of a cell.
+type Measures = (f64, f64, f64, Vec3);
+
 /// Counts and conserved sums FoehnCraft must reproduce (FC-06).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct HandoffSummary {
@@ -331,6 +178,9 @@ pub struct HandoffSummary {
     pub tangled_cells: usize,
     pub patches: Vec<PatchSummary>,
     pub zones: Vec<ZoneSummary>,
+    /// The faces between each two zones (MD-14), empty for one zone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contacts: Vec<ContactSummary>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -348,6 +198,24 @@ pub struct ZoneSummary {
     pub name: String,
     pub cells: usize,
     pub volume: f64,
+    /// The volume of the zone's region in the CAD model, and `volume`'s
+    /// relative difference from it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cad_volume: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volume_error: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<ZoneKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
+}
+
+/// The contact of two zones: the interior faces with one cell in each.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct ContactSummary {
+    pub zones: [String; 2],
+    pub faces: usize,
+    pub area: f64,
 }
 
 /// Vector area of a closed polygon (exact for any ring, planar or not).
@@ -362,7 +230,7 @@ pub(crate) fn ring_area(points: &[Vec3], ring: &[usize]) -> Vec3 {
 
 /// Six times the signed volume a ring contributes, by the fan of triangles
 /// from the ring's vertex average, relative to `origin`.
-fn ring_volume6(points: &[Vec3], ring: &[usize], origin: Vec3) -> f64 {
+pub(crate) fn ring_volume6(points: &[Vec3], ring: &[usize], origin: Vec3) -> f64 {
     let mut c = Vec3::ZERO;
     for &v in ring {
         c = c + points[v];
@@ -374,79 +242,6 @@ fn ring_volume6(points: &[Vec3], ring: &[usize], origin: Vec3) -> f64 {
         v6 += c.dot((points[a] - origin).cross(points[b] - origin));
     }
     v6
-}
-
-/// FoehnCraft (like most finite-volume solvers) allows one face between two
-/// cells. Where KoflCraft's mesh has several (the pieces of a non-planar
-/// interface of the polyhedral dual), their union becomes one polygon: the
-/// edges shared by two pieces cancel and the rest must form one loop.
-/// Anything else (a ring with a hole, two separate patches) is an error.
-/// Input sorted by cell pair; returns the faces and how many were merged
-/// away.
-#[allow(clippy::type_complexity)]
-fn merge_shared(
-    interior: Vec<(usize, usize, Vec<usize>)>,
-) -> Result<(Vec<(usize, usize, Vec<usize>)>, usize), HandoffError> {
-    let mut out: Vec<(usize, usize, Vec<usize>)> = Vec::with_capacity(interior.len());
-    let mut merged = 0;
-    let mut i = 0;
-    while i < interior.len() {
-        let mut j = i + 1;
-        while j < interior.len() && (interior[j].0, interior[j].1) == (interior[i].0, interior[i].1)
-        {
-            j += 1;
-        }
-        if j == i + 1 {
-            out.push(interior[i].clone());
-        } else {
-            let (lo, hi) = (interior[i].0, interior[i].1);
-            let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
-            for (_, _, ring) in &interior[i..j] {
-                for (k, &a) in ring.iter().enumerate() {
-                    let b = ring[(k + 1) % ring.len()];
-                    if let Some(n) = edges.get_mut(&(b, a)) {
-                        *n -= 1;
-                        if *n == 0 {
-                            edges.remove(&(b, a));
-                        }
-                    } else {
-                        *edges.entry((a, b)).or_insert(0) += 1;
-                    }
-                }
-            }
-            let mut next: HashMap<usize, usize> = HashMap::new();
-            for (&(a, b), &n) in &edges {
-                if n != 1 || next.insert(a, b).is_some() {
-                    return fail(format!(
-                        "cells {lo} and {hi} share {} faces that do not merge into one polygon",
-                        j - i
-                    ));
-                }
-            }
-            let Some(&start) = next.keys().min() else {
-                return fail(format!("cells {lo} and {hi} share faces that cancel out"));
-            };
-            let mut ring = vec![start];
-            let mut at = next[&start];
-            while at != start {
-                if ring.len() > next.len() {
-                    break;
-                }
-                ring.push(at);
-                at = next[&at];
-            }
-            if ring.len() != next.len() {
-                return fail(format!(
-                    "cells {lo} and {hi} share {} faces whose union is not one polygon",
-                    j - i
-                ));
-            }
-            merged += j - i - 1;
-            out.push((lo, hi, ring));
-        }
-        i = j;
-    }
-    Ok((out, merged))
 }
 
 impl HandoffMesh {
@@ -462,8 +257,55 @@ impl HandoffMesh {
         boundary: &[(Vec<usize>, usize)],
         patches: Vec<Patch>,
     ) -> Result<Self, HandoffError> {
-        // keys without allocation for triangles and quadrilaterals; maps
-        // sized up front (growing them cost more than the lookups)
+        let mut rings = Rings::with_capacity(
+            cells.len(),
+            cells.iter().map(|c| c.faces.len()).sum(),
+            cells.iter().flat_map(|c| &c.faces).map(Vec::len).sum(),
+        );
+        let mut cell_zone = Vec::with_capacity(cells.len());
+        // the lists of a cell go as soon as they are read
+        for cell in cells {
+            for ring in cell.faces {
+                rings.push(ring)?;
+            }
+            rings.end_cell()?;
+            cell_zone.push(cell.zone);
+        }
+        Self::from_rings(
+            points,
+            rings,
+            cell_zone,
+            zones,
+            boundary,
+            Vec::new(),
+            patches,
+        )
+    }
+
+    /// [`Self::from_cells`] of rings in one block. `merged` are further
+    /// boundary faces, which stand in for rings that `rings` leaves out:
+    /// (patch, cell, ring wound outward).
+    pub(crate) fn from_rings(
+        points: Vec<Vec3>,
+        rings: Rings,
+        cell_zone: Vec<usize>,
+        zones: Vec<String>,
+        boundary: &[(Vec<usize>, usize)],
+        merged: Vec<(usize, usize, Vec<usize>)>,
+        patches: Vec<Patch>,
+    ) -> Result<Self, HandoffError> {
+        let start = std::time::Instant::now();
+        let lap = |what: &str| {
+            if mesh_algorithms::trace_enabled() {
+                let (t, held) = (start.elapsed(), mesh_algorithms::trace_memory());
+                eprintln!(
+                    "kofl trace: hand-off {what}: {:.2} s{held}",
+                    t.as_secs_f64()
+                );
+            }
+        };
+        // keys without allocation for triangles and quadrilaterals; a map
+        // sized up front (growing it cost more than the lookups)
         let mut boundary_patch: KeyMap<usize> =
             KeyMap::with_capacity_and_hasher(boundary.len(), Default::default());
         for (ring, patch) in boundary {
@@ -492,51 +334,27 @@ impl HandoffMesh {
                 ));
             }
         }
-        let faces: usize = cells.iter().map(|c| c.faces.len()).sum();
-        let mut open: KeyMap<(usize, usize)> =
-            KeyMap::with_capacity_and_hasher(faces / 8 + boundary.len() + 16, Default::default());
-        let mut interior: Vec<(usize, usize, Vec<usize>)> = Vec::with_capacity(faces / 2);
-        for (c, cell) in cells.iter().enumerate() {
-            if cell.zone >= zones.len() {
-                return fail(format!("cell {c} has the unknown zone {}", cell.zone));
-            }
-            if cell.faces.len() < 4 {
-                return fail(format!("cell {c} has {} faces", cell.faces.len()));
-            }
-            for (f, ring) in cell.faces.iter().enumerate() {
-                if ring.len() < 3 || ring.iter().any(|&v| v >= points.len()) {
-                    return fail(format!("cell {c} face {f} is not a polygon of the points"));
-                }
-                let key = FaceKey::new(ring);
-                match open.remove(&key) {
-                    None => {
-                        open.insert(key, (c, f));
-                    }
-                    Some((o, of)) => {
-                        let first = &cells[o].faces[of];
-                        let (lo, hi, ring) = if o < c {
-                            (o, c, first.clone())
-                        } else {
-                            (c, o, ring.clone())
-                        };
-                        if lo == hi {
-                            return fail(format!("cell {c} has a face twice"));
-                        }
-                        interior.push((lo, hi, ring));
-                    }
-                }
-            }
+        if let Some(c) = cell_zone.iter().position(|&z| z >= zones.len()) {
+            return fail(format!("cell {c} has the unknown zone {}", cell_zone[c]));
         }
-        // A face seen a third time reopens; it is caught here as an
+        let mut further: Vec<usize> = merged.iter().map(|m| m.1).collect();
+        further.sort_unstable();
+        rings.check(points.len(), &further)?;
+        lap("rings checked");
+        let partners = rings.partners(points.len())?;
+        lap("faces matched");
+        // A face seen a third time has no partner; it is caught here as an
         // unmatched face that is no boundary face.
-        let mut bfaces: Vec<(usize, usize, Vec<usize>)> = Vec::with_capacity(open.len());
-        for (k, (c, f)) in open {
-            let Some(patch) = boundary_patch.remove(&k) else {
+        let mut bfaces = merged;
+        for (c, r) in rings.unmatched(&partners) {
+            let ring: Vec<usize> = rings.ring(r).iter().map(|&v| v as usize).collect();
+            let Some(patch) = boundary_patch.remove(&FaceKey::new(&ring)) else {
                 return fail(format!(
-                    "cell {c} face {f} has no neighbour and is no boundary face"
+                    "cell {c} face {} has no neighbour and is no boundary face",
+                    r - rings.cell(c).start
                 ));
             };
-            bfaces.push((patch, c, cells[c].faces[f].clone()));
+            bfaces.push((patch, c, ring));
         }
         if !boundary_patch.is_empty() {
             return fail(format!(
@@ -544,26 +362,28 @@ impl HandoffMesh {
                 boundary_patch.len()
             ));
         }
-        interior.sort_by_key(|a| (a.0, a.1));
-        let (interior, merged_faces) = merge_shared(interior)?;
+        drop(boundary_patch);
         bfaces.sort_by(|a, b| (a.0, a.1, &a.2).cmp(&(b.0, b.1, &b.2)));
+        let interior = rings.interior(&partners)?;
+        drop((rings, partners));
+        lap("shared faces joined");
 
+        let mut face_offsets = interior.ends;
+        face_offsets.insert(0, 0);
         let mut mesh = Self {
             points,
-            face_offsets: vec![0],
-            face_nodes: Vec::new(),
-            owner: Vec::new(),
-            neighbour: Vec::new(),
+            face_offsets,
+            face_nodes: interior.nodes,
+            owner: interior.owner,
+            neighbour: interior.neighbour,
             patch_starts: Vec::new(),
             patches,
-            cell_zone: cells.iter().map(|c| c.zone).collect(),
+            cell_zone,
             zones,
-            merged_faces,
+            zone_tags: Vec::new(),
+            zone_cad_volumes: Vec::new(),
+            merged_faces: interior.merged,
         };
-        for (lo, hi, ring) in interior {
-            mesh.push_face(&ring, lo);
-            mesh.neighbour.push(hi);
-        }
         let mut next = 0;
         for (patch, c, ring) in bfaces {
             while next <= patch {
@@ -575,6 +395,102 @@ impl HandoffMesh {
         while next <= mesh.patches.len() {
             mesh.patch_starts.push(mesh.owner.len());
             next += 1;
+        }
+        mesh.check_cells()?;
+        lap("cells checked");
+        Ok(mesh)
+    }
+
+    /// Build from faces already paired with their cells: `interior` holds
+    /// rings wound from the owner to the neighbour, `boundary` rings wound
+    /// out of their cell with the patch index. For meshes read from files
+    /// that list faces (Fluent), where matching faces again is not needed;
+    /// the cells are checked as in [`Self::from_cells`] (closed, positive
+    /// volume). `face_nodes` and `face_offsets` hold the rings of
+    /// `interior` then `boundary` in that order.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_faces(
+        points: Vec<Vec3>,
+        face_offsets: Vec<usize>,
+        face_nodes: Vec<usize>,
+        owner: Vec<usize>,
+        neighbour: Vec<usize>,
+        boundary_patch: Vec<usize>,
+        cell_zone: Vec<usize>,
+        zones: Vec<String>,
+        patches: Vec<Patch>,
+    ) -> Result<Self, HandoffError> {
+        let faces = owner.len();
+        if face_offsets.len() != faces + 1
+            || face_offsets.last() != Some(&face_nodes.len())
+            || neighbour.len() + boundary_patch.len() != faces
+        {
+            return fail("the face lists do not have matching lengths");
+        }
+        let cells = cell_zone.len();
+        if owner.iter().chain(&neighbour).any(|&c| c >= cells) {
+            return fail("a face names a cell past the last");
+        }
+        if face_nodes.iter().any(|&v| v >= points.len()) {
+            return fail("a face names a point past the last");
+        }
+        if cell_zone.iter().any(|&z| z >= zones.len()) {
+            return fail("a cell has an unknown zone");
+        }
+        if boundary_patch.iter().any(|&p| p >= patches.len()) {
+            return fail("a boundary face has an unknown patch");
+        }
+        let ni = neighbour.len();
+        let mut patch_starts = Vec::with_capacity(patches.len() + 1);
+        let sorted = boundary_patch.windows(2).all(|w| w[0] <= w[1]);
+        let (face_offsets, face_nodes, owner) = if sorted {
+            (face_offsets, face_nodes, owner)
+        } else {
+            // boundary faces grouped by patch, in a stable order
+            let mut order: Vec<usize> = (0..ni).collect();
+            let mut rest: Vec<usize> = (0..boundary_patch.len()).collect();
+            rest.sort_by_key(|&k| boundary_patch[k]);
+            order.extend(rest.into_iter().map(|k| ni + k));
+            let mut offsets = Vec::with_capacity(faces + 1);
+            let mut nodes = Vec::with_capacity(face_nodes.len());
+            let mut own = Vec::with_capacity(faces);
+            offsets.push(0);
+            for f in order {
+                nodes.extend_from_slice(&face_nodes[face_offsets[f]..face_offsets[f + 1]]);
+                offsets.push(nodes.len());
+                own.push(owner[f]);
+            }
+            (offsets, nodes, own)
+        };
+        let mut sorted_patch = boundary_patch;
+        sorted_patch.sort_unstable();
+        let mut next = 0;
+        for (k, &patch) in sorted_patch.iter().enumerate() {
+            while next <= patch {
+                patch_starts.push(ni + k);
+                next += 1;
+            }
+        }
+        while next <= patches.len() {
+            patch_starts.push(faces);
+            next += 1;
+        }
+        let mesh = Self {
+            points,
+            face_offsets,
+            face_nodes,
+            owner,
+            neighbour,
+            patch_starts,
+            patches,
+            cell_zone,
+            zones,
+            zone_tags: Vec::new(),
+            zone_cad_volumes: Vec::new(),
+            merged_faces: 0,
+        };
+        if mesh.owner.iter().zip(&mesh.neighbour).any(|(a, b)| a == b) {
+            return fail("an interior face has the same cell on both sides");
         }
         mesh.check_cells()?;
         Ok(mesh)
@@ -635,6 +551,17 @@ impl HandoffMesh {
         self.owner.push(owner);
     }
 
+    /// Every length times `scale`: the points, and the volumes the CAD
+    /// model gives its zones.
+    pub fn scale(&mut self, scale: f64) {
+        for p in &mut self.points {
+            *p = *p * scale;
+        }
+        for v in &mut self.zone_cad_volumes {
+            *v *= scale.powi(3);
+        }
+    }
+
     pub fn cell_count(&self) -> usize {
         self.cell_zone.len()
     }
@@ -688,39 +615,46 @@ impl HandoffMesh {
     /// Per cell: volume, |Σ n dS|, Σ |dS| and centroid, all from the
     /// tetrahedra (cell origin, face node average, edge), the decomposition
     /// FoehnCraft uses too (its `geometry` module).
-    fn cell_measures(&self) -> Vec<(f64, f64, f64, Vec3)> {
+    fn cell_measures(&self) -> Vec<Measures> {
         let cells = self.cell_face_list();
-        (0..self.cell_count())
-            .map(|c| {
-                let first = cells.cell(c).next().map_or(0, |(f, _)| f);
-                let origin = self.points[self.face(first)[0]];
-                let mut v6 = 0.0;
-                let mut moment = Vec3::ZERO;
-                let mut sum = Vec3::ZERO;
-                let mut total = 0.0;
-                for (f, out) in cells.cell(c) {
-                    let s = if out { 1.0 } else { -1.0 };
-                    let ring = self.face(f);
-                    let mut c = Vec3::ZERO;
-                    for &v in ring {
-                        c = c + self.points[v];
+        let measure = |range: std::ops::Range<usize>| -> Vec<_> {
+            range
+                .map(|c| {
+                    let first = cells.cell(c).next().map_or(0, |(f, _)| f);
+                    let origin = self.points[self.face(first)[0]];
+                    let mut v6 = 0.0;
+                    let mut moment = Vec3::ZERO;
+                    let mut sum = Vec3::ZERO;
+                    let mut total = 0.0;
+                    for (f, out) in cells.cell(c) {
+                        let s = if out { 1.0 } else { -1.0 };
+                        let ring = self.face(f);
+                        let mut c = Vec3::ZERO;
+                        for &v in ring {
+                            c = c + self.points[v];
+                        }
+                        let c = c * (1.0 / ring.len() as f64) - origin;
+                        for (k, &a) in ring.iter().enumerate() {
+                            let b = ring[(k + 1) % ring.len()];
+                            let (pa, pb) = (self.points[a] - origin, self.points[b] - origin);
+                            let t6 = s * c.dot(pa.cross(pb));
+                            v6 += t6;
+                            moment = moment + (c + pa + pb) * (t6 / 4.0);
+                        }
+                        let a = ring_area(&self.points, ring);
+                        sum = sum + a * s;
+                        total += a.length();
                     }
-                    let c = c * (1.0 / ring.len() as f64) - origin;
-                    for (k, &a) in ring.iter().enumerate() {
-                        let b = ring[(k + 1) % ring.len()];
-                        let (pa, pb) = (self.points[a] - origin, self.points[b] - origin);
-                        let t6 = s * c.dot(pa.cross(pb));
-                        v6 += t6;
-                        moment = moment + (c + pa + pb) * (t6 / 4.0);
-                    }
-                    let a = ring_area(&self.points, ring);
-                    sum = sum + a * s;
-                    total += a.length();
-                }
-                let centroid = origin + moment * (1.0 / v6);
-                (v6 / 6.0, sum.length(), total, centroid)
-            })
-            .collect()
+                    let centroid = origin + moment * (1.0 / v6);
+                    (v6 / 6.0, sum.length(), total, centroid)
+                })
+                .collect()
+        };
+        match parallel(self.cell_count(), |range| Ok(measure(range))) {
+            Ok(parts) => parts.into_iter().flatten().collect(),
+            // a thread stopped: every cell on this one
+            Err(_) => measure(0..self.cell_count()),
+        }
     }
 
     /// Volume and centroid of every cell (the decomposition of
@@ -736,7 +670,11 @@ impl HandoffMesh {
     /// centroid towards the neighbour's (S·d ≤ 0). FoehnCraft counts them
     /// as inverted and calls the mesh invalid.
     pub fn inverted_faces(&self) -> usize {
-        let m = self.cell_measures();
+        self.inverted_by(&self.cell_measures())
+    }
+
+    /// [`Self::inverted_faces`] by measures already taken.
+    fn inverted_by(&self, m: &[Measures]) -> usize {
         (0..self.neighbour.len())
             .filter(|&f| {
                 let d = m[self.neighbour[f]].3 - m[self.owner[f]].3;
@@ -751,16 +689,13 @@ impl HandoffMesh {
     /// a positive volume, but it counts some space twice: the overlap of
     /// two meshes no longer adds up cell by cell (`motion.transfer`).
     pub fn tangled_cells(&self) -> Vec<usize> {
+        self.tangled_by(&self.cell_measures())
+    }
+
+    /// [`Self::tangled_cells`] by measures already taken.
+    fn tangled_by(&self, measures: &[Measures]) -> Vec<usize> {
         let cells = self.cell_face_list();
-        let measures = self.cell_measures();
-        let count = self.cell_count();
-        let workers = std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .clamp(1, 64)
-            .min(count.div_ceil(4096).max(1));
-        let chunk = count.div_ceil(workers).max(1);
-        let (cells, measures) = (&cells, &measures);
-        let scan = move |range: std::ops::Range<usize>| {
+        let scan = |range: std::ops::Range<usize>| {
             let mut shell = mesh_algorithms::tangle::Shell::default();
             let mut rings: Vec<Vec<usize>> = Vec::new();
             let mut found = Vec::new();
@@ -784,27 +719,11 @@ impl HandoffMesh {
             }
             found
         };
-        if workers == 1 {
-            return scan(0..count);
+        match parallel(self.cell_count(), |range| Ok(scan(range))) {
+            Ok(parts) => parts.into_iter().flatten().collect(),
+            // a thread stopped: every cell on this one
+            Err(_) => scan(0..self.cell_count()),
         }
-        let scan = &scan;
-        std::thread::scope(|scope| {
-            let handles: Vec<_> = (0..workers)
-                .map(|w| {
-                    scope.spawn(move || scan((w * chunk).min(count)..((w + 1) * chunk).min(count)))
-                })
-                .collect();
-            // a worker that panicked leaves its cells unreported: scan them here
-            handles
-                .into_iter()
-                .enumerate()
-                .flat_map(|(w, h)| {
-                    h.join().unwrap_or_else(|_| {
-                        scan((w * chunk).min(count)..((w + 1) * chunk).min(count))
-                    })
-                })
-                .collect()
-        })
     }
 
     fn check_cells(&self) -> Result<(), HandoffError> {
@@ -819,21 +738,87 @@ impl HandoffMesh {
         Ok(())
     }
 
+    /// The kinds and materials of the zones as field data of the solver
+    /// mesh (`zone_kinds`, `zone_materials`: `name=value` separated by
+    /// `;`), for [`write_foehncraft_vtu`] and the VTKHDF writer; nothing
+    /// when no zone has any.
+    pub fn zone_metadata(&self) -> Vec<(&'static str, String)> {
+        let list = |value: &dyn Fn(&ZoneTag) -> Option<String>| {
+            self.zones
+                .iter()
+                .zip(&self.zone_tags)
+                .filter_map(|(z, tag)| value(tag).map(|v| format!("{z}={v}")))
+                .collect::<Vec<_>>()
+                .join(";")
+        };
+        [
+            ("zone_kinds", list(&|t| t.kind.map(|k| k.name().into()))),
+            ("zone_materials", list(&|t| t.material.clone())),
+        ]
+        .into_iter()
+        .filter(|(_, v)| !v.is_empty())
+        .collect()
+    }
+
+    /// The contacts of the zones, in the order of the zones. Every interior
+    /// face has one cell on each side and is written once, so the areas of
+    /// a contact's two sides are the same number.
+    pub fn contacts(&self) -> Vec<ContactSummary> {
+        let mut found: BTreeMap<[usize; 2], (usize, f64)> = BTreeMap::new();
+        for (f, (&a, &b)) in self.owner.iter().zip(&self.neighbour).enumerate() {
+            let (a, b) = (self.cell_zone[a], self.cell_zone[b]);
+            if a != b {
+                let sum = found.entry([a.min(b), a.max(b)]).or_default();
+                sum.0 += 1;
+                sum.1 += ring_area(&self.points, self.face(f)).length();
+            }
+        }
+        found
+            .into_iter()
+            .map(|(z, (faces, area))| ContactSummary {
+                zones: z.map(|z| self.zones[z].clone()),
+                faces,
+                area,
+            })
+            .collect()
+    }
+
+    /// The volume of every zone, as the solver measures the cells.
+    pub fn zone_volumes(&self) -> Vec<f64> {
+        let mut out = vec![0.0; self.zones.len()];
+        for (c, (v, _, _, _)) in self.cell_measures().into_iter().enumerate() {
+            out[self.cell_zone[c]] += v;
+        }
+        out
+    }
+
     /// Counts, volumes and areas.
     pub fn summary(&self) -> HandoffSummary {
         let measures = self.cell_measures();
         let mut zones: Vec<ZoneSummary> = self
             .zones
             .iter()
-            .map(|n| ZoneSummary {
-                name: n.clone(),
-                cells: 0,
-                volume: 0.0,
+            .enumerate()
+            .map(|(z, n)| {
+                let tag = self.zone_tags.get(z).cloned().unwrap_or_default();
+                ZoneSummary {
+                    name: n.clone(),
+                    cells: 0,
+                    volume: 0.0,
+                    cad_volume: self.zone_cad_volumes.get(z).copied(),
+                    volume_error: None,
+                    kind: tag.kind,
+                    material: tag.material,
+                }
             })
             .collect();
         for (c, &(v, _, _, _)) in measures.iter().enumerate() {
             zones[self.cell_zone[c]].cells += 1;
             zones[self.cell_zone[c]].volume += v;
+        }
+        for zone in &mut zones {
+            zone.volume_error =
+                (zone.cad_volume.filter(|c| *c > 0.0)).map(|c| zone.volume / c - 1.0);
         }
         let patches = self
             .patches
@@ -860,10 +845,11 @@ impl HandoffMesh {
             min_volume: measures.iter().map(|m| m.0).fold(f64::INFINITY, f64::min),
             max_relative_closure: measures.iter().map(|m| m.1 / m.2).fold(0.0, f64::max),
             merged_faces: self.merged_faces,
-            inverted_faces: self.inverted_faces(),
-            tangled_cells: self.tangled_cells().len(),
+            inverted_faces: self.inverted_by(&measures),
+            tangled_cells: self.tangled_by(&measures).len(),
             patches,
             zones,
+            contacts: self.contacts(),
         }
     }
 
@@ -1436,6 +1422,89 @@ pub(crate) mod tests {
         )
         .unwrap_err();
         assert!(error.0.contains("no boundary face"), "{error}");
+    }
+
+    /// A boundary face: its ring and the index of its patch.
+    type PatchFace = (Vec<usize>, usize);
+
+    /// The cells of [`two_hexes`] as outward face rings, and all their
+    /// boundary faces on one patch.
+    fn hexes_as_rings() -> (HandoffMesh, Vec<CellFaces>, Vec<PatchFace>) {
+        let m = two_hexes();
+        let cells: Vec<CellFaces> = m
+            .cell_faces()
+            .iter()
+            .map(|faces| CellFaces {
+                faces: faces
+                    .iter()
+                    .map(|&(f, out)| {
+                        let mut r = m.face(f).to_vec();
+                        if !out {
+                            r.reverse();
+                        }
+                        r
+                    })
+                    .collect(),
+                zone: 0,
+            })
+            .collect();
+        let boundary: Vec<_> = (1..m.face_count())
+            .map(|f| (m.face(f).to_vec(), 0))
+            .collect();
+        (m, cells, boundary)
+    }
+
+    /// Keep: the rings of the cells move into the list of faces (the ring
+    /// of the first of two cells is the face, that of the second goes),
+    /// and the result is the mesh a copy of every ring gave: the same
+    /// faces, wound from the cell with the lower number. A face that a
+    /// third cell lists, or one cell twice, is still refused, though the
+    /// rings of the first two are gone by then. A copy of every ring was
+    /// as much memory again as the cells (1 GB on the coarse heat
+    /// exchanger). Taking the ring of the wrong cell turns faces over,
+    /// which only this test sees on a mesh this small.
+    #[test]
+    fn the_rings_of_the_cells_become_the_faces_and_a_third_use_is_refused() {
+        let (m, cells, boundary) = hexes_as_rings();
+        let again = HandoffMesh::from_cells(
+            m.points.clone(),
+            cells.clone(),
+            vec!["fluid".into()],
+            &boundary,
+            patches_from_names(&["all"]),
+        )
+        .unwrap();
+        assert_eq!(again.face_count(), m.face_count());
+        assert_eq!(again.neighbour, vec![1]);
+        assert_eq!(again.owner[0], 0);
+        // the face between the two is the ring of cell 0, as before
+        assert_eq!(again.face(0), m.face(0));
+        assert_eq!(again.summary().inverted_faces, 0);
+        // a third cell on the face between the two
+        let mut three = cells.clone();
+        three.push(cells[1].clone());
+        let error = HandoffMesh::from_cells(
+            m.points.clone(),
+            three,
+            vec!["fluid".into()],
+            &boundary,
+            patches_from_names(&["all"]),
+        )
+        .unwrap_err();
+        assert!(error.0.contains("no boundary face"), "{error}");
+        // one cell with a face twice
+        let mut twice = cells;
+        let face = twice[0].faces[0].clone();
+        twice[0].faces.push(face);
+        let error = HandoffMesh::from_cells(
+            m.points.clone(),
+            twice,
+            vec!["fluid".into()],
+            &boundary,
+            patches_from_names(&["all"]),
+        )
+        .unwrap_err();
+        assert!(error.0.contains("has a face twice"), "{error}");
     }
 
     /// A bar with the arrowhead section (0,0), (1,0), (d,d), (0,1) in x

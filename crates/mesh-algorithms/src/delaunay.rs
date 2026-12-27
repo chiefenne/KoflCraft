@@ -68,6 +68,27 @@ fn sorted(mut f: [usize; 3]) -> [usize; 3] {
 }
 
 impl Delaunay {
+    /// The tetrahedra `tets` as given, for a test that needs one exact
+    /// arrangement: no bounding box, no Delaunay property.
+    #[cfg(test)]
+    pub(crate) fn from_tetrahedra(points: Vec<Vec3>, tets: Vec<[usize; 4]>) -> Self {
+        let mut dt = Self {
+            points,
+            neighbours: vec![[NONE; 4]; tets.len()],
+            alive: vec![true; tets.len()],
+            tets,
+            free: Vec::new(),
+            last: 0,
+            constrained: HashSet::default(),
+            near: 1e-12,
+            corners: 0,
+            created: Vec::new(),
+            rng: 0x9E37_79B9_7F4A_7C15,
+        };
+        dt.link_all();
+        dt
+    }
+
     /// A triangulation of the eight corners of the box around `min`/`max`,
     /// enlarged by its diagonal on every side.
     pub fn new(min: Vec3, max: Vec3) -> Self {

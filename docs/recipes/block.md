@@ -24,6 +24,8 @@ outputs must not exist yet (IO003: delete or rename the old one).
 | 206 | [Name the axis of a half model whose walls do not say it](#propose-half-model-axis) |
 | 209 | [Block a whole part of revolution: no opening, no cut face](#propose-whole-part) |
 | 211 | [Block a pipe with a chamber on its axis: the revolved stretch is cut off](#propose-revolved-stretch) |
+| 242 | [Mesh a finned pipe with water, metal and air, and solve it](#finned-pipe-cht) |
+| 293 | [Block a round T-junction from its STL](#tee-proposed) |
 
 ---
 
@@ -48,7 +50,8 @@ kofl mesh pipe.json pipe-mesh --paraview --gmsh
 `report.json`, `mesh-evidence.json` and `settings.json`; `--gmsh` adds
 `mesh.msh` and `--paraview` adds `volume.vtu` (with the cell fields
 `BlockId`, `I`, `J`, `K`). Templates: `channel`, `pipe_ogrid`,
-`elbow`, `airfoil_cgrid`, `multi_element_airfoil`, `triangle`,
+`elbow`, `airfoil_cgrid`, `multi_element_airfoil`, `finned_pipe` (water,
+metal and air in one mesh, with its FoehnCraft case), `triangle`,
 `tetrahedron` ([block-mesher.md](../block-mesher.md#templates)).
 
 What to read in `report.json`: `summary.inverted_faces` (must be 0),
@@ -90,7 +93,7 @@ kofl call block.list --input list.json       # {"topology": "pipe-split.json"}
 
 Other edits: `block.set_count`, `block.set_distribution`,
 `block.set_edge_curve`, `block.move_vertex`, `block.add_block`,
-`block.remove_block`, `block.set_patch` ([block-mesher.md](../block-mesher.md#editing-a-topology)).
+`block.remove_block`, `block.set_patch`, `block.set_zone` ([block-mesher.md](../block-mesher.md#editing-a-topology)).
 
 <a id="triangle-split"></a>
 ## 71. Split a flat corner into three blocks
@@ -896,3 +899,155 @@ format; `research/icem-blk-format.md` lists every rule with its evidence.
 
 Then mesh it like any topology (recipe 37), or look at it first with
 `block.check`.
+
+<a id="mesh-connect"></a>
+## 234. Connect ready-made meshes of a machine's parts (a whole turbine)
+
+When the parts of a machine come as separate meshes (a spiral casing, one
+guide vane passage, one runner passage, a draft tube, each a Fluent `.msh`
+file), `mesh.connect` joins them into one mesh. Write
+`connect.json`:
+
+```json
+{
+  "parts": [
+    {"name": "casing", "mesh": "casing.msh",
+     "rename": {"casing-inlet": "inlet", "*": "wall"}},
+    {"name": "guide_vanes", "mesh": "guide_vane_passage.msh", "copies": 24},
+    {"name": "runner", "mesh": "runner_passage.msh", "copies": 13,
+     "rotating": {"rpm": -300.0}, "rename": {"*": "wall"}},
+    {"name": "draft_tube", "mesh": "draft_tube.msh"}
+  ],
+  "interfaces": [
+    {"name": "casing_to_vanes", "between": ["casing:casing-outlet", "guide_vanes:velocity-inlet"], "join": "imprint"},
+    {"name": "vanes_to_runner", "between": ["guide_vanes:outflow", "runner:velocity-inlet"], "join": "imprint"},
+    {"name": "runner_to_draft_tube", "between": ["runner:outflow", "draft_tube:velocity-inlet"], "join": "imprint"}
+  ],
+  "output": "turbine"
+}
+```
+
+and run `kofl call mesh.connect --input connect.json`.
+
+- `copies` turns the passage round `axis` (default z) through `origin`
+  (default the origin) and welds each copy to the next along the periodic
+  face pairs of the file; the pairs must lie 360°/copies apart and match
+  node for node, else the call says by how much they miss.
+- Every part is a cell zone named like the part; `rotating` gives its
+  speed (rpm, right-handed about the axis) for FoehnCraft.
+- A side of an interface is `part:zone`, the zone by its name in the file
+  or by its Fluent boundary type (`velocity-inlet`, `outflow`,
+  `pressure-outlet`, ...), which helps when the zones have no names.
+- `join` says what the interface becomes:
+  - `patches` (the default): two patches `<interface>_<part>` with the
+    role `interface` whose faces need not match; the report gives both
+    areas and the largest distance between the sides.
+  - `imprint`: both sides are put onto one cylinder, cone or disc about
+    the axis and cut into each other, so the cells on both sides share
+    faces: a conformal mesh. Use it for a fixed interface and for every
+    interface of a rotor that FoehnCraft runs with `[[mrf]]`. The two sides
+    must cover the same band (else the call says by how much they do
+    not); nodes move onto the surface by at most what the files differ
+    (micrometres for meshes of one machine) and the report gives that move.
+  - `sliding`: both sides are put onto the surface and written as the two
+    boundaries of FoehnCraft's `[[sliding]]`,
+    `<rotor>_rotor_interface` and `<rotor>_stator_interface`, one pair for
+    all sliding interfaces of a rotor (a cylinder and a cone together make
+    one surface of revolution of two pieces). One side must turn, the other
+    stand still.
+  - `axis` and `origin` on an interface name its surface's axis (default:
+    the rotating part's, else the first part's).
+- `rename` gives boundary zones new names: a zone name or a pattern with
+  `*` → the name its faces get (`<part>_<name>`). Zones that get one name
+  become one patch; an exact name wins over a pattern, a longer pattern
+  over a shorter one. The role follows the new name (`inlet`, `outlet`,
+  `wall`, ...), else the zone's type. The interface sides are taken before
+  the renames.
+- Every other boundary zone becomes `<part>_<zone name or type>`.
+
+`turbine/` holds `foehncraft.vtkhdf`, `report.json`, `foehncraft-tables.toml`
+and `mesh-evidence.json`. The tables hold an `[[mrf]]` table for a rotor
+whose interfaces are all imprinted, a `[[sliding]]` table for one with
+sliding interfaces, and a line per interface; copy them into the case.
+
+A whole turbine of tens of millions of cells connects in a few minutes
+with about 10 GB of memory. With all interfaces imprinted it is one
+conformal mesh for a steady `[[mrf]]` run; with the rotor's interfaces
+`sliding` (the casing to the vanes stays imprinted) it is the mesh of a
+transient `[[sliding]]` run. FoehnCraft's memory model (about 2 kB per
+interior face) says what a run needs before it starts:
+`foehn flow case.toml --check` prints the estimate without running.
+
+
+<a id="finned-pipe-cht"></a>
+## 242. Mesh a finned pipe with water, metal and air, and solve it
+
+One call writes the blocks and the FoehnCraft case, a second one the mesh:
+
+```
+cd examples/gallery/block/finned-pipe
+kofl call block.template --input template.json   # pipe.json, case-skeleton.toml
+kofl mesh pipe.json pipe-mesh                    # 165,168 cells in about 2 s
+foehn flow case.toml --check
+foehn flow case.toml --out result
+```
+
+`case.toml` is `case-skeleton.toml` with its `TODO` lines filled in and
+the usual settings for a steady case of this kind added:
+
+- `[turbulence]` k-ω SST with the automatic wall treatment: the water is
+  turbulent (Re 8,000), and so is the wake of the air.
+- `[solver] algorithm = "coupled"`, started from rest, with first-order
+  convection of momentum (`scheme = "upwind"`). Second order
+  (`linear-upwind`) does not settle on this mesh: the residuals grow again
+  and the heat balance does not close, most likely because the wake behind
+  the pipe sheds vortices, which a steady run cannot follow. First order
+  smears the flow, so take the heat flow as a first estimate.
+- `[solver.energy] relaxation = 1.0`, `tolerance = 1e-10`, `max_iter = 300`.
+  With the default relaxation of 0.9 the metal, which holds far more heat
+  than the air, warms too slowly: a run may call itself converged while
+  30 times more heat enters the metal than leaves it.
+
+**Check the heat first.** In the log's block "Energy balance, first law:
+domain", `interface-metal into metal` (from the air) and
+`interface-water-metal into water` are the same number, or the
+temperature is not finished (ENE007 says so too).
+
+**Change it.** Sizes, fins and air box are in `template.json`: give `fins`
+a list to size each fin on its own, `refine` 0.5 or 1.5 for a mesh study
+([template](../block-mesher.md#finned-pipe)). The mesh file, the zones and
+the patches keep their names, so `case.toml` stays as it is, but for the
+water's `mass_flow` when the bore changes. The solved case with its
+numbers: [gallery 242](../gallery/block.md#finned-pipe).
+
+<a id="tee-proposed"></a>
+## 293. Block a round T-junction from its STL
+
+Give the two or three ends their roles (`patch.propose` and
+`patch.set_role`, or in MurmelCraft); of a half model the cut face has the
+role `symmetry`. Then:
+
+```
+kofl mesh tee.stl plan --mesher block --plan --settings settings.json
+kofl mesh plan/blocks.json tee-mesh --confirm
+```
+
+```json
+{"format": "koflcraft.mesh-settings", "format_version": 2,
+ "mesher": {"sweep": {"cells_around": 32}},
+ "layers": {"first_height": 1.2, "growth": 1.2}}
+```
+
+- **Look at `plan/blocks.svg` first.** The line must read *round T blocked
+  by the junction template* and *good*. If it lists pipes and a junction
+  instead, the part is no round T: a step, a taper, an oblique branch or
+  square pipes. Use `--mesher auto` for it.
+- **Cells.** `cells_around` goes round the main pipe; the branch gets as
+  many. The cells along the pipes are as long as those round the main pipe.
+- **Wall.** `first_height` is the height of the wall cell, `growth` the
+  growth towards the core; the two set the number of cells across.
+- **In FoehnCraft** use `[solver] algorithm = "coupled"`. The junction of
+  [gallery 293](../gallery/block.md#tee-proposed) did not converge in 1,000
+  iterations without it and converged in 198 with it.
+
+[Gallery 293](../gallery/block.md#tee-proposed)

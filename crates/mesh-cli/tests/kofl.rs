@@ -69,10 +69,12 @@ fn kofl_in(dir: &std::path::Path, args: &[&str]) -> (bool, Value) {
         .args(args)
         .output()
         .unwrap();
-    (
-        out.status.success(),
-        serde_json::from_slice(&out.stdout).unwrap_or(Value::Null),
-    )
+    // a call that fails writes its error to the other stream: a test
+    // that expected success then shows why it did not get it
+    let value = serde_json::from_slice(&out.stdout)
+        .or_else(|_| serde_json::from_slice(&out.stderr))
+        .unwrap_or(Value::Null);
+    (out.status.success(), value)
 }
 
 fn fresh(name: &str) -> std::path::PathBuf {
@@ -265,12 +267,16 @@ fn estimates_match_the_built_cell_counts() {
             assert!(actual > predicted, "{actual} {predicted}");
         } else {
             // Polyhedral: cells split at reentrant edges or where they
-            // break the solver rules come after the estimate (38 on the
+            // break the solver rules come after the estimate (29 on the
             // elbow at the default level: 26 until CORE-09 made a tangled
-            // cell break the rules, the other 12 come from splitting
-            // those); the basis must say so.
+            // cell break the rules, 12 more from splitting those, one
+            // more since the scaffold refuses interior points inside the
+            // smallest sphere through a wall triangle, and 10 fewer since
+            // the interior beside the wall stands closer to the wall's
+            // own points and fewer cells are tangled); the basis must
+            // say so.
             assert!(basis.contains("solver rules"), "{basis}");
-            assert_eq!(actual, predicted + 38, "{args:?}");
+            assert_eq!(actual, predicted + 29, "{args:?}");
         }
     }
     let (ok, _) = kofl_in(&dir, &["--check", "check", "m.json"]);
@@ -551,6 +557,279 @@ fn block_stl_walls_mesh_from_the_command_line() {
     assert!(!ok);
     let m = e["diagnostics"][0]["message"].as_str().unwrap();
     assert!(m.contains("no patch walls") && m.contains("wall"), "{e}");
+}
+
+/// Invariant (BS-42, format 1.3): the recipes of the blocking editor go
+/// in and out through `kofl call` (a corner tied to the STL wall, an edge
+/// way with a must-pass point, a block name), `block.list` shows them, the
+/// file says 1.3 while it holds one, `kofl mesh` grids it to the same mesh
+/// as the file without them, and with the last one cleared the file is
+/// byte for byte the 1.0 file it came from. Breaks if the grid starts to
+/// read a recipe, if a tool writes 1.3 for a plain file (older builds and
+/// MurmelCraft's pin could no longer read it), or if clearing leaves
+/// traces; the crate tests work in memory and never write a file.
+#[test]
+fn block_recipes_round_trip_through_kofl() {
+    let dir = fresh("block-recipes");
+    let write = |name: &str, v: Value| std::fs::write(dir.join(name), v.to_string()).unwrap();
+    let call = |name: &str, id: &str, v: Value| {
+        write(name, v);
+        kofl_in(&dir, &["call", id, "--input", name])
+    };
+    let (ok, e) = call(
+        "t.json",
+        "block.template",
+        serde_json::json!({"config": {"template": "pipe_ogrid", "radius": 0.05, "length": 0.2,
+            "core_cells": 4, "radial_cells": 3, "axial_cells": 3}, "output": "cyl.json"}),
+    );
+    assert!(ok, "{e}");
+    // the pipe wall as 64 x 8 facets in the solid `wall`
+    let (r, l, around, along) = (0.05, 0.2, 64, 8);
+    let p = |i: usize, j: usize| {
+        let a = std::f64::consts::TAU * (i % around) as f64 / around as f64;
+        [l * j as f64 / along as f64, r * a.cos(), r * a.sin()]
+    };
+    let mut stl = String::from("solid wall\n");
+    for j in 0..along {
+        for i in 0..around {
+            for t in [
+                [p(i, j), p(i + 1, j), p(i + 1, j + 1)],
+                [p(i, j), p(i + 1, j + 1), p(i, j + 1)],
+            ] {
+                stl.push_str("facet normal 0 0 0\nouter loop\n");
+                for v in t {
+                    stl.push_str(&format!("vertex {} {} {}\n", v[0], v[1], v[2]));
+                }
+                stl.push_str("endloop\nendfacet\n");
+            }
+        }
+    }
+    stl.push_str("endsolid wall\n");
+    std::fs::write(dir.join("pipe.stl"), stl).unwrap();
+    let topo: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("cyl.json")).unwrap()).unwrap();
+    let wall = topo["surfaces"][0]["name"].as_str().unwrap().to_string();
+    let (ok, e) = call(
+        "s.json",
+        "block.set_surface",
+        serde_json::json!({"topology": "cyl.json", "output": "plain.json", "name": wall,
+            "shape": {"kind": "stl", "file": "pipe.stl", "patches": ["wall"]}, "patch": "walls"}),
+    );
+    assert!(ok, "{e}");
+    let plain = std::fs::read(dir.join("plain.json")).unwrap();
+    let face = serde_json::from_slice::<Value>(&plain).unwrap()["surfaces"][0]["faces"][0].clone();
+    let (a, b) = (face[0].as_u64().unwrap(), face[1].as_u64().unwrap());
+    let (ok, e) = call(
+        "1.json",
+        "block.set_tie",
+        serde_json::json!({"topology": "plain.json", "output": "r1.json", "vertex": a,
+            "tie": {"on": "wall", "surface": wall}}),
+    );
+    assert!(ok, "{e}");
+    let (ok, e) = call(
+        "2.json",
+        "block.set_edge_way",
+        serde_json::json!({"topology": "r1.json", "output": "r2.json", "edge": [b, a],
+            "way": {"kind": "shortest", "surface": wall}, "must_pass": [[0.0, 0.05, 0.0]]}),
+    );
+    assert!(ok, "{e}");
+    let (ok, e) = call(
+        "3.json",
+        "block.set_block_name",
+        serde_json::json!({"topology": "r2.json", "output": "r3.json", "block": 0, "name": "core"}),
+    );
+    assert!(ok, "{e}");
+    let r3: Value = serde_json::from_slice(&std::fs::read(dir.join("r3.json")).unwrap()).unwrap();
+    assert_eq!(r3["format_version"], "1.3");
+    assert_eq!(r3["ties"][a.to_string()]["on"], "wall", "{r3}");
+    assert_eq!(r3["blocks"][0]["name"], "core");
+    let (ok, listed) = call(
+        "l.json",
+        "block.list",
+        serde_json::json!({"topology": "r3.json"}),
+    );
+    assert!(ok, "{listed}");
+    assert_eq!(listed["result"]["ties"][0]["vertex"], a);
+    assert_eq!(listed["result"]["ties"][0]["surface"], wall);
+    let routed: Vec<&Value> = listed["result"]["edges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|x| x.get("way").is_some())
+        .collect();
+    assert_eq!(routed.len(), 1);
+    assert_eq!(
+        routed[0]["must_pass"],
+        serde_json::json!([[0.0, 0.05, 0.0]])
+    );
+    assert_eq!(listed["result"]["blocks"][0]["name"], "core");
+    // the grid reads no recipe: the same mesh from both files
+    let (ok, m0) = kofl_in(&dir, &["mesh", "plain.json", "mesh0"]);
+    assert!(ok, "{m0}");
+    let (ok, m1) = kofl_in(&dir, &["mesh", "r3.json", "mesh1"]);
+    assert!(ok, "{m1}");
+    let mesh = |d: &str| std::fs::read(dir.join(d).join("foehncraft.vtkhdf")).unwrap();
+    assert!(
+        mesh("mesh0") == mesh("mesh1"),
+        "the recipes changed the mesh"
+    );
+    for key in ["cells", "min_scaled_jacobian", "summary"] {
+        assert_eq!(m0["report"][key], m1["report"][key], "{key}");
+    }
+    // cleared again: the 1.0 file it came from, byte for byte
+    let (ok, e) = call(
+        "4.json",
+        "block.set_tie",
+        serde_json::json!({"topology": "r3.json", "output": "c1.json", "vertex": a}),
+    );
+    assert!(ok, "{e}");
+    let (ok, e) = call(
+        "5.json",
+        "block.set_edge_way",
+        serde_json::json!({"topology": "c1.json", "output": "c2.json", "edge": [a, b]}),
+    );
+    assert!(ok, "{e}");
+    let (ok, e) = call(
+        "6.json",
+        "block.set_block_name",
+        serde_json::json!({"topology": "c2.json", "output": "c3.json", "block": 0}),
+    );
+    assert!(ok, "{e}");
+    let cleared = std::fs::read(dir.join("c3.json")).unwrap();
+    assert!(cleared == plain, "{}", String::from_utf8_lossy(&cleared));
+}
+
+/// Invariant (BS-38, MurmelCraft BE-26): two unit cubes written side by
+/// side with their own corners are welded at a face through `kofl`: the
+/// four welded vertices go, the face is shared and leaves the patch, and
+/// the welded topology meshes as one block-structured grid of both cubes
+/// whose report shows no tangled cell. Breaks if the tool is not
+/// registered, if a face brought together stays on its patch (the check
+/// refuses the output and no file is written), or if the two blocks do
+/// not share their face nodes in the grid (twice the cells' faces there).
+#[test]
+fn two_blocks_are_welded_at_a_face_through_kofl() {
+    let dir = fresh("block-weld");
+    let cube = |x0: f64| -> Vec<[f64; 3]> {
+        vec![
+            [x0, 0.0, 0.0],
+            [x0 + 1.0, 0.0, 0.0],
+            [x0 + 1.0, 1.0, 0.0],
+            [x0, 1.0, 0.0],
+            [x0, 0.0, 1.0],
+            [x0 + 1.0, 0.0, 1.0],
+            [x0 + 1.0, 1.0, 1.0],
+            [x0, 1.0, 1.0],
+        ]
+    };
+    let faces = |o: usize| -> Vec<[usize; 4]> {
+        // the six faces of a block of corners o..o + 8, each wound outwards
+        vec![
+            [o, o + 3, o + 2, o + 1],
+            [o + 4, o + 5, o + 6, o + 7],
+            [o, o + 1, o + 5, o + 4],
+            [o + 1, o + 2, o + 6, o + 5],
+            [o + 2, o + 3, o + 7, o + 6],
+            [o + 3, o, o + 4, o + 7],
+        ]
+    };
+    let mut vertices = cube(0.0);
+    vertices.extend(cube(1.0));
+    let mut walls = faces(0);
+    walls.extend(faces(8));
+    let topo = serde_json::json!({
+        "format": "koflcraft.block-topology",
+        "format_version": "1.0",
+        "vertices": vertices,
+        "blocks": [
+            {"vertices": [0, 1, 2, 3, 4, 5, 6, 7], "cells": [4, 4, 4]},
+            {"vertices": [8, 9, 10, 11, 12, 13, 14, 15], "cells": [4, 4, 4]}
+        ],
+        "patches": [{"name": "walls", "role": "wall", "faces": walls}]
+    });
+    std::fs::write(dir.join("two.json"), topo.to_string()).unwrap();
+    std::fs::write(
+        dir.join("weld.json"),
+        serde_json::json!({"topology": "two.json", "output": "one.json",
+            "pairs": [[8, 1], [11, 2], [12, 5], [15, 6]]})
+        .to_string(),
+    )
+    .unwrap();
+    let (ok, e) = kofl_in(
+        &dir,
+        &["call", "block.weld_vertices", "--input", "weld.json"],
+    );
+    assert!(ok, "{e}");
+    let one: Value = serde_json::from_slice(&std::fs::read(dir.join("one.json")).unwrap()).unwrap();
+    assert_eq!(one["vertices"].as_array().unwrap().len(), 12);
+    assert_eq!(
+        one["blocks"][1]["vertices"],
+        serde_json::json!([1, 8, 9, 2, 5, 10, 11, 6])
+    );
+    assert_eq!(one["patches"][0]["faces"].as_array().unwrap().len(), 10);
+    let (ok, m) = kofl_in(&dir, &["mesh", "one.json", "mesh"]);
+    assert!(ok, "{m}");
+    assert_eq!(m["report"]["cells"], serde_json::json!(128), "{m}");
+    let jacobian = m["report"]["min_scaled_jacobian"].as_f64().unwrap();
+    assert!(jacobian > 0.99, "min scaled Jacobian {jacobian}");
+}
+
+/// Invariant (BS-40, MurmelCraft BE-35): `block.set_faces` moves a block
+/// face given in any winding from its patch onto a new patch, wound as
+/// the block has it, refuses a face of no block without writing a file,
+/// and the result meshes with both patches. Breaks if the tool is not
+/// registered, if the face stays on its old patch too (the check refuses a
+/// face named twice), or if a wrong face is quietly accepted.
+#[test]
+fn a_face_is_set_on_a_new_patch_through_kofl() {
+    let dir = fresh("block-set-faces");
+    let walls = [
+        [0, 3, 2, 1],
+        [4, 5, 6, 7],
+        [0, 1, 5, 4],
+        [1, 2, 6, 5],
+        [2, 3, 7, 6],
+        [3, 0, 4, 7],
+    ];
+    let topo = serde_json::json!({
+        "format": "koflcraft.block-topology",
+        "format_version": "1.0",
+        "vertices": [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0],
+                     [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]],
+        "blocks": [{"vertices": [0, 1, 2, 3, 4, 5, 6, 7], "cells": [4, 4, 4]}],
+        "patches": [{"name": "walls", "role": "wall", "faces": walls}]
+    });
+    std::fs::write(dir.join("cube.json"), topo.to_string()).unwrap();
+    let set = |name: &str, faces: Value, output: &str| {
+        std::fs::write(
+            dir.join(name),
+            serde_json::json!({"topology": "cube.json", "output": output,
+                "faces": faces, "patch": "open", "role": "outlet"})
+            .to_string(),
+        )
+        .unwrap();
+        kofl_in(&dir, &["call", "block.set_faces", "--input", name])
+    };
+    let (ok, e) = set(
+        "bad.json",
+        serde_json::json!([[0, 1, 2, 4]]),
+        "bad-out.json",
+    );
+    assert!(!ok, "{e}");
+    assert!(!dir.join("bad-out.json").exists());
+    let (ok, e) = set("top.json", serde_json::json!([[7, 6, 5, 4]]), "open.json");
+    assert!(ok, "{e}");
+    let open: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("open.json")).unwrap()).unwrap();
+    let patches = open["patches"].as_array().unwrap();
+    assert_eq!(patches.len(), 2, "{open}");
+    assert_eq!(patches[0]["faces"].as_array().unwrap().len(), 5);
+    assert_eq!(patches[1]["name"], "open");
+    assert_eq!(patches[1]["role"], "outlet");
+    assert_eq!(patches[1]["faces"], serde_json::json!([[4, 5, 6, 7]]));
+    let (ok, m) = kofl_in(&dir, &["mesh", "open.json", "mesh"]);
+    assert!(ok, "{m}");
+    assert_eq!(m["report"]["cells"], serde_json::json!(64), "{m}");
 }
 
 /// Invariant (BS-04, AG-13): the block edit tools chain through files from
@@ -928,7 +1207,7 @@ fn a_periodic_pair_is_set_written_to_the_case_and_refused_by_the_mesher() {
     );
     let block = case.split("[boundary.zmin]\n").nth(1).unwrap();
     assert!(
-        block.starts_with("type = \"periodic\"\npartner = \"zmax\"\ntranslation = [0.000000e0, 0.000000e0, 1.000000e0]"),
+        block.starts_with("type = \"periodic\"\npartner = \"zmax\"\ntranslation = [0.000000e0, 0.000000e0, 1.000000e-3]"),
         "{case}"
     );
     let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
@@ -1427,6 +1706,97 @@ fn a_coarse_round_pipe_retries_its_wall_and_settings_keep_the_tolerance() {
     let (a, b) = (evidence("m1"), evidence("m2"));
     assert_eq!(a["summary"]["cells"], b["summary"]["cells"]);
     assert_eq!(a["file_hash"], b["file_hash"]);
+}
+
+/// A straight duct whose cross-section is a triangle with the base 1 and
+/// the angle `apex_deg` opposite it, `length` long, as ASCII STL with the
+/// solids `inlet`, `outlet` and `wall`; with its volume.
+fn wedge_duct_stl(apex_deg: f64, length: f64) -> (String, f64) {
+    let h = 0.5 / (apex_deg.to_radians() / 2.0).tan();
+    let corner = [[-0.5, 0.0], [0.5, 0.0], [0.0, h]];
+    let at = |k: usize, z: f64| [corner[k % 3][0], corner[k % 3][1], z];
+    let solid = |name: &str, triangles: &[[[f64; 3]; 3]]| {
+        let mut s = format!("solid {name}\n");
+        for t in triangles {
+            s += "facet normal 0 0 0\nouter loop\n";
+            for p in t {
+                s += &format!("vertex {:e} {:e} {:e}\n", p[0], p[1], p[2]);
+            }
+            s += "endloop\nendfacet\n";
+        }
+        s + &format!("endsolid {name}\n")
+    };
+    let mut wall = Vec::new();
+    for k in 0..3 {
+        wall.push([at(k, 0.0), at(k + 1, 0.0), at(k + 1, length)]);
+        wall.push([at(k, 0.0), at(k + 1, length), at(k, length)]);
+    }
+    let stl = solid("inlet", &[[at(0, 0.0), at(2, 0.0), at(1, 0.0)]])
+        + &solid("outlet", &[[at(0, length), at(1, length), at(2, length)]])
+        + &solid("wall", &wall);
+    (stl, 0.5 * h * length)
+}
+
+/// Keep rule (SW-18). Invariant (PRI-02, CORE-09): a duct with an edge of
+/// 40° between two of its walls is meshed with wall layers: at the tip of
+/// a sharp wedge of fluid the layers take the share of the height their
+/// neighbours on the wall take, not none. The gap in front of a wall
+/// point on such an edge reads zero (the other wall begins at the point,
+/// and walls that face each other at 45° or less count as opposite), and
+/// a layer height squeezed to a share of that gap is no height: the
+/// layer cells along the edge were flat, and the build ended with
+/// "804 of 12092 cells fail the solver rules (pyramids 600, turned away
+/// 408)". The closed valve of the STEP assemblies shows the same at the
+/// rim where its plug lies on the seat, in a run of half a minute; no
+/// other fast test has two walls at less than 45°.
+#[test]
+fn a_duct_with_a_sharp_edge_keeps_its_wall_layers_at_the_edge() {
+    sharp_duct_is_meshed("sharp-edge", 40.0);
+}
+
+/// Mesh a duct whose section is a wedge with the given angle at its apex
+/// and check it: no inverted face, no tangled cell, the volume of the
+/// wedge, and a ring of every wall layer on the inlet.
+fn sharp_duct_is_meshed(name: &str, apex_deg: f64) {
+    let dir = fresh(name);
+    let (stl, volume) = wedge_duct_stl(apex_deg, 0.5);
+    std::fs::write(dir.join("wedge.stl"), stl).unwrap();
+    let (ok, e) = kofl_in(&dir, &["mesh", "wedge.stl", "out", "--units", "m"]);
+    assert!(ok, "{apex_deg}°: {e}");
+    let read = |file: &str| -> Value {
+        serde_json::from_slice(&std::fs::read(dir.join("out").join(file)).unwrap()).unwrap()
+    };
+    let s = &read("mesh-evidence.json")["summary"];
+    assert_eq!(s["inverted_faces"], 0, "{s}");
+    assert_eq!(s["tangled_cells"], 0, "{s}");
+    let built = s["total_volume"].as_f64().unwrap();
+    assert!((built / volume - 1.0).abs() < 1e-6, "{built} {volume}");
+    // every layer covers a ring of the inlet, down into the sharp corner
+    let report = read("report.json");
+    assert!(report["layer_polyhedra"].as_u64().unwrap() > 0, "{report}");
+    let rings = report["port_areas_by_layer"]["inlet"].as_array().unwrap();
+    assert!(rings.len() > 1, "{rings:?}");
+    assert!(rings.iter().all(|a| a.as_f64().unwrap() > 0.0), "{rings:?}");
+}
+
+/// Keep rule (SW-18). Invariant (PRI-02, CORE-09): a duct is meshed
+/// whatever the angle between two of its walls: here 43°, just under the
+/// 45° up to which two walls count as a gap, and 30°. Along such an edge
+/// the wall is meshed down to the gap, and three things must hold at the
+/// inlet and the outlet: their rims are cut as fine as the wall beside
+/// them (an even rim met the fine wall with one long piece, and the wall
+/// recovery of the inner mesh ended with "it needs more than 50000 extra
+/// points"), the layers on the rim give way with the wall (they ran into
+/// each other: "layer 2 front: surface collision ... near the tip on the
+/// inlet"), and the wall beside the rim slides along with it. Every duct
+/// from 40.01° to 45° failed, and the one at 30°, while 40° and 46°
+/// meshed: the test of 40° above passed by the luck of its inner mesh.
+/// The unit tests name each rule on a surface built by hand; only these
+/// two runs take a duct through the whole build.
+#[test]
+fn a_duct_is_meshed_whatever_the_angle_of_its_sharp_edge() {
+    sharp_duct_is_meshed("sharp-edge-43", 43.0);
+    sharp_duct_is_meshed("sharp-edge-30", 30.0);
 }
 
 /// Keep rule (SW-18). Invariant (MOT-09, MOT-11, AG-12, AG-15): the motion

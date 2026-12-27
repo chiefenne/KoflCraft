@@ -4,7 +4,9 @@
 convex or not ([mesh.md](mesh.md)). The importer uses the facet vertex
 order to determine winding, welds vertices with exactly identical
 coordinates, and checks shell connectivity, winding and positive signed
-volume. This page describes the patch names an STL brings, the size
+volume. The numbers of an STL are millimetres unless `--units`, the settings or
+the file say another unit, and the mesh is written in metres
+([mesh.md](mesh.md#units)). This page describes the patch names an STL brings, the size
 sources and the `patch.*` tools that name the boundary.
 
 The convex STL mesher of milestone M2 (`generate-stl`, `inspect-stl`, the
@@ -43,7 +45,7 @@ The convex STL mesher also had sizes derived from the STL (curvature, gap and fe
 
 ## Boundary patches
 
-The `patch.*` tools (BC-01, BC-02) name the boundary faces after import, so an agent or a person can define the patches of a FoehnCraft case without editing the STL. They work on any closed shell, convex or not. Each call reads the STL and a patch map, applies one operation and writes a **new** patch map (`koflcraft.patch-map` 1.0, or 1.1 when it holds a [periodic pair](#periodic-pairs)): the STL's SHA-256, the facet count, the patches with `name`, `role`, an optional `source_name` and, for a periodic patch, `periodic`, and `facet_patch`, the patch index of every facet in file order. Every read checks that the map belongs to the STL and gives every facet exactly one patch with a unique name (BC-06). Names are FoehnCraft boundary names (1 to 64 ASCII letters, digits, `_`, `-`), so MSH 4.1, the FoehnCraft VTU and OpenFOAM carry the same names.
+The `patch.*` tools (BC-01, BC-02) name the boundary faces after import, so an agent or a person can define the patches of a FoehnCraft case without editing the STL. They work on any closed shell, convex or not. Each call reads the STL and a patch map, applies one operation and writes a **new** patch map (`koflcraft.patch-map` 1.0, 1.1 when it holds a [periodic pair](#periodic-pairs), or 1.2 when it belongs to a STEP file at another [resolution](mesh.md#step-files) than the normal one): the STL's SHA-256, the facet count, the patches with `name`, `role`, an optional `source_name` and, for a periodic patch, `periodic`, and `facet_patch`, the patch index of every facet in file order. Every read checks that the map belongs to the STL and gives every facet exactly one patch with a unique name (BC-06). Names are FoehnCraft boundary names (1 to 64 ASCII letters, digits, `_`, `-`), so MSH 4.1, the FoehnCraft VTU and OpenFOAM carry the same names.
 
 | Tool | What it does |
 |---|---|
@@ -97,7 +99,7 @@ The floor gets `"periodic": {"partner": "ceiling", "motion": {"translation": [0,
 
 Setting another role on a paired patch ends the pair, and so does a selection or merge that changes one of its patches or a split of one: the other side, and the pieces of a split, get the role unspecified, and the result lists them in `change.unpaired`. A rename keeps the pair.
 
-`bc.skeleton` writes `type = "periodic"` with the partner on both patches and the motion on the first of the two in the map only, as FoehnCraft takes it from one side: a translation as `translation = [...]`, and a turn as `rotation_origin`, `rotation_axis` and `rotation_angle` (degrees, right-handed), every number to its last digit, because FoehnCraft matches the turned faces within 1e-6 of their size (FC-13). FoehnCraft pairs a turn for steady laminar flow and passive scalars so far, and refuses a sector that reaches its axis (its cell at the axis corner would be its own neighbour across the pair: mesh the whole part instead). `kofl mesh --mesher block --plan` carries the pair into the proposed blocks, whose grid matches the two faces node for node ([block-mesher.md](block-mesher.md#periodic-pairs)). The other meshers of a surface and the motion bundle refuse periodic patches, because they do not make faces that match across the pair; give the cut faces the role symmetry to mesh the sector with mirror planes.
+`bc.skeleton` writes `type = "periodic"` with the partner on both patches and the motion on the first of the two in the map only, as FoehnCraft takes it from one side: a translation as `translation = [...]`, and a turn as `rotation_origin`, `rotation_axis` and `rotation_angle` (degrees, right-handed), every number to its last digit, because FoehnCraft matches the turned faces within 1e-6 of their size (FC-13). Like the mesh, the translation and the origin are in metres: `units` names the unit of the surface, millimetres when nothing says one ([mesh.md](mesh.md#units)); give `"units": "m"` for a mesh made with settings of version 1. FoehnCraft pairs a turn for steady laminar flow and passive scalars so far, and refuses a sector that reaches its axis (its cell at the axis corner would be its own neighbour across the pair: mesh the whole part instead). `kofl mesh --mesher block --plan` carries the pair into the proposed blocks, whose grid matches the two faces node for node ([block-mesher.md](block-mesher.md#periodic-pairs)). The other meshers of a surface and the motion bundle refuse periodic patches, because they do not make faces that match across the pair; give the cut faces the role symmetry to mesh the sector with mirror planes.
 
 ## MCP
 

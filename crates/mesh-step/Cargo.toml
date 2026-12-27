@@ -5,7 +5,12 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+[features]
+# the resolution as a part of a file or a tool call
+serde = ["dep:serde"]
+
 [dependencies]
+serde = { workspace = true, optional = true }
 step-io.workspace = true
 
 [dev-dependencies]

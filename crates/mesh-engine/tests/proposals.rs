@@ -318,6 +318,123 @@ fn the_cut_faces_of_a_vaned_wheel_passage_are_proposed_as_a_periodic_pair() {
     assert!(!p.sector.as_ref().unwrap().paired);
 }
 
+/// Keep rule (SW-18). Invariant (BC-03, BS-32): one passage of a radial
+/// wheel, whose flow leaves outward through the rim (a piece of a cylinder
+/// about the wheel's axis, no plane), gets that rim as an opening for the
+/// engineer to name: `opening_1`, without a role, beside the inlet plane
+/// `zmin`. The rim is told from the hub and the shroud, which also run
+/// from one cut face to the other, by the vane: it stands on the hub and
+/// the shroud and touches no opening. Breaks if a face that is no plane
+/// stays a wall (the state before this test: the rim in `walls`, a
+/// passage with an inlet and no outlet to name), or if every face from
+/// cut to cut becomes an opening (the hub and the shroud then need a
+/// role, here and on the axial passage, whose test above keeps its two
+/// plane openings alone). No other test has an opening that is no plane.
+#[test]
+fn the_rim_of_a_radial_wheel_passage_is_proposed_as_an_opening() {
+    let p = proposal_of(&ducts::radial_vaned_sector());
+    assert_eq!(
+        names(&p),
+        [
+            ("opening_1", PatchRole::Unspecified),
+            ("zmin", PatchRole::Unspecified),
+            ("periodic_1", PatchRole::Periodic),
+            ("periodic_2", PatchRole::Periodic),
+            ("walls", PatchRole::Wall)
+        ]
+    );
+    assert_eq!(p.needs_role, ["opening_1", "zmin"]);
+    assert!(p.sector.as_ref().expect("a passage").paired);
+    // the opening is the rim: the cylinder of radius 4.5 about the z axis
+    let rim: Vec<_> = p
+        .regions
+        .iter()
+        .filter(|r| r.patch == "opening_1")
+        .collect();
+    assert_eq!(rim.len(), 1);
+    assert_eq!(rim[0].kind, Kind::Cylinder);
+    assert!((rim[0].radius.unwrap() - 4.5).abs() < 1e-9);
+    assert_eq!(rim[0].suggestion, Suggestion::Opening);
+}
+
+/// Keep rule (SW-18). Invariant (BC-03, BC-04, BS-32): the two cut faces
+/// of one passage of a wheel whose vane is swept back by 45°, curved
+/// faces that follow the vane and are no planes, are proposed as
+/// `periodic_1` and `periodic_2`, a periodic pair: the second is the
+/// first turned by 45° about the wheel's axis, which is found to 1e-9
+/// (the grid's two cut faces are closed onto each other by that turn),
+/// and the rim stays the opening it is on the unswept wheel. Breaks if
+/// only planes are paired (the state before this test: both faces in
+/// `walls`, no passage), or if the axis is the one fitted to the walls'
+/// facet normals and is not turned onto the faces themselves (5e-4 off).
+/// The same part with its second cut face waved round the axis by up to
+/// 0.05 rad (hub, shroud, rim and inlet stay the surfaces they are, the
+/// first cut face stays where it is) has two curved faces of which
+/// neither is the other turned: it gets no pair, which breaks if any two
+/// faces that look away from each other with a vane between them count.
+/// No other test has cut faces that are no planes.
+#[test]
+fn the_curved_cut_faces_of_a_swept_vane_passage_are_proposed_as_a_periodic_pair() {
+    let d = ducts::swept_vaned_sector(45.0);
+    let p = proposal_of(&d);
+    assert_eq!(
+        names(&p),
+        [
+            ("opening_1", PatchRole::Unspecified),
+            ("zmin", PatchRole::Unspecified),
+            ("periodic_1", PatchRole::Periodic),
+            ("periodic_2", PatchRole::Periodic),
+            ("walls", PatchRole::Wall)
+        ]
+    );
+    assert_eq!(p.needs_role, ["opening_1", "zmin"]);
+    let sector = p.sector.as_ref().expect("a passage");
+    assert!(sector.paired);
+    assert!((sector.angle_deg - 45.0).abs() < 1e-9 && sector.count == 8);
+    assert_eq!(sector.patches, ["periodic_1", "periodic_2"]);
+    // the cut faces are no planes
+    for r in p.regions.iter().filter(|r| r.patch.starts_with("periodic")) {
+        assert_ne!(r.kind, Kind::Plane, "{}", r.patch);
+    }
+    let first = &p.map.patches[2].periodic.as_ref().expect("the pair");
+    assert_eq!(first.partner, "periodic_2");
+    match first.motion {
+        mesh_io::handoff::Motion::Rotation {
+            point,
+            axis,
+            angle_deg,
+        } => {
+            assert!((angle_deg - 45.0).abs() < 1e-9, "{angle_deg}");
+            assert!(axis[2] > 1.0 - 1e-12, "{axis:?}");
+            assert!(axis[0].hypot(axis[1]) < 1e-9, "{axis:?}");
+            assert!(point[0].hypot(point[1]) < 1e-9, "{point:?}");
+        }
+        ref m => panic!("not a turn: {m:?}"),
+    }
+    // waved, the second face is no turned copy of the first: every point
+    // is turned about the axis by a wave along the radius, the more the
+    // nearer it lies to the second cut face (its angle on the unswept
+    // part, whose points come in the same order)
+    let flat = ducts::swept_vaned_sector(0.0);
+    let mut waved = d;
+    for (q, f) in waved.vertices.iter_mut().zip(&flat.vertices) {
+        let (r, at) = (f.x.hypot(f.y), f.y.atan2(f.x));
+        let wave = (4.0 * std::f64::consts::TAU * (r - 1.0) / 3.5).sin();
+        let by = 0.02 * wave * (at / std::f64::consts::FRAC_PI_4).powi(2);
+        (q.x, q.y) = (
+            by.cos() * q.x - by.sin() * q.y,
+            by.sin() * q.x + by.cos() * q.y,
+        );
+    }
+    let p = proposal_of(&waved);
+    assert!(p.sector.is_none());
+    assert!(
+        names(&p)
+            .iter()
+            .all(|(_, role)| *role != PatchRole::Periodic)
+    );
+}
+
 /// A square duct of side 1 with a 90° bend of radius 1.5 between two legs
 /// of length 2, from the plane x = 0 to the plane y = 3.5.
 fn square_bend() -> ducts::Duct {
@@ -685,7 +802,9 @@ fn skeleton_names_types_and_leaves_values_to_foehncraft() {
     let s = PatchSurface::import(&stl, None).unwrap();
     let p = s.propose_patches(ProposalOptions::default()).unwrap();
     let (map, _) = mesh_engine::patches::set_role(&p.map, "opening_1", PatchRole::Inlet).unwrap();
-    let k = s.bc_skeleton(&map, "foehncraft.vtu").unwrap();
+    let k = s
+        .bc_skeleton(&map, "foehncraft.vtu", mesh_engine::Units::Millimetres)
+        .unwrap();
     assert_eq!(k.needs_role, ["opening_2"]);
     let case: toml::Table = toml::from_str(&k.text).unwrap();
     assert_eq!(case["case_format"].as_str(), Some("0.7"));
@@ -697,5 +816,8 @@ fn skeleton_names_types_and_leaves_values_to_foehncraft() {
     assert!(b["opening_2"].as_table().unwrap().is_empty());
     assert_eq!(b["walls"]["type"].as_str(), Some("wall"));
     assert!(k.text.contains("# TODO normal_velocity"));
-    assert!(s.bc_skeleton(&map, "").is_err());
+    assert!(
+        s.bc_skeleton(&map, "", mesh_engine::Units::Millimetres)
+            .is_err()
+    );
 }

@@ -8,6 +8,7 @@ Nothing yet.
 
 | Version | Milestone | Highlights |
 |---|---|---|
+| 1.0.0 (2026-12-24) | M5b first stages, B4 in work | STEP assemblies as one mesh of fluids and solids with shared contacts on the exact CAD faces, thin plates and tube walls as swept prisms, a table of regions; the flow space of metal parts found from their openings (`kofl flow`); automatic rough blocking of pipes, parts of revolution, sectors and vaned wheel passages with your confirm; several materials in block meshes and a finned pipe solved by FoehnCraft; periodic pairs; porous structures in housings; Fluent part meshes connected, ICEM CFD blockings imported; feature lines, heal checks and repairs; a bill of materials with every download. **From 1.0 on, every 1.x version reads the files that 1.0.0 reads.** |
 | 0.6.0 (2026-12-08) | Block-dominant meshing, block grids on CAD | Variational block grid as default (B0, B1), block nodes sliding on cylinders, STL walls and exact STEP faces with kept or relaxed edges (B2, `step.inspect`), a hand-made all-hexahedra template of a 4-valve engine head with ports (B3) and a 3.5x faster smoother; no tangled cells (CORE-09), walls of surfaces of revolution at every position (CORE-10); motion bundles from mesh files and STLs with an epoch planner (KE2), crank offset; rotor and stator zones (MD-01, MD-02, MD-05). |
 | 0.5.0 (2026-12-05) | Block-dominant meshing, engine meshes | Motion bundles for FoehnCraft's moving piston and valve flows: `kofl motion build` writes the meshes of one cycle for a body on a prescribed periodic path with a certificate per mesh, `kofl motion check` replays a bundle from its files, and `kofl motion transfer` hands a field over between two general polyhedral meshes with exact overlap volumes (KE0, KE1); the cell layers at the rim of a cut keep their thickness; the Mac programs are signed with an Apple Developer ID and notarized by Apple, so they start without Open Anyway. |
 | 0.4.0 (2026-12-01) | Block-dominant meshing, one command | One meshing command, `kofl mesh`, for STL files, MurmelCraft's surface file and block topologies, with hexahedra swept into pipes, a plan to change, several inlets and outlets, symmetry planes and opening layers; the old build commands and their code are removed; the shared Linux install into `/opt/foehncraft/KoflCraft` with chosen permissions. |
@@ -16,6 +17,717 @@ Nothing yet.
 | 0.3.0 (2026-11-28) | Block-dominant meshing, first steps | Region proposal (`regions.propose`: heat-method wall distance, flow potential, skeleton, regions) and sweep fill (`regions.fill`: swept O-grids of hexahedra joined conformally to polyhedra, MD-25; H-grid for rectangular ducts), with the elbow and the joined Manifold read back by FoehnCraft in the acceptance run; block T-junctions with a count solve, triangle and tet splits in 3D and a measured 3D trigger; ready-to-run programs for macOS, Linux and Windows on each release; README hero pictures. |
 | 0.2.0 (2026-11-27) | Galleries and install guide | Example gallery (eight block-mesher and eleven polyhedral entries), recipes and an application gallery (heat exchanger shell side, seven-tube furnace, three-element airfoil), every entry with its exact commands, checked numbers and a MurmelCraft picture; install guide for macOS, Linux and Windows. No change to the mesher, its file formats or its tools. |
 | 0.1.0 (2026-11-26) | M1 done, M2 to M5 and MB1 as prototypes | First release. Clipped Voronoi polyhedra in a box (M1, verified), convex STL meshing with size fields, geometry-derived sizes and boundary patch tools (M2), nonconvex ducts on a Rust scaffold with prism layers to the ports, named wall patches, flush openings, zero-thickness shells, polygon-prism layers and the solver rules of production codes (M3 to M5 prototypes), a block-structured mesher with templates (pipe, elbow, airfoil C-grid, multi-element airfoil), edit tools, elliptic smoothing and a layout optimiser (MB1), the blocked VTKHDF hand-off read by FoehnCraft and MurmelCraft, and one tool registry behind the CLI and the MCP server. **Every mesh checked before it is written; FoehnCraft reads every acceptance mesh back in CI; the seven-tube furnace (1.9 million cells) passes the solver rules.** |
+
+## 1.0.0 (2026-12-24) – from a CAD assembly to one mesh of fluids and solids
+
+**In one paragraph.** KoflCraft 1.0.0 meshes CAD assemblies. A STEP file
+with several parts becomes one mesh in which every fluid and every solid is
+a cell zone of its own and neighbours share the faces of their contact, with
+the walls on the exact CAD faces and thin plates and tube walls as swept
+prisms. The fluid does not have to be drawn: the flow space is found from
+the openings of the metal parts and kept in a readable file with a table of
+regions. Block grids no longer have to start from a template: for bent and
+stepped pipes, parts of revolution, their sectors, and passages of vaned
+wheels KoflCraft proposes the blocks, shows them and grids them after your
+confirm. Porous structures, connected part meshes from Fluent files, ICEM
+CFD blockings and a finned pipe from parameters are new as well. The files
+that MurmelCraft 1.0.0 writes for KoflCraft need this release.
+
+### Highlights
+
+- **STEP assemblies as one mesh**: `kofl mesh part.step out` makes a zone of
+  every solid and of every closed space between them. The shell and tube
+  heat exchanger of the fixtures (13 solids, water and air) has 15 zones and
+  63 shared contacts, and FoehnCraft reads the mesh as valid
+  ([recipe 254](docs/recipes/polyhedral.md)).
+- **Thin plates and tube walls as swept prisms**: three cells across the
+  thickness, joined face by face to the cells around them. The table of
+  regions (`domain.propose`) suggests where, with the reason.
+- **Flow spaces** (`kofl flow find`, `propose`, `check`): the space inside
+  metal parts, one per fluid, from openings that are found and ranked; gaps
+  between parts closed or kept one by one. `kofl mesh part.flow.toml out`
+  meshes the fluid alone or the fluids and solids together
+  ([recipes 253, 256 and 269](docs/recipes/polyhedral.md)).
+- **Automatic rough blocking** (`--mesher block --plan`, then `--confirm`):
+  blocks for ducts of any section, closed coils, sectors, half models and
+  whole parts of revolution, stepped chambers, and one passage of an axial
+  or a radial vaned wheel, written with matching periodic faces or as the
+  whole wheel ([recipes](docs/recipes/block.md)).
+- **Several materials in one block mesh**, with a **finned pipe** from
+  parameters and its FoehnCraft case
+  ([gallery 242](docs/gallery/block.md)).
+- **Porous structures** (`kofl porous`): TPMS lattices and honeycombs with
+  walls and cells that change across the part, joined into an STL or STEP
+  housing as one closed solid ([docs/porous.md](docs/porous.md)).
+- **Meshes from other programs**: `mesh.connect` joins Fluent part meshes,
+  with conformal, imprinted or sliding interfaces; `icem.import` takes over
+  an ICEM CFD blocking.
+- **Feature lines and heal**: the mesh follows the lines you keep, narrow
+  rings are resolved, blind gaps are capped, and every polyhedral run writes
+  a report ([docs/feature-lines.md](docs/feature-lines.md)).
+- **Shared crates** for STEP, flow spaces, feature lines, blockings and
+  porous structures, so MurmelCraft shows what KoflCraft meshes.
+
+### What 1.0 promises
+
+- Every 1.x version reads the files and settings that 1.0.0 reads and
+  writes. A file format may gain optional entries under a new minor version
+  of the format; an older KoflCraft refuses such a file.
+- Meshes are not frozen: cell counts and cell shapes may change from one
+  version to the next.
+- 1.0 is no claim that every feature is finished. The
+  [status page](docs/status.md) grades each one, and most are graded
+  *partial*: they work on the named test cases, with the gaps listed there.
+
+### Upgrading from 0.6
+
+- `kofl mesh` on a STEP file with several solids, or one solid with caps,
+  now meshes all of them with the fluids between them.
+- Block grids with a wall spacing change a little: the spacing now holds on
+  every grid line, and the two-sided law makes its end cells as long as
+  asked. The boundary faces of a cell on one patch are joined per flat side,
+  so face counts of polyhedral meshes change.
+- Meshes with settings from 0.6 can differ in their cell counts, because
+  wall recovery and the refinement beside coarse walls were corrected.
+- The MCP server asks for a person's approval only above much higher limits
+  (files of 1 GiB, 5,000,000 facets, 5,000,000 cells, 8 GiB of output).
+- The Kraxn files on the release no longer carry a version in their name.
+
+### Known limits
+
+- Contacts between parts are joined on planes, cylinders, cones and spheres
+  from a flow space file, and on planes and cylinders from a STEP file with
+  caps; not on tori and free-form faces. Parts that overlap are refused.
+- The heat exchanger is verified at coarse sizes; at the default sizes it
+  needs more than 15 GB of memory. The fluid inside swept tubes keeps more
+  steep cells than with polyhedral tube walls.
+- Rough blocking does not block junctions, chambers off the pipes' axis,
+  bodies in the flow or wheels with swept-back vanes; it lists them as not
+  blocked, with the reason. It takes STL and surface files, not STEP.
+- A porous structure is written as a solid; a mesh of it with its fluids is
+  not built.
+- ICEM blockings come over with straight edges, except those tied to a
+  curve.
+
+### All changes
+
+#### Several materials in one mesh (STEP assemblies, regions)
+
+- **Several materials in one block mesh.** Blocks of different `domain`s, water, metal and air for example, mesh into one conformal mesh whose zones share the faces of their contacts. The new `zones` of a block topology (version 1.2, tool `block.set_zone`) say whether each is a fluid, a solid or porous and name its material; the evidence (1.3) and the solver mesh carry both, and the report lists every contact with its area and names two fluids that touch.
+- **Contacts keep their shape.** The surfaces between two domains stay flat and round to rounding under every block grid algorithm. Before, the elliptic and the variational grid moved their nodes like nodes inside one material, up to 0.1 mm on a pipe wall of 2 mm. A spacing asked for at a contact now holds on every grid line that leaves it, and the variational grid treats a contact between a solid and a fluid as a wall of the fluid. Block meshes with one domain are as before.
+- **Finned pipe for conjugate heat transfer.** `block.template` has a new template `finned_pipe`: a piece of a pipe with fins, water inside and air across, as one mesh of hexahedra with the zones `water`, `metal` and `air` and periodic ends. The fins are equal ones by number or a list with an angle, a thickness and a length for each; `refine` makes the grids of a mesh study.
+- **FoehnCraft case for several materials.** `block.template` with `case`, and `bc.skeleton` with a `topology` in place of a surface, write the case with one region per zone, the periodic pairs and the patch types. Every physical value stays a `TODO` line. The note on an outlet's pressure now says that FoehnCraft reads it as absolute.
+- **The finned pipe, solved.** Recipe and gallery entry 242: from one tool call to a steady conjugate heat transfer run in FoehnCraft, with the filled-in case, its settings and pictures of the mesh and the temperature.
+- **Several regions in one polyhedral mesh (`domains`, first step of M5b).** `kofl mesh` takes the new settings key `domains`: the regions of a model, each named by a point inside it with its kind (fluid, solid, porous) and material, and the contact surfaces between them as flat polygons or surfaces of revolution. The STL is the outer hull of all regions. The contacts go into the one tet scaffold, so the cells of two regions share faces and points on their contact; every cell gets the zone of its region, and the hand-off carries kind and material per zone and lists each contact with its faces and area. Wall layers grow in the fluids only, also on a fluid's side of a contact with a solid. `interface: internal` (default) welds each contact into interior faces, `patches` keeps two interface patches per contact. The finished mesh is checked against the settings: each zone has cells, the sides of a contact agree, and interior faces between two zones exist only where the settings have a contact between those regions. Cases: water beside a steel block, water beside oil, and water in a copper tube in a box of air (47,735 cells, three zones, two welded curved contacts, no inverted face). Contacts are given by hand for now; reading the bodies of a STEP assembly as regions is the next step. Not with `zones`, shells, `layers.yield_on`, the Voronoi or hex core, mesher auto or blocks; opening layers are left off.
+- The solver-rule check of the polyhedral mesher judges layer cells at a welded interface as the hand-off joins them, and solid sides of a contact are left out of the layer collision and gap measures. Meshes without `domains` are unchanged.
+- **The bodies of a STEP assembly, joined where they touch (M5b, step 2a).** The new tool `domain.bodies` reads a STEP file with several bodies and lists what a mesh with several regions starts from: every solid with its volume and the solids it touches, every contact with its area, every closed space between solids and caps (the fluids, named after their caps: `water` between `water_inlet` and `water_outlet`) with its volume, and what does not join (bodies that run into each other, open bodies). The contacts are found on the CAD faces themselves: faces of two bodies on the same plane or cylinder are cut along each other's edges, and the common area becomes one face with a solid on each side, so the triangles of two bodies meet point by point. The heat exchanger fixture gives 13 solids, 40 contacts within 0.2 % of the exact areas and the two spaces water and air in half a second. `kofl mesh` does not read the joined bodies yet; contacts on cones, spheres, tori and free-form faces are not joined. Method: [research/assembly-contacts.md](research/assembly-contacts.md); recipe 249.
+- **One surface mesh for all bodies of a STEP assembly (M5b, step 2b).** The joined faces of an assembly are now meshed once on their exact CAD faces: a contact carries the same triangles for both of its bodies, and the line where a contact meets the free faces carries the same points for every sheet that meets there. The wall remesh learned to work on such lines (`RemeshOptions::complex`): an edge of three or more triangles is split and shortened with all of them. The closed surface of every solid and every fluid comes from the one mesh. On the heat exchanger (13 solids, 40 contacts, 2 fluids) the mesh is closed for all 15 at 10.9, 5.4 and 3.6 mm and lies within 0.4 mm of the CAD faces at 5.4 mm (61,195 triangles, 17 s). The deviation pass of the wall remesh measures a triangle once instead of up to eight times, with the same meshes to the bit. No command yet: `kofl mesh` does not mesh an assembly until the volume mesh from this surface is built. Method: [research/assembly-surface-mesh.md](research/assembly-surface-mesh.md).
+- `kofl mesh part.step out` meshes a STEP assembly (M5b step 2c): a file
+  with two or more solids is read as its joined bodies. Every solid is a
+  `solid` zone named after its body, every space the solids and caps close
+  a `fluid` zone; the contacts are meshed once and shared by the cells of
+  both sides; each cap is a boundary patch with the role its name says and
+  the outside of every solid a wall patch `<body>_wall`. No `domains`
+  settings are needed. Verified on assemblies of boxes so far.
+- Fixed: where three regions meet along a line, the weld of the contacts
+  left two of the three copies of a point apart, and the hand-off refused
+  the mesh.
+- The shell and tube heat exchanger of the fixtures meshes end to end from
+  its STEP file (M5b step 3): 13 solids, water and air as 15 zones with 63
+  shared contacts, 576,852 cells at 5.5 mm, and FoehnCraft reads the mesh
+  as valid (recipe 254).
+- `domains.regions` in the settings gives a body or space of a STEP
+  assembly its kind and material by name (`tube_*` for every tube; the
+  exact name before a pattern, a longer pattern before a shorter one). A
+  body made a fluid grows wall layers. `settings.json` of a run lists
+  every region with its kind and material. `domains` is no longer refused
+  with an assembly; `point` and `contacts` are.
+- Fixed: the curved outside of a solid without layers stopped the build
+  ("may bend gently but not fold"). A closed piece of wall that never
+  moves in the layer build is left out of that check.
+- The surface mesh of an assembly is made again at a smaller tolerance
+  (as the wall of one body is) when its outer boundary misses the volume
+  or a patch area of the start mesh by more than
+  `advanced.max_relative_geometry_error`.
+- Added: the table of regions of a STEP assembly (`kofl call
+  domain.propose`). One row per region, every solid body and every closed
+  space: kind, material, the mesher suggested for it with the reason in a
+  sentence, wall layers and the regions it touches with their areas. A
+  fluid gets polyhedral cells with layers, a solid polyhedral cells, a
+  thin solid swept prisms. A row is changed by its name or a pattern
+  (`regions`, the same list as `domains.regions` of the settings), and
+  the answer carries that list for every region, ready as the settings
+  file of `kofl mesh`. The thin mesher is not built yet: the table says
+  what `kofl mesh` builds for such a row today.
+- Added: `domain.bodies` measures the thickness of every solid on its own
+  surface (the largest ball between opposite walls; of the heat exchanger
+  3.0 mm for a tube, 6.0 mm for the housing and the plates) and lists the
+  area each fluid wets on each solid, the name of each body's cell zone
+  and the hull of the model.
+- Added: the flow space file holds the table of regions (file version
+  1.2; 1.0 and 1.1 are still read). `kofl flow propose` gives every solid
+  part the mesher suggested for it (`polyhedral`, or `thin_prisms` for a
+  thin one), its measured thickness and the reason, and every space a
+  `[[fluid]]` row with its material and `polyhedral_layers`. `kofl flow
+  check` lists the rows. This is the file MurmelCraft shows and edits.
+  The solids of a flow space file are not meshed yet, and the thin mesher
+  is not built.
+- Added: `kofl mesh part.flow.toml` builds fluids and solids in one mesh
+  from the table of regions in the flow space file (MD-06, MD-26). Every
+  `[[solid]]` row has a line `meshed`: `true` makes the part a cell zone
+  of the same mesh as the fluids, with the kind, the material and the
+  mesher of its row (`thin_prisms` as swept prisms); `false` leaves it
+  out, and its faces are walls of the fluid. All spaces of the file are
+  meshed then, openings keep their names and roles. `kofl flow propose`
+  writes `meshed = false`; `--solids` (`solids: true` of `flow.propose`)
+  switches all rows on. This is the way for a CAD assembly without caps
+  over its openings; the table can be edited in the file or in
+  MurmelCraft. Heat exchanger of the fixtures with open nozzles, all 13
+  parts: 15 cell zones, valid in FoehnCraft.
+- Changed: the flow space file is version 1.3 (new key `meshed`). Files
+  of 1.0 to 1.2 are read and mesh the fluid alone, as before.
+- Changed: a body of a STEP assembly that touches nothing (a block that
+  floats in a tank) is found in the space it lies in. It is a region
+  inside the fluid, or with `meshed = false` a hole in it; before it was
+  refused as a body that touches no space.
+- **Small STEP assemblies with round parts** in
+  `test-fixtures/step-assemblies` (shaft in sleeve, collar on shaft, L
+  bracket, pipe, two pipes, tube in block, tube through plate, two tubes
+  in a block), written by a CAD kernel with `make.py`. New fast tests of
+  the join and of `kofl mesh` on them, among them the first fast test
+  that sweeps a tube wall; the folder's README lists what each file gives
+  today and the runs the mesher still refuses.
+- Added: two solids with a closed gap between them are meshed together
+  from a flow space file (MD-06). With both parts switched on
+  (`meshed = true`) and the gap closed, the filling of the gap is part
+  of one of the two, and the parts share their faces there. The filling
+  goes to the part whose faces at the gap are the smaller (the wall with
+  the hole, not the pipe through it), so that no strip as narrow as the
+  gap is left in the mesh. A part with a filling is not swept and the
+  report says why. Before, this case was refused.
+- Changed: a CAD edge is a line of the surface mesh of an assembly only
+  for the faces that are meshed; a face that is left out no longer keeps
+  the edge.
+- Added: fixture `test-fixtures/step-assemblies/duct_gap.step`, a duct of
+  four plates whose roof lies 2 mm above its side walls.
+- Fixed: a STEP file with one solid and caps (a pipe with a surface body
+  over each end) is meshed as the solid and its fluid (MD-06). Before, a
+  file was an assembly only from two solids on, and such a file was
+  refused with "the start mesh of the faces is open".
+- Changed: a flow space file with a solid that is meshed counts as an
+  assembly when the settings are read.
+- **A STEP assembly is held to its exact CAD faces.** The areas and the
+  volume `kofl mesh` checks an assembly against were those of its own
+  start mesh; they are now measured on the CAD faces of its outer
+  boundary, and the wall is meshed again at a finer tolerance where it
+  misses them. Small round ports (caps of 6 and 7 mm radius) pass the
+  default 0.2 % without a looser `advanced.max_relative_geometry_error`.
+- **Swept prisms: a column is cut where it would tangle.** A column of
+  prisms over a point whose triangles leave a corner turned in (a tube
+  wall), or beside a neighbour whose cell would meet it in two places, is
+  cut from the point into sectors; before, such a tube ended the run with
+  tangled cells, "cells fail the solver rules after the edit" or "share
+  faces that do not merge into one polygon". The report of a swept solid
+  says so in `columns_cut` and `cells_from_cuts`. The collar on a shaft,
+  the sleeve round a shaft and the tube in a block of
+  `test-fixtures/step-assemblies` are swept with the default settings.
+- **A contact between two solids keeps its edges.** Where such a contact
+  turns round an edge (a block in the corner of a bracket), the cell
+  round the edge is split, one part per plane; before, one bent face per
+  cell pair cut the edge off (783 mm² of 800 on `l_bracket.step`). The
+  flat faces of the contact and the volumes of both solids are exact now.
+- **Regions that touch nowhere are meshed in one mesh.** A flow space
+  file with several spaces is meshed with all of them, a cell zone each
+  with its own inlets and outlets, also when no part is switched on (it
+  was refused until a space was named; `--space` still meshes one alone).
+  Groups of regions with a part left out between them, and bodies of a
+  STEP file that lie apart, are meshed too. The report lists the groups
+  (`domains.groups`), and with more than one the answer of `kofl mesh`
+  begins with them, so that a gap that was not meant shows. Heat
+  exchanger of the fixtures with all its metal left out: two fluids,
+  329,528 cells in a little over two minutes at coarse sizes.
+
+#### Thin plates and tube walls as swept prisms
+
+- Added: the table of regions checks whether a thin solid can be swept
+  before it suggests swept prisms (MD-24): a plate between two parallel
+  planes or a tube wall between two cylinders about one axis, read on the
+  CAD faces. `domain.bodies` and `domain.propose` give `sweep` per solid
+  (shape, exact thickness, direction, faces, or `refused` with the
+  reason). A thin solid that cannot be swept (a housing with nozzles, a
+  tank) keeps `polyhedral`, and its reason names the CAD face in the way;
+  `kofl flow propose` writes the same into the flow space file, with the
+  exact thickness of a swept wall. On the heat exchanger the seven tubes
+  and five plates can be swept, the housing cannot. The thin mesher
+  itself is not built; its plan is in `research/thin-swept-prisms.md`.
+- Changed: the check whether a thin solid can be swept lives in the
+  shared STEP crate now (`mesh_step::sweep`, before
+  `mesh_engine::thin`), beside the CAD faces it reads, so the surface
+  mesher below the engine and MurmelCraft can call it. Nothing changes in
+  what the tools answer.
+- Added: the surface mesh of thin solids that are swept
+  (`mesh_algorithms::assembly_sweep`, thin swept prisms part 2). The far
+  face of a plate or a tube wall carries the image of its start face,
+  its side faces carry one strip per layer, and the free faces of the
+  neighbours are zipped to the new points. A solid that does not fit
+  stays as the free mesher made it, with the reason. `kofl mesh` does
+  not call it yet: the cells follow.
+- Added: thin plates of a STEP assembly as swept prisms (MD-24, thin
+  swept prisms part 3a). A solid with `"mesher": "thin_prisms"` in
+  `domains.regions` that is a plate gets three cells through its
+  thickness, a column of prisms over every point of one flat face,
+  joined face by face to the cells around it. The table of regions
+  (`domain.propose`) says so for plates (`meshed_as: thin_prisms`,
+  `summary.swept`), writes the mesher into the list for the settings and
+  takes `mesher` per row. The report lists the swept solids
+  (`swept_cells`, `scaffold.build.swept_surfaces`). A tube wall is held
+  back and a plate the scaffold cannot keep is given back to the
+  polyhedral cells, each with the reason; `thin_prisms` for a region of
+  an STL is refused.
+- Added: thin tube walls of a STEP assembly as swept prisms (MD-24, thin
+  swept prisms part 3b). A tube wall with `"mesher": "thin_prisms"` in
+  `domains.regions` gets three cells through its wall, a column of
+  prisms over every point of its outside down to the bore, joined face
+  by face to the cells around it. The tetrahedral scaffold keeps the
+  two ends of a swept solid alike while it recovers the surface: it
+  turns an edge and its image together, splits what is left on both
+  ends at once and lets a solid go to the polyhedral cells when that
+  needs too many points (report: `scaffold.build.mirrored_splits`,
+  `mirrored_flips`, `turned_ties`). The table of regions
+  (`domain.propose`) now says `meshed_as: thin_prisms` for tube walls
+  too. Heat exchanger of the fixtures: all seven tube walls and five
+  plates swept, 407,729 cells, valid in FoehnCraft.
+- Changed: a cell beside a swept solid is checked with its wall faces
+  joined into one polygon, as the mesh file holds them. A thin first
+  layer cell on a curved bore could pass the mesher's check and be
+  tangled in the file.
+- Known cost: the fluid inside a swept tube gets the mesh of the tube's
+  outside on its wall, pressed together. On the heat exchanger 3.7 % of
+  the water cells have a face above 70 degrees, against 1.4 % with
+  polyhedral cells in the tube walls. `"mesher": "polyhedral"` for the
+  tubes keeps the old mesh there.
+- **Swept prisms: tube and plate swept at once.** The volume check of
+  the cells beside swept solids took them after their curved faces were
+  joined and refused the mesh ("mesh volume differs") where little else
+  was left; it takes them as built now. All small round assemblies of
+  `test-fixtures/step-assemblies` are meshed with the settings
+  `domain.propose` suggests.
+- **A wall retry that cannot help is dropped.** Where a finer tolerance
+  does not bring the wall of an assembly closer to its exact CAD faces
+  (round caps whose rims are within the tolerance already), the first
+  wall stands; the heat exchanger meshed its surface three times and took
+  over twice as long.
+- **Swept tube walls: fewer steep cells in the fluid inside.** The far
+  side of a swept tube wall carries the triangles of the side it is swept
+  from on another radius, and the cells over such squeezed triangles have
+  faces that stand askew. The side a tube is swept from is now meshed
+  with edges a little shorter along the axis, so that both sides share
+  the squeeze; the row of the tube in `scaffold.build.swept_surfaces`
+  names the aim as `start_edges` (`along_axis`, `round_axis`). Heat
+  exchanger of the fixtures with twelve swept solids: 2,146 of 99,901
+  water cells have a face above 70 degrees (3,630 of 98,791 before), at
+  5 % more cells.
+- **Swept prisms are judged as the solver file has them.** The file
+  holds one face between two cells, so the small triangles a prism
+  shares with one neighbour cell become one polygon there, and on a
+  curved wall that polygon can fold over: the cell was sound in the
+  mesher and tangled in the file. Two runs of the heat exchanger ended
+  so after five minutes ("1 of 408971 cells are tangled ... no mesh is
+  written"): a tube prism beside a baffle cell split in three, and a
+  tube prism beside a swept baffle. The prisms of a swept solid, and the
+  cells across them, are now judged with those pieces joined per pair of
+  cells, and a column is cut into sectors only where a cell fails so.
+  Both runs mesh; the first cuts one column in its seven tubes where the
+  rules before cut 64 to 80 columns per tube.
+- The checks of a single prism column no longer start threads (the
+  swept prisms of the heat exchanger at a fine wall took 91 s, now 39 s).
+
+#### Flow spaces of CAD parts
+
+- **The flow space of a CAD part (FS-09 to FS-14, FS-18).** A housing drawn as metal can be meshed for the flow inside it without drawing the fluid first. `kofl flow find PART.step` lists its openings, each with a size, a rank (likely, possible, unlikely) and the reason; `kofl flow propose PART.step PART.flow.toml` writes the likely ones into a file one can read and change; `kofl flow check PART.flow.toml` says what the file makes: the CAD faces the fluid touches, its volume, its patches; and `kofl mesh PART.flow.toml OUT` meshes it. Bolt holes, screw holes and through holes for fasteners are told from the ends of the flow. An opening is given by its CAD edges, so it holds at every resolution. Each can get a straight duct in front of it (`extend_mm`), and a hole can be closed (`role = "wall"`). A hole nobody marked is a refusal that names the hole, its size and its place. The same four steps are the tools `flow.find`, `flow.propose` and `flow.check` and the `mesh.build` tool for an assistant. The housing of the heat exchanger fixture has its four nozzles, 11 of its 30 faces and 3.109 litres; seven made parts (elbow with flanges, valve body, manifold with oval outlets, port in a curved wall, funnel, ring duct, two channels) give the volume of the CAD kernel to 0.002 %. The search, the file and the caps are the new crate `mesh-flow`, shared with MurmelCraft.
+- **STEP parts with several inlets or outlets mesh.** Such a file used to stop in the wall recovery. The mesh is now measured against the volume and the areas of the exact CAD faces instead of the start mesh's triangles (a circle of the start mesh is up to 1.1 % too small, and the mesher refined the wall in vain to meet that), rims lie on the exact CAD edges and a round rim gets at least 56 pieces, whatever the level. Openings may be rings. Opening layers (`layers.openings.count`) are off for a STEP file unless asked for; where they are asked for, their points stay on the exact faces and edges.
+- **A 45° bevel of a STEP file no longer makes tiny cells.** A wedge of exactly the thickness rule's angle (every 45° chamfer of a CAD part) counted as a gap on some of its facets and not on others.
+- **The starter case for FoehnCraft from a flow space file:** `bc.skeleton` takes `part.flow.toml` as its `surface`. The skeleton names `foehn flow CASE.toml --check`, the command FoehnCraft has, for the list of what is missing.
+- **The flow spaces of an assembly (FS-15, FS-16).** `kofl flow` takes several solid parts together, by default all a STEP file shows. Parts that touch are cut along their contact (planes, cylinders, cones, spheres), so the spaces between them are apart where the metal is tight: the heat exchanger of the fixtures gives its air side (1,166,687 mm³, Gmsh 1,166,661) and its water side (1,483,856 mm³) in one call, the same with and without the caps the CAD file has. Each space has a name, the walls of each part are a patch of their own (`tube_center_wall`), and `kofl mesh PART.flow.toml OUT --space NAME` meshes one (`space` of `mesh.build` and `bc.skeleton`).
+- **Gaps between parts are listed one by one**, with the two parts, the width and the place, to close (`state = "close"`) or to keep (`"keep"`); `kofl mesh` waits until each is decided. `--gaps close` or `--gaps keep` decides all at once, `--gap-limit` says how wide a gap is still listed. Parts that run into each other are refused with their names and the place.
+- **`koflcraft.flow-space` 1.1:** `parts`, a `space` for every opening, `keep`, `[[gap]]`, `wall_per_part`, and `[[solid]]`, which keeps the name, kind and material of every part for heat transfer in the metal (not meshed yet). Files of version 1.0 still read. In `flow.find` and `flow.propose` a list `parts` takes the place of `part`; `kofl flow --part NAME` may be given several times.
+- **A straight pipe through a larger space is a likely passage**, not a drilled hole.
+- **A body that floats in the fluid is left out of the mesh.** A STEP domain with a hollow inside it (a ball in its cage) was refused; its inside is now told from the fluid by the way its surface looks.
+
+#### STEP files
+
+- **STEP in a shared crate.** The STEP reader, the exact CAD surfaces and curves and the trimmed faces with their closest points move from `mesh-geometry` into the new crate `mesh-step`, which depends on no other KoflCraft crate (only `step-io`, MIT or Apache-2.0), so MurmelCraft can use the same code unchanged. Block grids on STEP faces and `step.inspect` give the same results as before.
+- `kofl mesh` reads STEP files (`.step`, `.stp`): the patch tools work on
+  their start mesh, every CAD face goes whole to one patch, and the
+  polyhedral wall is remeshed onto the exact CAD faces and the curves of
+  the CAD edges it follows; `report.json` measures the wall against the
+  exact faces (STEP route 2, STP-05/STP-07).
+- **STEP problems as heal items.** `mesh_step::check` lists what a STEP model has that a mesh must know about (unshared, unmatched and non-manifold edges, edges off their face, narrow faces, short edges, open solids, faces the tessellation could not mesh, what the reader skipped), each with its CAD faces and edges; `match_edges` makes two edges that lie on each other one edge. With its feature `step`, `mesh-features` puts them into the one heal report as HEAL14 to HEAL22, with the triangles or edge points they lie on.
+- **Watertight STEP tessellation.** The shared crate `mesh-step` tessellates the faces of a STEP file: every CAD edge is cut once and used by both its faces, each face is meshed in its parameter plane to a chord tolerance, and every triangle carries its CAD face number and every corner its (u, v). It is closed on every public STEP fixture; faces it cannot mesh in their parameter plane are listed by number with the reason. It is the start mesh for meshing on the exact faces (next) and MurmelCraft's picture of a STEP model.
+- **STEP: a full cylinder with holes is triangulated right at every fineness.** A cylinder that goes all the way round, with nozzles cut into it, could be read with its holes a turn away from its outline: the holes stayed closed and the face pointed inwards. A single triangle of boundary points on one parameter line could also refuse a whole face. Both showed in the heat exchanger fixture cut at 10 degrees, where a porous structure then filled only its nozzles.
+- **STEP: you set how finely the CAD faces are cut** (STP-05, FS-05, FS-06): `resolution` is `coarse`, `normal` or `fine` (within 1/500, 1/2,000 and 1/10,000 of the model's size), with own values for the largest distance, the largest angle and the longest edge on top. `patch.init`, `patch.propose`, `patch.detect_ports` and `mesh.build` take it, `kofl mesh` has `--resolution`, and a patch map keeps the resolution it was made at (`koflcraft.patch-map` 1.2; a map at the normal one stays 1.0 or 1.1). A map used at another resolution is refused instead of naming the wrong faces. The mesh itself starts from the normal resolution at least and follows the exact faces at any.
+- **STEP: rounded shapes close.** Faces that reach a pole (spheres, cone tips, the end of a capsule, a filleted box corner), faces without a border (a whole sphere or torus) and pipes whose holes leave no straight cut were refused or left open. Thirteen such shapes now close at every resolution with the volume the CAD program gives.
+- **STEP: a triangle is measured against the exact face, edges included.** The deviation reported for a face left out how far its edges lie off it, and a face could come out coarser than asked. Fine resolutions are also faster: a part with many curved faces at 1/10,000 takes 0.5 s instead of 1.8 s.
+- **STEP: broken files are refused with a message** (STP-08, FS-03): a file that was cut off or that makes the parser give up; a face whose edge cannot be followed is named, and an assembly stops at 100,000 placed parts with a note. A thousand files with one damaged entity are read in every test run.
+- **STEP: colours, material names, cavities, hidden bodies and parts placed by mapped items are read** (STP-01, STP-03, STP-04, STP-13), and what the file holds besides is listed.
+- **Closest point on a closed B-spline face whose loop starts on the seam.** The blend between an air nozzle and the housing of the heat exchanger is a B-spline surface closed round the nozzle. The closest point of that face came out on its seam, up to 31 mm away from the true one, because the start points of the search were evaluated one period above the surface's domain, where the evaluation clamped them to the seam. A closed B-spline is now evaluated periodically. The wall remesh on exact STEP faces left edges of a few micrometres on such a face; other faces are not touched.
+- Added: the wall corners of the polyhedral cells lie on the exact CAD
+  faces of a STEP file. A cell's wall face has the middles of the surface
+  edges and the centres of the surface triangles as corners (five of six
+  wall points); they lay on the flat triangles and now go to the closest
+  point of the exact faces, along a CAD edge to its curve, with every
+  layer row over them and alike on both sides of a contact between two
+  bodies. A move with which a cell would fold is taken back; a mesh that
+  fails its checks with the moves is built with flat wall faces and says
+  so. STEP elbow: volume 0.158 % to 0.033 % off the CAD, port area 0.094 %
+  to 0.023 %. Heat exchanger: opening areas 0.65 % to 0.16 % off, faces
+  above 70 degrees 2,732 to 1,871, and 362,677 cells instead of 567,581,
+  because layer columns on concave walls now merge into polygon prisms.
+  `report.json`: `scaffold.build.wall_corners` and `wall_corners`.
+  `"advanced": {"flat_wall_faces": true}` keeps the corners on the
+  triangles. Meshes of STL input do not change.
+
+#### Automatic rough blocking
+
+- **Requirements for automatic rough blocking.** `docs/requirements.md` v1.12 adds BS-22 to BS-36: a proposed block topology from a closed STL, a surface file or a STEP file (`kofl mesh PART OUT --mesher block --plan`, tool `block.propose`), built by the method skeleton, sections, sweep; one sector of a repeating part, written as the full part or with a periodic pair (new patch role `periodic`, hand-off FC-13); one proposal with named alternatives that the engineer confirms; a quality gate on the minimum scaled Jacobian (0.4 good, 0.2 minimum); solid parts without openings; synthetic fixtures only. Nothing is built yet. The design note `research/automatic-rough-blocking.md` holds the literature, the method, the test ladder and the decisions; the meshing guide names the plan and what to use until it exists.
+- **Automatic rough blocking, first step: blocks for swept ducts (engine).** The pipe regions of an STL are proposed as a block topology (BS-22, BS-23): the stations of the sweep fill, a section layout carried along them (the O-grid for a round section, one block for a section with four sharp corners, the O-grid as its named alternative), spline edges through the stations, the wall faces tied to the STL's wall patches. A new segment starts at a mitre, at both ends of a bend, at both ends of a change of section, and every 30° of a bend. Each region passes the gate of BS-31 on a trial grid: `block.check`, the variational smoother without a fold, scaled Jacobian 0.4 good and 0.2 minimum; a region no layout passes, and every junction, chamber and body in the flow, is listed as not blocked with its reason. On scripted ducts the proposals have the blocks and the quality of the hand templates (pipe, elbow) and of the hand blocking of the square to round transition. Engine only: the tool `block.propose`, `kofl mesh PART OUT --mesher block --plan`, the picture and the confirm step follow. The sweep fill's stations are now a public step of their own (`fields::sweep::skeleton`), with no change to the swept meshes.
+- **Automatic rough blocking: the command, the picture and the confirm step.** `kofl mesh PART PLAN_DIR --mesher block --plan` (tool `block.propose`) proposes the blocks of a pipe-like part from its STL or surface file and writes a plan folder and no mesh: `blocks.json` (a block topology marked as a proposal that is not confirmed), `blocks.svg` (the part from four sides with the block edges on it, solid in view and dashed behind the surface, and a line per region with its layout, quality and other layouts, or why it is not blocked), `proposal.json`, the surface with its patch map, and `settings.json`. `kofl mesh PLAN_DIR/blocks.json MESH_DIR` refuses an unconfirmed proposal (new code BLOCK002) and names the picture; `--confirm` is the engineer's confirm and grids it; the tool `block.confirm` writes a confirmed copy instead. A proposal that blocks only part of the domain is not gridded by `--confirm`. `mesher.layouts` in the settings (or `layouts` of `block.propose`) switches a region to its other layout; the proposal takes `size.level`, `mesher.sweep.cells_around`, `core_fraction` and `layers.first_height` with `growth`, and refuses the keys of a mesh by name. Over MCP an assistant proposes but does not confirm: the server asks the person before `block.confirm` or a build with `confirm` runs (new policy rule `confirm_blocking`, default `ask`). The picture marks the stretch of a pipe between its last block and a junction as not blocked. New fixture `test-fixtures/tee` (a square T of unit cubes). Long lines under a plan picture (a reason, a next step) now wrap inside the picture instead of being cut at its right edge, in the picture of `--mesher auto --plan` too; a region under half a percent of the volume reads "under 1 %".
+- **Automatic rough blocking: the section layout from a cross field (algorithm and benchmark, not yet used by proposals).** New `mesh_algorithms::block::cross_field`: a section, given as its outline and its sharp corners, is cut into four-sided patches by a boundary-aligned cross field (singular points counted from the corners, placed by a harmonic field with a few diffuse-and-normalise steps, moved to their equilibrium by a Levenberg–Marquardt iteration, lines traced from them with stopping rules, patches from the planar graph). A disc gets the O-grid with its corners at 0.850 of the radius, a square one patch, a triangle the triangle split, and sections without a template are laid out too: a half disc in 4 patches, a quarter disc in 3, an L-shape in 3. New `block::section` holds the template catalogue (O-grid, one patch, triangle split) and turns a layout into the block topology of a straight duct. Benchmark on ten sections (`cargo run --release -p mesh-algorithms --example section_layout_benchmark`, [design note](research/automatic-rough-blocking.md)): the cross-field layout has the catalogue's block count and at least its quality where the catalogue has an entry (slot 3:1: smallest scaled Jacobian 0.84 against 0.63), and the hand-built medial axis layouts need 1 to 9 times its blocks for the same quality; outcome per ALG-16: kept. `block.propose` and `kofl mesh --mesher block --plan` are unchanged.
+- **Automatic rough blocking: ducts with any section, and the best layout recommended.** `kofl mesh PART PLAN_DIR --mesher block --plan` (`block.propose`) has a third section layout, `cross_field`: the blocks a boundary-aligned cross field cuts the section into. It is a layout of every pipe region whose sections keep their sharp corners, and the only one where the templates have none, so ducts that were "not blocked" now get blocks: a half-round duct 4 blocks (quality 0.85), with a 90° bend 20 blocks at the same quality, a quarter-round duct 3 blocks (0.85), an L-shaped duct 3 blocks (1.00). Every layout of a region is now measured on the trial grid and the best one is recommended, a template (`ogrid`, `h_block`) unless `cross_field` is better by more than 0.05: a round pipe keeps the O-grid of the pipe template (0.81; the cross-field layout reaches 0.85, inside the margin), a slot gets the cross-field layout (0.80 against 0.50). The picture gives what the other layouts reached (`other layouts: ogrid (0.50)`), and `proposal.json` lists every layout with its numbers; a layout set in `mesher.layouts` is taken as set. The sweep stations take sections with any number of sharp corners, the same at every station (`SweepOptions::any_corners`; the sweep fill of `--mesher auto` still needs four or none); the inner vertices of a cross-field layout are carried by mean value coordinates of the section's loop, and the lines of the field that bend beside a curved wall are curved block edges. With a wall spacing (`layers.first_height`) every block edge has it at each end with a wall across it, `proposal.json` gives the wall spacing the trial grid of a region reached (`gate.wall_spacing`: `asked`, `median`, `largest`), and the region's line in the picture says so when a wall cell is more than 1.5 times as tall as asked (`wall cells up to 0.00985 tall (0.005 asked)` under the arc of a half round: the spacing holds on the block edges and follows the thickness of the block between them). A pipe region's `alternatives` in `proposal.json` now include `cross_field`, and a region that has none says why (`no_cross_field_layout`). New scripted test ducts: half round, half round with a bend, quarter round, L-shape, slot.
+- **Automatic rough blocking: a closed tube cut open at one section (algorithm and benchmark, not yet used by proposals).** New `mesh_algorithms::fields::loop_cut`: the tetrahedral mesh of a part without openings that is one closed tube (a ring, a coil) is cut open at one section, whose two sides become an inlet and an outlet with the same nodes, so the flow potential, the regions and the sweep stations follow as for a pipe. The section is a level set of the potential that runs once round the loop (a harmonic function with a jump of one across a seam; the seam is a piece of a distance front that does not cut the mesh in two), the flattest of 24 levels. On a torus the volume is kept, the section is flat, and the potential of the cut mesh is the angle round the ring; a part with an opening or without a loop is refused with the reason. Benchmark of three sections on five rings (`cargo run --release -p mesh-algorithms --example loop_cut_benchmark`, [design note](research/automatic-rough-blocking.md)): the harmonic section is flat within 0.024 of the tube's side and square to the centreline within 3.2°, a piece of the distance front is tilted by 30° to 41°, and a nodal section of the Fiedler vector is nearly as flat at 1.5 to 2 times the cost on a structured coil and 87 s against 4 s on a real scaffold; outcome per ALG-16: the harmonic section is kept. `block.propose` and `kofl mesh --mesher block --plan` are unchanged.
+- **Automatic rough blocking: a coil or a ring without openings is blocked as a pipe that closes on itself.** `kofl mesh coil.stl plan --mesher block --plan` (`block.propose`) takes a part whose patch map has walls only when it is one closed tube (`patch.propose` writes that map for a bare STL): its scaffold is cut open at one section (#179), the stations run once round the loop, a round section's frame is turned back evenly where the loop does not lie in a plane, and the blocks of the last segment end on the vertices of the first, so the wall is the only boundary. A scripted coil of five lobes, 35 diameters long, is 145 blocks with the quality of the pipe template (smallest scaled Jacobian 0.81), proposed in about 30 s and gridded in 2 s; FoehnCraft reads the grid back as 8,112 hexahedra with one boundary and no inverted face (by hand). The picture names the region `pipe that closes on itself`; `proposal.json` has the cut (`closed_loop`) and per region `closed` and `loop_turn_deg`. A part without openings that has no loop is refused at once with what to do. New recipe 180; requirements v1.15 (BS-34: the cut at a section of the loop's potential takes the place of the distance skeleton the draft named).
+- **Fixed: a pipe that turns back past its start was not blocked.** The last station of a sweep took its direction from the way from the first station to the last, which points against the flow at the end of a hook; the last loop was turned over and every layout folded. The direction now comes from the station before. A round pipe bent by 270° is blocked with the template's quality (0.81), and `--mesher auto` fills it with hexahedra from port to port. Bends up to 90° are not affected.
+- **Automatic rough blocking: a sector of a part of revolution is blocked round its axis.** `kofl mesh sector.stl plan --mesher block --plan` (`block.propose`) takes a part cut between two planes through its axis whose two cut faces have the role `symmetry` (a bowl, a chamber sector); it needs no inlet and no outlet. The axis is the line the cut planes meet in; the stations are the meridional sections at equal angles from one cut face to the other, so the sections may change round the axis (bumps on the wall); the layout of the first section is carried round the axis, and where the section touches the axis each block there is split into a kite and two blocks, so none collapses and every cell is a hexahedron. A scripted bowl sector of 45° is 8 blocks with the cross-field layout (smallest scaled Jacobian 0.61, 0.59 with bumps), proposed in 0.2 s; with a wall spacing of 0.01 FoehnCraft reads its 5,584 hexahedra back with no inverted face (by hand). The picture names the region `sector blocked round its axis`; `proposal.json` has the axis and the angle under `sector`. A section that rounds off at a fillet is not blocked yet, and the report says why. New recipe 187; requirements v1.18 (BS-24: the split at the axis instead of a wedge piece).
+- **Automatic rough blocking: a sector whose section has a fillet is blocked.** A fillet in the meridional section of a sector (a bowl whose floor meets its wall in a rounding) counts as a corner: the section is laid out as if it were sharp where the straight walls beside the fillet meet, and the layout is carried to the real wall. Such a section is also proposed with the new layout `cross_field_ring`, a ring of thin blocks along the wall whose inner side has the cell spacing of its wall side, so the wall spacing holds on the fillet too. With `layers.first_height` set, a layout whose tallest wall cell is more than 2 times smaller than another's is recommended before it, whatever their scaled Jacobians (maintainer card); the wall cell height is now measured normal to the wall. A scripted bowl sector with a fillet of 0.5: plain layout 0.57 recommended without a wall spacing; with 0.01 the ring is recommended (0.46 to 0.49, wall cells of at most 0.022, against 0.20 to 0.22 on the fillet with the plain layout), 9,536 hexahedra that FoehnCraft reads back with no inverted face (by hand). A section that rounds off completely is still not blocked and says why. New recipe 190; requirements v1.19 (BS-25, BS-30, BS-31).
+- **Automatic rough blocking: cell sizes that fit where the wall ring meets the axis, and skewness in the proposal.** FoehnCraft's reader marked six cells as skewed (0.98) on a bowl sector with a fillet and a wall spacing, and cells 7.6 times the volume of their neighbour at the bowl's lip. Three causes are fixed in the layout: the inner side of a ring block now follows the wall at the ring's depth, round a fillet too (it was a straight line past the fillet, the ring 1.8 times thicker there); a line that leaves the ring at the copy of a sharp corner starts with the wall spacing; and the block at the axis of a sector (the kite) takes the first cells of the sides that leave the axis, as many as it has across the turn, so its cells are as long as the cells beside it (it ended at half of a side, two wide cells beside twenty; `core_fraction` is now its largest share). The gate reports the largest skewness of a region's trial grid as a finite-volume solver measures it (`gate.max_skewness` in `proposal.json`, between the centroids of volumes and faces: the number `foehn mesh` gives), and the picture names it above 0.9. With a wall spacing of 0.01 on the scripted bowl sectors: fillet 0.5 with the ring, skewness 0.98 to 0.33, growth 8.9 to 3.0, volume ratio 7.6 to 2.8, 11,984 hexahedra instead of 9,536, proposal 7 s instead of 22 s, read back by FoehnCraft with no face above 0.9 (by hand); sharp bowl, skewness 0.68 to 0.22 with 6,928 hexahedra instead of 5,056. Proposals with a wall spacing in a sector change; without one these bowls stay as they were. A bowl with bumps on its wall keeps two faces at 1.17 (four cells span the turn of a wall that waves): the picture says so, `--level medium` brings it to 0.52. Requirements v1.20 (BS-24, BS-25, BS-31); design note, step 1b part 3.
+- **`patch.propose` finds the two cut faces of a sector and proposes them as symmetry planes.** A bowl or a chamber meshed as one sector round its axis had its cut faces selected by hand, with a point and a normal each, because a proposal knew planes on the bounding box only (a cut face at 45° went into `walls`). Two plane faces are now taken for the cut faces of a sector when the whole part lies behind both planes, they stand at 360° / n, they meet on the axis, each is the other turned about it (area, centroid, extent), the same other faces of the part end on both, and no other pair passes. They are written as `symmetry_1` and `symmetry_2` with the role symmetry, one patch per plane (a flow solver wants a symmetry boundary flat; FoehnCraft warns otherwise). The result has `proposal.sector` (axis, angle, number of sectors, the share of the walls that is a surface of revolution) and says in `proposal.next` what was assumed and how to change it. A bare bowl sector is blocked with three commands and no plane typed in (recipe 187: `patch.propose`, `patch.set_role` for the flat head, `kofl mesh sector.stl plan --mesher block --plan`); the blocks are the ones of the map written by hand, and FoehnCraft reads the two cut faces as two boundaries (by hand). Parts that only look like a sector keep the proposal they had: the two ends of a bend, the outer walls of a mitred elbow, pipe ends at a right angle, boxes, prisms. Not found: a sector that does not reach its axis (a ring is not told from a bend), a half model. Tool result: `suggestion` of a region can be `sector_cut`; a proposal of a sector whose cut faces were box sides (`ymin`, …) names them `symmetry_1`, `symmetry_2` now. Requirements v1.21 (BC-03); [note](research/bc-03-patch-proposals.md).
+- **Rough blocking: roundings that are no plain fillets are corners of a sector's section.** A sector of a bowl was blocked when its roundings were fillets between two straight walls. A re-entrant bowl has other ones: a small rounding right beside its sharp rim, a rounded lip that turns the other way, a torus too wide to show as a corner; and the rim of a thin disc is a half round. They are corners of the section now, found without a setting: a sharp corner keeps its place beside a rounding, a half round is two corners, and a wide rounding gets the corner the section's cross field asks for (its singular point at the wall is moved onto the wall, after Lyon, Campen and Kobbelt 2021). The corners are found on the first cut face and followed round the axis, so a rounding that is just a corner in one section and just none in the next no longer refuses the sector. A rounded corner is laid out on the rounding itself, not on the section made sharp. New: a thin disc with a half-round rim is blocked (0.71; before "not blocked"); a re-entrant bowl is blocked with a wall spacing set (22 blocks, 0.47 at a spacing of 0.05; FoehnCraft reads the grid back with no inverted face and a largest skewness of 0.56, by hand; recipe 199). The bowls with a sharp corner or a fillet keep their blocks and numbers. Not yet: the re-entrant bowl without a wall spacing (the default level has too few cells round its roundings; the report says what each layout reached), and a rim that is a knife edge, which the report now explains in plain words. Requirements v1.22 (BS-24, BS-25); [design note](research/automatic-rough-blocking.md#step-1b-part-5-roundings-as-corners-of-the-section).
+- **Block grids: a rounding beside a sharp edge no longer loses its row of nodes to the edge on a coarse grid.** The variational smoother lets a wall node on a crease slide along the crease's feature curve. On a coarse grid a rounding is a crease of the grid too, and its row of nodes took the nearest feature curve within two cell lengths, the sharp edge beside it: two rows on one curve, the cells between them closed, and thousands of smoother steps to unfold them. A node now takes a curve only when no wall neighbour across the grid's crease is nearer to it; otherwise it stays where it is. In rough blocking this was why a re-entrant bowl sector needed a wall spacing: at the default level it is now blocked in about a second with a trial grid of 0.63 (before: not blocked, 0.03, 9 s), and `--level medium` and `fine` give 0.50 in one to two seconds (before: no result after two minutes). The fillet bowls, the rim disc and the thirteen cases of the smoother benchmark are unchanged ([recipe 199](docs/recipes/block.md#propose-reentrant-bowl), [finding and numbers](research/automatic-rough-blocking.md#step-1b-part-6-a-rounding-beside-a-sharp-edge-on-a-coarse-grid)).
+- **Rough blocking: a thin wall ring keeps the wall spacing asked for, and the cells beside it follow on.** Where the ring of thin blocks along the wall (`cross_field_ring`) is thinner than the stack of cells the wall spacing asks for, three rules now set its cell sizes. The edge across the ring at a sharp corner stands on a mitre and is longer than the ring is thick; it takes no more cells than fill the ring's thickness, so the lines normal to the wall no longer shrink away from it (0.05, 0.03, 0.01 before). A line that leaves the ring into the section starts with the ring's last cell instead of the plain cell size. And no edge asks for an end cell longer than its even cell, which a short edge with the count of a longer one did. The re-entrant bowl of recipe 199 with a wall spacing of 0.05: the proposal takes 4 s instead of 16 s, the trial grid has 0.51 instead of 0.47, and FoehnCraft reads the grid back with a largest skewness of 0.42 (0.56) and a largest volume ratio of 8 (15.5). With a spacing of 0.01 the trial grid has 0.46 instead of 0.42 and the largest step in cell size is 6 instead of 12; that proposal still takes 90 s. The fillet bowls, the rim disc and every case without a wall spacing keep their numbers ([recipe 199](docs/recipes/block.md#propose-reentrant-bowl), [rules and numbers](research/automatic-rough-blocking.md#step-1b-part-7-cell-sizes-across-and-beside-a-thin-wall-ring)).
+- **Rough blocking: a half model of a part of revolution is blocked round its axis, and `patch.propose` finds its cut face.** Half a bowl, half a tank: a body of revolution cut by one plane through its axis has one cut face and no second plane that says where the axis is, so it was refused as a part without openings. The axis is now read from the walls: every normal of a surface of revolution meets its axis, and the line in the cut plane that the normals meet best is found by a small eigenvalue problem (line geometry, after Pottmann and Randrup 1998), with the fit repeated without bumps, pockets and flat faces and the line kept about which most of the wall is round. A part with one symmetry plane counts as a half model when its walls turn about such a line, at least half of the walls that can tell are a surface of revolution about it, and the cut face lies on both sides of it; it is then blocked as a sector of half a turn. `patch.propose` uses the same rule on a bare STL and writes the cut face as the patch `symmetry` with the role symmetry; `proposal.sector` has `angle_deg` 180, `count` 2 and one patch name, and `proposal.next` says `The part looks like half of a body of revolution about the line through ... along ...`. The half bowl of recipe 203: 16 blocks, quality 0.78, proposed in 0.3 s; with a wall spacing of 0.01 it has 26,880 hexahedra, which FoehnCraft reads back with no inverted face, a largest non-orthogonality of 47° and a largest skewness of 0.20 (by hand). The STL a CAD system writes of a half, with no vertex on its axis, is blocked too. A part with one symmetry plane that is no half model is refused as before, and the message now names the sign it lacks (`... here 23 % of them are a surface of revolution about the best such line, and 50 % are needed`) and that a sector needs the role symmetry on both of its cut faces. Against the classical way to the axis, the principal axes of the cut face, the fit is exact where they are and 100 to 500 times closer when a bump lies in one half of the cut face; a square cut face has no principal axes. Not blocked yet: half a ring, a half whose walls are round for less than half (an axis given by hand is not built), a full body of revolution. Tool result: `patches` of `proposal.sector` has one or two names, `angle_deg` goes up to 180, and `sector` in `proposal.json` has `half_model` and `revolved` for a half. Requirements v1.23 (BS-24, BC-03); [recipe 203](docs/recipes/block.md#propose-half-model), [method and numbers](research/automatic-rough-blocking.md#step-1b-part-8-a-half-model-and-its-axis).
+- **Rough blocking: a sector of a ring is blocked round its axis, with a square and with a round section.** A ring chamber, a gallery or a groove cut out between two planes through its axis (or half of it, cut by one) has sections that do not reach the axis: closed loops. Such a sector was refused where a station fell on a facet line, and with some vertex numberings everywhere: `the section at 45.0° does not have the corners of the first one in their order`. A slice starts a closed loop at the crossing of the facet edge with the lowest vertex numbers, so the loop's start depends on the file and on rounding, and the corners were counted from that start. They are now taken in their order round the loop, from the first of them, wherever the loop starts. A section off the axis without corners, a round one, had no layout; it now gets the four anchors of a round pipe (at 45° to the axis about its centroid) and with them the O-grid. A quarter of a ring with a square section: 2 blocks, quality 1.00; half of it, a half model whose axis is read from its walls: 4 blocks, 512 hexahedra, which FoehnCraft reads back with no inverted face and a largest non-orthogonality of 1.7° (by hand). A quarter of a torus: 10 blocks, 0.81 (the quality of the pipe template), 864 hexahedra, read back with 8.3° and a largest skewness of 0.16. Sections with fillets, a D, an L, an ellipse and a section that changes round the axis are blocked too. Two benchmarks are in the note: giving every loop a common start, the classical way, blocks 5 of 15 ring sectors against 14; and the same rings blocked as bent pipes with an inlet and an outlet have the same quality, take 2 to 12 times as long and more blocks, and two of the sections are blocked round the axis only. `patch.propose` still cannot tell the cut faces of a ring from the ends of a bent pipe: it names them openings or box sides, and you give them the role `symmetry` with `patch.set_role`. Not blocked: a round section drawn with fewer than 14 flat pieces. Requirements v1.24 (BS-24); [recipe 204](docs/recipes/block.md#propose-ring-sector), [method and benchmarks](research/automatic-rough-blocking.md#step-1b-part-9-sectors-of-a-ring).
+- **Rough blocking: the axis of a half model can be named by hand.** A half model whose wall is bumps or pockets for more than half (a chamber whose bowl has eight bumps round it) was refused, because too little of its wall turns about the line KoflCraft finds for that line to count as the axis on its own (the 50 % rule of the half model stays). Name the axis in the settings, `"mesher": {"axis": {"point": [0, 0, 0], "direction": [0, 0, 1]}}`, or as the input `axis` of `block.propose`, and the part is blocked round that line whatever its walls say: the half bowls with bumps of 0.1, 0.25 and 0.4 get 16 blocks with quality 0.78, 0.77 and 0.76; the one with bumps of 0.25 grids into 224 hexahedra that FoehnCraft reads back with no inverted face, 20.9° and a skewness of 0.15 (by hand). The line must lie in the cut plane (within 1° and 1 % of the part's size it is laid into the plane) and the cut face must lie on both sides of it; otherwise it is refused with the numbers. The refusal of a half model now ends with the best line it found, in the form of the setting, to check and copy. The report and the picture say where the axis came from (`sector.axis_from`) and give the walls' best line beside a named one; when the blocking fails about a named axis, the reason says so. A part that is no half model (an inlet, no symmetry face, two symmetry planes) refuses the key instead of ignoring it, as do the polyhedral and auto meshers and a block topology. Requirements v1.25 (BS-24); [recipe 206](docs/recipes/block.md#propose-half-model-axis), [rules and numbers](research/automatic-rough-blocking.md#step-1b-part-10-the-axis-of-a-half-model-named-by-hand).
+- **Rough blocking: half a dome under a flat head is blocked.** Where a sector or a half model meets its axis, its blocks there are split into a kite and two blocks over each pair of segments, and some corners of the kite were put on a chord of the wall instead of on it. Where the wall is flat along the axis (a flat head, a cone) that does no harm; on a dome the corner in the middle of the turn lay up to 8.7e-4 inside the curved wall, `block.check` refused every layout and no dome under a flat head was blocked. The kite's corners are now moved onto the wall like every other block corner: half a dome of depth 1 and half a ball under a flat head are 16 blocks with quality 0.81 and 0.80. [Rules and numbers](research/automatic-rough-blocking.md#step-1b-part-11-the-corners-of-the-blocks-at-the-axis-on-a-curved-wall).
+- **Block check: a corner on a sharp rim of an STL wall is on the wall from either side.** `block.check` measured how far a block corner lies from an STL wall from the curved (Phong) surface of the flat triangle nearest the corner. At a sharp edge each side curves on its own (a flat head ends on the chords of its rim, a round liner bulges past them), and a corner on the rim lies on both sides' triangles, a tie that rounding decided: corners put on the one side were measured from the other and refused. So half a chamber with a bowl was blocked with 48 facets round and refused with 45, 47, 49 or 63. The check now measures from the nearest side (`TriSurface::distance`), and those half bowls are 16 blocks with quality 0.778. Only the measure changes: no grid that passed changes, and no topology that passed is refused now. [Rule and numbers](research/automatic-rough-blocking.md#step-1b-part-12-a-block-corner-on-a-sharp-rim-from-either-side).
+- **Rough blocking: a whole part of revolution is blocked round its axis.** A part without openings and without symmetry faces that turns about an axis (a whole bowl, a tank, a dome under a flat head) was refused as a part without openings and without a loop to cut open. It is now blocked like a sector through a whole turn that closes on itself, with no ends: the whole bowl, the tank and the dome get 32, 44 and 32 blocks with quality 0.78, 0.73 and 0.81 in under 2 s. The axis is the line its walls turn about, found anywhere in space from the directions the walls face, under the rule of the half model (at least half of the walls that can tell turn about it); it is exact to rounding on parts of revolution and closer than the principal axis of inertia when a pocket sits on one side. The settings key `mesher.axis` (or the input `axis` of `block.propose`) names it instead, for a part whose walls do not say it: a ball, which turns about every line through its centre, deep bumps round a bowl, or a pocket on one side that pulls the walls' line off the part's own axis. A part that is no part of revolution is refused with the share of its walls that turns about the best line and that line in the form of the key. A section is now cut where it crosses the axis, so a flat head tessellated without a vertex on the axis (a fan, as CAD programs write it) is blocked too. A ring or a coil keeps the route of a closed tube and refuses the key. When a half model or a whole part is not blocked about the line its walls give, the reason gives that line and the key. Requirements v1.26 (BS-24); [recipe 209](docs/recipes/block.md#propose-whole-part), [method, benchmark and limits](research/automatic-rough-blocking.md#step-1b-part-13-a-whole-part-of-revolution).
+- **Rough blocking: parts of revolution with sudden steps are blocked.** A pipe that steps out into a chamber and back into a pipe, two chambers in a row or three steps along the axis were not blocked: the line of the section's cross field along one pipe's wall crossed the chamber and ran on past the other step's corner, or passed it a little apart, and the layout had an edge with no patch beside it or a patch with three corners. A line of the field now ends at a sharp corner it reaches, and two lines that join the same corners within a mesh size of each other are one. Of seven stepped parts of revolution 3 were blocked before and all 7 now, at quality 0.78; every other proposal is unchanged. [Method and benchmark](research/automatic-rough-blocking.md#step-1b-part-14-sections-with-sudden-steps).
+- **Rough blocking: the revolved stretch of a part with openings is cut off and blocked round its axis.** A pipe that steps out into a chamber and a wider collector and back into a pipe, with a bend at one end or both or a port on the axis, was blocked only in its bends (17 % to 25 % of the volume): the flow potential cut the chamber into a box and remainders, which have no block route. The part is now cut where its straight pipes end, at a ring of facet corners square to the axis, before the first facet that does not turn about the axis; the stretch between is blocked round its axis as a whole part, and the pieces beyond take the route of their pipes. On 14 stepped chambers of 20 to 64 facets round every part is blocked complete (the stretch 72 blocks at quality 0.80, each bend 20 or 25 blocks at 0.81) in 2.4 to 7 s, and FoehnCraft reads the grids back with no inverted face. The axis is fitted again to the walls between the first and the last step, since the bends pull the axis of all the walls 0.5° to 0.7° off. Each cut is two patches of the role `interface` (`cut_0_end` on the stretch's side, `cut_N_start` on the piece's), with the same number of cells round but not conformal. `plan/proposal.json` says under `revolved_stretch` where the part was cut and about which axis. Requirements v1.27 (BS-24); [recipe 211](docs/recipes/block.md#propose-revolved-stretch), [method, benchmark and limits](research/automatic-rough-blocking.md#step-1b-part-15-the-revolved-stretch-of-a-part-with-openings).
+- **Rough blocking: the cuts of a revolved stretch are joined conformally.** The stretch cut off a part with openings and the pipes beyond it met at two interface patches per cut, with as many cells round but not the same points (60 block faces against 48), which a solver has to couple. The pipe that ends on a cut now takes the stretch's block faces on the cut as its section layout (`joined`) and is welded to the stretch there, so the grid is one piece and its boundaries are the walls, the inlet and the outlet. A sheet of block edges through a cut takes the larger of the two sides' cell counts. On 15 stepped chambers of 16 to 64 facets round every cut is joined and the whole passes the gate at quality 0.79 on one trial grid (4,152 to 4,236 cells with two bends, 2,136 to 2,472 with one, 3 to 7.7 s), and FoehnCraft reads the grids back as valid with no interface (8.8° and 0.21 at most). A cut stays two interface patches, with the reason in `revolved_stretch.ends[].join_reason`, when the piece beyond is not blocked or its pipe takes another layout (`mesher.layouts`). Beside a cut the stretch's cells along the axis are still about nine times as long as the pipe's; grading them is a next step. Requirements v1.28 (BS-24); [recipe 212](docs/recipes/block.md#propose-joined-cuts), [method, benchmark and limits](research/automatic-rough-blocking.md#step-1b-part-16-the-conformal-join-at-the-cuts).
+- **Rough blocking: the cells of a revolved stretch are graded along its axis to the pipes' at the cuts.** After the conformal join, the stretch's cells along the axis were those of its meridional section: beside a cut 1.5 long where the pipe's were 0.13 to 0.17, a step of more than ten from one cell to the next. The stretch's edges along the axis now take one size that grows from the pipe's first cells at each cut, and from their own cells, by at most the proposal's largest growth (1.25) per cell: gradient limiting in closed form along the axis (`mesh_algorithms::block::grade`). Each line of block edges along the axis wholly in the stretch takes the cells that size asks, rounded to the nearest count and never fewer, and each edge a law with those end cells; a wall spacing and one-cell edges are kept. On 15 stepped chambers of 16 to 64 facets round every stretch is graded: the whole passes the gate at 0.79 as before, with 4,980 to 5,064 cells (two bends) or 2,304 to 2,940 (one bend), 8 to 22 % more than before; at 48 facets round the largest step along the axis falls from 11.5 to 1.6, the stretch's first cells at a cut are 0.94 to 1.01 times the pipe's, and FoehnCraft reads the grids back as valid (8.8° and 0.21 at most). `revolved_stretch.along_axis` reports the cells beside each cut and the lines graded. The largest volume ratio, 15, stays: it lies in the chamber where the thin cells at the pipe's radius meet the ring outside them, one cell across, not at the cut as the note of the join said (graded across the axis in the entry of PR 214). Requirements v1.29 (BS-24); [recipe 213](docs/recipes/block.md#propose-graded-stretch), [method, benchmark and limits](research/automatic-rough-blocking.md#step-1b-part-17-the-stretchs-cells-along-the-axis-graded-to-the-pipes).
+- **Rough blocking: the cells of a revolved stretch are graded across its axis from the inner ones.** After the grading along the axis, the largest jump from one cell to the next lay in the chamber, across the axis: the ring at the pipe's radius has cells 0.07 to 0.125 thick, and the chamber's outer ring outside it was one cell 0.69 thick (the gate's largest growth 8.0 to 8.2, FoehnCraft's largest volume ratio 15). The stretch's cells across the axis now take the same gradient-limited size as along it, by their distance from the axis (`mesh_algorithms::block::grade::from_line`), grown from the own cells of every edge that runs away from the axis, the ring's included although its line of edges runs on into the pipes and keeps its cells. On 15 stepped chambers of 16 to 64 facets round both outer rings are graded (the chamber's five cells across in place of one, the collector's two): the whole passes the gate at 0.79 as before, its largest growth 1.67 to 1.69, with 5,604 to 5,688 cells (two bends) or 2,712 to 3,468 (one bend), 12 to 18 % more; at 48 facets round FoehnCraft reads the grids back as valid with a largest volume ratio of 1.9 in place of 15 (8.8° and 0.21 at most, as before). `revolved_stretch.across_axis` reports the lines graded. The notes of PRs 212 and 213 put that volume ratio where the kites at the axis meet the ring and gave the trial grid's non-orthogonality as its largest growth; both are corrected. Requirements v1.30 (BS-24); [recipe 214](docs/recipes/block.md#propose-graded-across), [method, benchmark and limits](research/automatic-rough-blocking.md#step-1b-part-18-the-stretchs-cells-across-the-axis-graded-from-the-inner-ones).
+- **Rough blocking: the gate measures non-orthogonality as a finite-volume solver does.** The gate's largest non-orthogonality of an inner face was the angle between the face's normal and the line through the corner averages of its two cells; FoehnCraft's reader, like a solver, takes the centroids of the cells' volumes. Two long neighbours that taper opposite ways have their centroids shifted apart along the face they share, which the corner averages do not show (72° against 0° on two such cells). `mesh_algorithms::block::quality3d::measure` now takes the volume centroids, which the skewness has used since v1.20, so `gate.max_non_orthogonality_deg` of every proposal, the 3D trigger of a split and the check of an inserted piece read the solver's angle; no verdict reads it, so no proposal changes. On nine public parts the gate now gives FoehnCraft's figure over the inner faces of the same grid (8.77° on the stepped chambers, up to 1.5° higher than before on the bowls and half models). FoehnCraft's largest figure also takes the boundary faces, which the gate does not. Requirements v1.31 (BS-31); [method, benchmark and limits](research/automatic-rough-blocking.md#step-1b-part-19-the-gates-non-orthogonality-between-volume-centroids).
+- **Rough blocking: the gate's non-orthogonality covers the boundary faces.** FoehnCraft's reader, like a finite-volume solver, also measures the angle at a boundary face, from the cell's centroid to the face's; on coarse sectors and half models these are the largest (22° to 42° against 10° to 18° between cells), and the gate measured inner faces only. `mesh_algorithms::block::quality3d::measure` now gives the boundary faces' largest angle too (`max_boundary_deg`), and `gate.max_non_orthogonality_deg` of every proposal is the largest over all faces, with the boundary's share in `gate.max_boundary_non_orthogonality_deg`. A face's centroid now weighs the triangles of its fan by their area along its normal, as FoehnCraft does, which moves the skewness of a warped face in the sixth digit. On nine public parts the gate gives FoehnCraft's figure to the four digits its report shows (33.16° on the sharp bowl sector, where the gate said 17.09°). No verdict reads it, so no proposal changes; the 3D trigger of a split still compares the inner faces. Requirements v1.32 (BS-31); [method, benchmark and limits](research/automatic-rough-blocking.md#step-1b-part-20-the-gates-angle-at-boundary-faces).
+- Rough blocking: where a section has two steps of different radius (a
+  pipe into a chamber and out into a narrower pipe), the line of the
+  layout between the two step corners now runs from the one corner to the
+  other, so the ring at the pipes' radius narrows evenly along the chamber
+  (BS-25, requirements v1.33). Before, it kept the narrower pipe's radius
+  and jumped in the first cells after the inlet step: a stepped chamber
+  with the outlet pipe a fifth narrower was read at 39.7° and a skewness
+  of 0.65, now 8.7° and 0.21, as with alike pipes. Design note step 1b
+  part 21.
+- Patch maps: the role `periodic` pairs two boundary patches (BC-04,
+  requirements v1.34). `patch.set_role` with `"role": "periodic"` and a
+  `partner` makes the two a pair, with the motion between them found from
+  two plane patches (a translation between parallel planes that face
+  apart, else the turn about the line the planes meet in) or given as a
+  translation or a rotation. Every read of the map checks that the pair
+  repeats under its motion and refuses it with what is off. A map with a
+  pair is version 1.1; maps without one stay 1.0. Another role, a merge,
+  a selection or a split that changes a paired patch ends the pair and
+  lists the other side in `change.unpaired`. `bc.skeleton` writes the
+  pair, with the motion on one side as FoehnCraft takes it (a
+  translation as FoehnCraft reads it, a turn as a TODO line with the
+  agreed `rotation_*` keys commented out, since FoehnCraft pairs
+  translated faces only). `kofl mesh` and block
+  grids refuse periodic patches until a mesher matches the two faces node
+  for node (step 1c part 2). Design note step 1c part 1.
+- Block grids with periodic pairs (BS-26, FC-13, requirements v1.35). A
+  block topology carries a pair as two patches with the role `periodic`,
+  each naming the other in `periodic` with the motion that carries it
+  there (a translation or a turn); a topology with a pair has the
+  version 1.1, and its check refuses a pair whose two sides do not
+  repeat block for block, with what is off. The grid takes each node of
+  the second side for the image of a node of the first, the variational
+  smoother slides both in their planes, and every node of the second
+  side is then set to the image of its node of the first (a node on both
+  sides onto the axis of the turn). The written mesh is checked as
+  FoehnCraft pairs it, face for face and node for node within 1e-6 of
+  the face size, the two faces facing each other; the report gives each
+  pair (`periodic`, `smoothing.periodic`). On seven public sectors and
+  half models the two sides match to round-off, and measured as the
+  inner faces they are, the cut faces of a 45° sector have no angle left
+  (0.0001° to 0.03°, the 33° to 34° FoehnCraft reads at mirror planes is
+  gone); FoehnCraft pairs a translated pair of a pipe, every face.
+  `block.set_patch` keeps a pair through a rename and ends it with
+  another role (`change.unpaired`). Proposals still give cut faces the
+  role symmetry, and `kofl mesh` on a surface refuses periodic patches.
+  Design note step 1c part 2.
+- A sector with matching cut faces in one command (BS-26, BC-04,
+  requirements v1.36). Pair the two cut faces in the patch map with
+  `patch.set_role` (role `periodic`, `partner`); `kofl mesh PART PLAN
+  --mesher block --plan` now writes the pair into `blocks.json` (role,
+  partner and motion on both patches, version 1.1), its gate measures
+  the pair's faces as inner faces (a 45° bowl sector 33.16° to 15.50°),
+  and `kofl mesh PLAN/blocks.json MESH --confirm` writes the mesh with
+  the second cut face the first one turned, node for node. The other
+  meshers of a surface still refuse periodic patches, now with the block
+  route as the fix. Design note step 1c part 3.
+- The whole part from a periodic sector (BS-26, requirements v1.37).
+  With `{"output": {"full_part": true}}` in the settings, `kofl mesh
+  PLAN/blocks.json MESH --confirm` writes a sector whose cut faces are a
+  periodic pair turned by 360°/n as the whole part: n turned copies of the
+  sector's mesh, the second cut face of each welded node for node to the
+  first of the next, so the cut faces become inner faces and every copy
+  repeats exactly. The report gives `full_part` (copies, turn, axis,
+  cells). A translated pair, a topology with no pair or several, a turn
+  that does not divide the full turn, non-conformal interfaces and
+  `output.gmsh` are refused with the reason, and so is the key on a
+  surface. Design note step 1c part 4.
+- The case skeleton writes a turned periodic pair with FoehnCraft's keys
+  (FC-13, BC-05, requirements v1.38). FoehnCraft pairs turned faces since
+  its PR 425, so `bc.skeleton` writes `rotation_origin`, `rotation_axis`
+  and `rotation_angle` on the first side of the pair, every number to
+  its last digit (FoehnCraft matches the turned faces within 1e-6 of
+  their size), in place of the TODO note with the keys commented out.
+  FoehnCraft pairs a turn for steady laminar flow and passive scalars so
+  far; the skeleton says so. Checked with FoehnCraft: a 45° sector of the
+  gap between turning cylinders matches the whole ring of turned copies
+  to the solver tolerance; FoehnCraft refuses sectors that reach their
+  axis (a cell there would be its own neighbour across the pair), which
+  are meshed as the whole part instead. Design note step 1c part 5.
+- A made-up vaned wheel passage joins the test ladder (BS-32,
+  requirements v1.39): one passage of a wheel of eight vanes, between a
+  hub and a shroud, cut out between two planes 45° apart, with one vane
+  from hub to shroud. Nothing in it is blocked yet, and a test pins what
+  the proposal reads and why it stops: `patch.propose` does not pair cut
+  faces that do not meet on the axis (pick the second with
+  `patch.select_plane` and pair them by hand); the proposal splits the
+  passage into the runs before and after the vane, the split and the
+  merge at its edges and the two channels beside it; the runs have no
+  sweep stations while cut faces bound their sides, the channels wait for
+  the O-grid round a body and the split and the merge for junction
+  templates. Design note step 1c part 6.
+- The algorithm that blocks a blade passage as a stack from hub to shroud
+  (BS-24, BS-26, requirements v1.40): stations between hub and shroud
+  read in their conformal plane, a ring round the vane's section and ten
+  H blocks out to the inlet, the outlet and the two cut faces, which then
+  match node for node when turned by the pitch; one block layer across
+  the span. On the made-up vaned test passage, fed by hand: 16 blocks,
+  2,112 cells, faces leaning at most 31°, scaled Jacobian at least 0.83.
+  `--plan` does not use it yet. Design note step 1c part 7.
+- `kofl mesh --mesher block --plan` blocks one passage of a vaned wheel
+  whole (BS-24, BS-26, requirements v1.41): a part whose patch map pairs
+  its two cut faces by a turn, with an inlet, an outlet and a vane from
+  hub to shroud, is read as a blade passage (the turn gives the axis and
+  the pitch, the walls along the first cut face the meridians of hub and
+  shroud, the wall clear of both cut faces the vane) and stacked from hub
+  to shroud with the algorithm of #226; the cut faces keep the pair. The
+  made-up vaned wheel passage from its bare surface: 16 blocks, 2,464
+  cells, gate good, faces leaning at most 22.8°; `--confirm` grids it and
+  FoehnCraft's reader reads it with the same angle. Design note step 1c
+  part 8.
+- `patch.propose` pairs the cut faces of one passage of a vaned wheel by
+  itself (BC-03, BC-04, requirements v1.42): two plane faces that do not
+  meet (the hub between them) are told from the ends of a bent duct by a
+  wall inside the part that touches neither and joins two of the faces
+  that end on both (the vane, from hub to shroud), and are proposed as
+  `periodic_1` and `periodic_2`, a periodic pair turned about the axis;
+  `proposal.sector.paired` and the note in `next` say so. From the bare
+  surface of the made-up vaned wheel passage only the inlet and the
+  outlet are left to the engineer: `--plan` blocks it, `--confirm` writes
+  the passage (2,464 cells) or, with `output.full_part`, the wheel of
+  eight (19,712 cells), and FoehnCraft solves both, steady and laminar
+  with an inflow that turns about the axis, to the same flow within
+  5e-8. Design note step 1c part 9.
+- `--plan` blocks a passage of a vaned wheel whose vane is cambered and
+  staggered (BS-24, BS-26, BS-32, requirements v1.43): the ring's corners
+  are found from the nose's direction, the wall's mean normal round the
+  leading edge, and the lines from the ring leave it as round a vane in
+  line with the passage turned with its nose and bend into the inlet, the
+  outlet and the cut lines. The variational smoother moves the two cut
+  faces of a periodic pair as one (each node of the second side as its
+  twin on the first, turned by the pair's motion; the report's
+  `smoothing.periodic_nodes` counts them), which also lifts the straight
+  vane's passage from 22.8° and scaled Jacobian 0.68 to 16.3° and 0.76.
+  The made-up passage with a vane of camber 40° (new test part
+  `ducts::cambered_vaned_sector`): 16 blocks, 2,724 cells, gate good,
+  scaled Jacobian 0.62; `--confirm` writes it and the wheel of eight
+  (21,792 cells), and FoehnCraft gives both the same flow within 1.1e-7.
+  A camber of 50° passes the gate with poor cells (growth 21), 60° is not
+  blocked. Design note step 1c part 10.
+- Test kit for the rough blocking: `python3 tools/checks/rough_blocking.py`
+  builds `kofl`, blocks five public test parts from their bare STL files
+  (bent pipe, stepped chamber, bowl sector, two wheel passages) through
+  `patch.propose`, `patch.set_role`, `--plan` and `--confirm`, and prints
+  one PASS or FAIL line per step; `--part FILE` with `--role PATCH=ROLE`
+  does the same for your own STL file. The new example
+  `rough_blocking_parts` of mesh-engine writes the test parts. Guide:
+  docs/rough-blocking-test.md. No change to the meshing.
+- `--plan` blocks a passage of a radial wheel, its hub and shroud curved
+  from along the axis to outward and its outlet on the rim (BS-24, BS-26,
+  BS-32). `patch.propose` offers the rim, a piece of a cylinder that the
+  vane does not stand on, as the opening `opening_1` beside the inlet, so
+  from the bare surface only the inlet and the outlet are named. The
+  stack reads the vane's sections at the hub and at the shroud just
+  inside the vane's rims (a faceted curved wall lies off the meridian the
+  span share is measured from), and the proposal moves the points of the
+  wall faces' curved edges onto the wall with their vertices. The ring's
+  corners beside the nose and the tail now stand 45° from the nose's
+  direction exactly, which also lifts the straight vane's passage from
+  scaled Jacobian 0.77 to 0.83 (16.3° to 14.6°) and the cambered vane's
+  from 0.62 to 0.64. The made-up radial passage (new test part
+  `ducts::radial_vaned_sector`, the sixth part of the rough-blocking test
+  kit): 16 blocks, 768 cells, gate good, scaled Jacobian 0.62; `--confirm`
+  writes it and the wheel of eight (6,144 cells), and FoehnCraft gives
+  both the same flow within 1.3e-8. The cut faces must be planes through
+  the axis: a wheel with swept-back vanes is not read yet. Design note
+  step 1c part 11.
+
+#### Block grids, the block file and MurmelCraft's blocking editor
+
+- **One block code for KoflCraft and MurmelCraft: the new crate `mesh-blocking`.** The block topology file (`koflcraft.block-topology`), its check, the templates, the edits and the triangle, tetrahedron and prism splits move out of `mesh-engine` into a crate of their own, as they are. MurmelCraft's blocking editor will use the same crate, pinned by its commit, so the window and `kofl` cannot drift apart. The crate reads and writes no file and stays free of the engine's exact pins (`toml`, `sha2`, `cap-std`); `cargo xtask layering` fails when a shared crate reaches a package outside its list (new requirement SW-21). Nothing changes for a user: every `block.*` tool and `kofl mesh` answer as before (25 calls of the old and the new `kofl` compared, 58 files the same byte for byte), and `mesh-engine` re-exports the old paths. For code that uses the crates: `PatchRole` now lives in `mesh-core` (`mesh_io::handoff::PatchRole` is a re-export), and `TopologyFile::load_meshes` is the function `mesh_engine::block::load_meshes`. New check: `python3 tools/checks/shared_blocking_crate.py`.
+- **Block grids: the wall spacing holds on every grid line, not only on the block edges.** A spacing that the edge laws (geometric, two-sided) set at a wall or another boundary face is now the first cell of every grid line that leaves that face between those edges. Before, the interpolation took the edges' first cell as a share of each line's length, so where a block is thicker between its edges than at them the wall cells were taller: for 0.005 asked, 0.0061 on the pipe template, up to 0.0098 under the arc of a half-round duct and 0.0162 along the flat sides of a slot. Now they are 0.0047 to 0.0051 on the scripted ducts of the proposals, with every layout's quality within 0.005 of before (the slot's O-grid, which is not recommended there, drops from 0.65 to 0.61). Read back by FoehnCraft, the largest non-orthogonality of the confirmed grids drops from 59.5° to 28.8° (half round), 74.8° to 61.1° (slot) and 45.5° to 11.2° (pipe). Each such line keeps the spacing the interpolation gave it, mapped smoothly so that its cell at the boundary is the edges' one while its cell at the other end stays, and its nodes stay on the curve through them. Clustering along a wall (an airfoil's leading and trailing edge) and toward faces between blocks is as before, and airfoil grids do not change. Every block grid with a wall spacing changes a little; `kofl mesh` with `--mesher block` and `block.propose` use it. Design note: research/automatic-rough-blocking.md, step 1a part 5, with `cargo run --release -p mesh-engine --example wall_spacing_benchmark`.
+- **Block grids: the two-sided edge law makes its end cells as long as asked.** `tanh` edges (Vinokur's two-sided stretching) took their two spacings as the slopes of the stretching function, so on strongly stretched edges the first and last cells came out 12 % to 90 % longer than asked (0.0064 for 0.005 on 16 cells over 0.5). The slopes are now corrected until the cells fit, to 1e-12. Every grid with the law changes a little: the channel template's wall cell is 0.0020 for 0.002 (was 0.0024), the airfoil C-grid's blocks keep their quality within 0.013, and proposals with edges from wall to wall (the L-shaped duct) get wall cells of 0.0050 for 0.005 (median; was 0.0056). The multi-element airfoil template, whose spacings were chosen on the old law and whose flap gap folds with exact cells, asks for the cells that law made: its grids before the layout optimisation are as before. A block split gives its cut the end cells it measures. Design note: research/automatic-rough-blocking.md, step 1a part 6.
+- **Block topology file 1.3: the recipes of MurmelCraft's blocking editor.** A block topology can now hold, each optional, the tie of each corner (fixed at a corner of kept lines or of the STL's triangles, sliding on a line, sliding on the wall), how each edge finds its way on the geometry (the default rule, along a line, shortest path, plane cut, nearest, straight, or the mean bend of four other edges for the inner edge of an O-grid) with its must-pass points, and a name per block (BS-42). New tools `block.set_tie`, `block.set_edge_way` and `block.set_block_name`; `block.list` shows the entries, and every other edit keeps them whole (a split keeps an edge's way on both halves and ties the new corner). The grid reads none of them: a 1.3 file meshes to the same mesh as the file without them. A file without recipes is written at the version it needs, byte for byte as before. New check: `python3 tools/checks/blocking_recipes.py`.
+- **Edits that warn, and the weld, for MurmelCraft's blocking editor.** The shared crate's edits can run with the blocking editor's gate, which asks only that a topology is sound and leaves what the whole check finds to the editor's live check, so an empty file takes its first corner and a folded block can be moved back (BS-38). `kofl`'s tools keep the whole check. New edit and tool `block.weld_vertices`: the first vertex of each pair is put onto the second, so two blocks are joined at a face in one edit. New check: `python3 tools/checks/editor_edits.py`.
+- **One wall for MurmelCraft's blocking editor.** The shared crate `mesh-blocking` now answers the editor's questions on an STL or STEP surface, on the same curved wall the grid uses (BS-39): where a corner snaps and which tie it gets (line corner, line, triangle corner when asked for, wall), the first hit of the pointer's ray, the wall normal (also averaged on one side of a crease, for an inset), where a tied corner goes when it is dragged, the loops a plane cuts, a section squared to its duct, and the march of a section along a duct that stops where the duct ends or branches. Every query walks the triangle tree: on a pipe of a million triangles a ray takes about 0.01 ms and a section under 2 ms. `block.check` now checks each tied corner against its line, line corner or wall and warns under `ties` (it does not refuse) when one is off, names a line the surface does not have, or names a surface not read. New check: `python3 tools/checks/one_wall.py`.
+- **Building blocks for MurmelCraft's blocking editor.** The shared crate `mesh-blocking` has a new module `build` with the editor's four ways of building blocks (BS-40): a block from eight corners clicked in any order around each face (ordered, paired and turned right-handed), a face pulled off the wall, a section swept along its duct until the duct ends or branches, outside faces extruded together (with the front of a face), a chain split at its nearest cell border with new wall corners kept on the wall, and blocks removed together (the editor may remove the last one). A new block takes its counts from its neighbours, and its outside faces are sorted: faces on a wall go to the patch named as the surface, the rest to `open`. New edit and tool `block.set_faces` puts boundary faces on a patch and a surface. New check: `python3 tools/checks/blocking_build_edits.py`.
+- **Connecting blocks for MurmelCraft's blocking editor.** The shared crate's module `build` connects blocks the ways of the editor's Connect tool (BS-41): a bridge between two outside faces apart (the corners paired with the least twist), a block in the corner between two faces that share an edge (its far corners settle on a corner of the blocking, a line or the wall), one block in a gap whose twelve edges are all block edges, and the weld of one face onto another as one `WeldVertices` edit. New check: `python3 tools/checks/blocking_connect_edits.py`.
+- **Shared crate `block-smoother` (BV0)**: plane block topologies with two-sided spacing laws, their TFI at moving vertices, and the fold-free variational smoother (Garanzha et al. 2021) with sliding walls, held lines and a warm start, without dependencies so that FoehnCraft can pin it by a tag for its moving relief valve grid. The hexahedral block smoother now runs the crate's corner energy and L-BFGS loop and gives bitwise the same grids.
+- **Relief valve section in `block-smoother` (BV1)**: the block topology of FoehnCraft's container relief valve (20 blocks, 9,672 cells) with 0.5 mm cells at the four gap corners, rows that fan out away from the valve, sliding roof top, vent walls and plate underside and held seal lines; the plane smoother converges in 0.6 to 1.8 s per warm start from the seat to a lift of 15 cm without a fold (smallest corner sine 0.50 to 0.53).
+- **Two more edge laws for block topologies** (BS-06): `growth` gives each
+  end its own first cell and growth ratio, with an optional largest cell
+  and even cells between; where these cannot fill the edge, the ratios are
+  lowered (or raised, and the largest cell exceeded) and the block report
+  names it in the edge's new `note`. `tabulated` takes the node positions
+  as fractions 0 to 1 of the edge length, for grids taken over from other
+  meshers (an ICEM CFD blocking, for example). Editing a block grid keeps a
+  tabulated edge's nodes exactly. Existing laws and grids are unchanged.
+- **The shared block crate `mesh-blocking` is on `main`.** The crate behind MurmelCraft's blocking editor, with the block file, its check, the templates, the edits, the wall queries and the build and connect functions, was finished on the retired `integration` branch and now joins everything `main` has gained since: `growth` and `tabulated` edge laws, periodic pairs, zones with kind and material, and the finned pipe template all work through the shared crate. The new `block.*` tools of the editor (`block.weld_vertices`, `block.set_faces`, `block.set_tie`, `block.set_edge_way`, `block.set_block_name`) come with it. The editor's recipes are format version 1.3, because `main` uses 1.1 for periodic pairs and 1.2 for zones; files that the editor's first builds wrote as 1.1 are still read, and are written as 1.3 from then on. `block.set_faces` refuses to make or end a periodic pair, which takes both patches (`block.set_patch` ends one). For code that uses the crates: `Motion`, `Pairing`, `ZoneKind` and `ZoneTag` now live in `mesh-core` beside `PatchRole`, `PatchFile` has the field `periodic` and `TopologyFile` the field `zones`.
+
+#### Meshes from other programs
+
+- **Take over an ICEM CFD blocking** (BS-37): the new tool `icem.import`
+  reads an ICEM CFD text blocking (`.blk`), with its geometry file (`.tin`)
+  for the patch names, into a block topology: vertices, live blocks, node
+  counts, edge spacings as `growth` laws and one patch per family. Edges
+  stay straight (no projection onto the geometry yet) and spline bunching
+  is read as a growth law and reported. The file layout was inferred from
+  sample files; `research/icem-blk-format.md` gives the rules and evidence.
+- **ICEM import reads more blockings** (BS-37): more sample files import (negative surface entities, split blocks with a second list, intervals
+  read by count, "not set" spacings of 1e10); vertices a split block lists without a position
+  are placed by a trilinear fit and counted; edges tied to a curve in `EDGE_CURVES` follow it
+  (`bspline` and `unstruct_curve` of the `.tin`) as spline edges. The topology is written even
+  when `block.check` fails, and the result says so.
+- **Connect ready-made part meshes** (MD-28): `mesh.connect` reads Fluent `.msh` files (ASCII and binary, names and roles as MurmelCraft reads them),
+  copies a passage round its axis and welds the copies along the file's periodic face pairs,
+  keeps one cell zone per part with `[[mrf]]` tables for rotating parts, and writes the surfaces
+  where parts meet as checked pairs of interface patches. Large part meshes
+  connect into one mesh. New reader `mesh_io::fluent`, new
+  `HandoffMesh::from_faces` for meshes that already list their faces.
+- **Imprinted and sliding interfaces in `mesh.connect`** (MD-28): an interface can now be
+  imprinted (`"join": "imprint"`: both sides put onto one cylinder, cone or disc about the axis
+  and cut into each other, so the cells share faces: one conformal mesh for FoehnCraft's
+  `[[mrf]]`) or written as FoehnCraft's `[[sliding]]` pair (`"join": "sliding"`:
+  `<rotor>_rotor_interface` and `<rotor>_stator_interface`). Boundary zones can be renamed and
+  merged by name or `*` pattern (`"rename"`), and the tables carry `[[mrf]]` or `[[sliding]]`
+  by the joins chosen. All interfaces of a machine can be imprinted into one mesh of closed
+  cells. Method note `research/imprint-interfaces.md`.
+
+#### Feature lines, small features and heal
+
+- Feature lines: a thin gap narrower than one cell that ends blind (a clearance groove, a blind slot) is listed with the action `cap`, and `kofl mesh` closes it with a flat wall across its mouth before meshing (`capped_gaps` in the report). A gap open at both ends is never capped. The shared crate `mesh-features` has the new step `cap_gaps`/`apply_caps`.
+- **Feature edges: requirements and the shared crate.** New requirements FE-01 to FE-16 (section 4d): the mesh follows only feature lines marked `keep` and goes over every other line, in four steps (detect, keep or relax, small features, mesh), stored in MurmelCraft's surface file 1.1. The new crate `mesh-features`, which MurmelCraft will share, finds the feature lines of a triangulated surface (chains with corners and loose ends, continued along weaker edges), proposes keep or relax for each with a reason, and lists short lines, narrow faces, thin gaps and thin walls with an action. `kofl mesh` does not use it yet.
+- **Heal checks** in the shared crate `mesh-features` (HEAL-01, HEAL-02): `heal::check` lists what is broken in a triangle soup as read from a file (near-equal points, duplicate triangles, zero-area and needle triangles, winding, inward shells, holes and open borders, non-manifold edges, fins, loose pieces, self-intersections, almost planar patches), each item with its place, triangles, default repair, whether it stops the mesh and a stable code with its numbers. Made-up broken boxes come with the crate and as STL files (`crates/mesh-features/fixtures/heal/`).
+- **`kofl mesh` takes sizes from the prepared surface file** (HEAL-09): the file's smallest gap cell (the smaller of it and `advanced.thickness.min_size` is used, and the report names both), its zones with smaller cells, and a cell size set by hand on a thin gap or wall with the new `feature.small` inputs `resolve` and `cell_size` (the gap no longer stops the run and its walls get that size).
+- **Repair self-intersections** (`repair_intersections`, maintainer's card "cut first, fill if the cut fails"): crossing triangles are cut exactly along the crossing and the parts inside the solid dropped (winding numbers, as in Zhou et al. 2016); a place the cut cannot resolve is removed and filled, and each place reports `cut`, `filled` or `left` with the reason. Coplanar triangles that share a point are no longer reported as crossing.
+- **Heal repairs** in `mesh-features` (HEAL-03, HEAL-04): `weld`, `remove`, `flip`, `orient_outward`, `opening` and `fill_hole` (flat cap or a smooth patch that continues the walls), `split_non_manifold`, `remove_fin`, `remove_pieces` and `flatten`, each returning the new soup with maps from new to old points and triangles so patches and marks follow.
+- **Faster heal calls on 1 M triangles** (HEAL-11): checks 1.10 → 0.9 s, weld 0.62 → 0.37 s (near points looked for only across the cell walls they are near), smooth hole fill 0.51 → 0.21 s (thin-plate energy solved by preconditioned conjugate gradients), gap width 2.26 → 2.05 s (nearer box first).
+- **Per-zone min size** (`SizeZone`, a ball or box with its own smallest cell, in `SmallOptions` and `FeatureSettings`) and **the stored JSON types in `mesh-features`** (`FeatureSettings`, `StoredSmall` with `cap` / `not_capped`, `HealLog`), shared by MurmelCraft and KoflCraft; `mesh-engine` now stores its feature settings and small features with them, and older files still read (HEAL-07, HEAL-08).
+- **Gap width per triangle** (`GapWidth`, the shape diameter function on the fluid side, the same code the gap caps use, with `update` after points moved), **triangles of every small feature**, **funnels** beside caps and resolved rings, **the wall each cap closes** (`Cap::wall`, which `kofl mesh` now takes for the cap's patch) and stable codes for why a gap is not capped (`NotCapped::code`, `CAP01` to `CAP06`).
+- **Cells merged across poor faces.** The new setting `advanced.merge_cells_above` (an angle in degrees, off by default) makes the polyhedral mesher merge the two cells of every interior face more non-orthogonal than the angle into one polyhedron, worst face first, where the merged cell passes the solver rules and the faces around it get better; a neighbour that blocks a merge may join it, up to four cells. No point moves. The report lists the merges, the faces above the angle before and after, and the worst faces left with their place (`merged_cells`). The median dual and hex cores only (CORE-11).
+- **`kofl mesh` can follow only the kept feature lines.** New setting `advanced.feature_lines` (off by default): the wall remesh takes its feature lines from the keep or relax proposal of `mesh-features` instead of every edge over the feature angle, sizes thin gaps with three cells across, and stops before meshing with the gap's number, size and resolving cell size when a gap is thinner than three of the smallest cells. The report lists kept and relaxed lines and the small features under `scaffold.build.feature_lines`. For every build: a wall point where more than three wall directions meet, or where the mitered direction hardly leaves one of its facets, now gets the direction all its facets see best instead of an error; an opening a hair out of plane (single-precision STL) is laid flat; the "off-plane port vertex" and "no common inward wall direction" errors name the place. `mesh-features` takes cell sizes per point (`CellSize`).
+- **Keeping the second line of a narrow ring by hand keeps both.** The proposal relaxes the weaker of the two lines beside a face narrower than a cell. When a person kept that line by hand, the proposal relaxed the other one in exchange; now a narrow face with a line kept by hand is left alone, so the mesh resolves the ring.
+- **Narrow rings are resolved.** A face narrower than a cell between sharp lines (a chamfer, a valve seat, a small step) that is at least as wide as the smallest cell and at least four cells long keeps all its lines. `edge.propose` and `feature.small` list it as a narrow face with the action `resolve` and its width; `kofl mesh` gives the wall there cells of that width and the wall layers at most half of it (`resolved_ring_edges`, `narrowest_resolved_ring`, `layers_limited_at_rings` in the report). Slivers still give up their weakest line. Where a sliver runs out on a kept line the layer direction no longer travels sideways (the layer fronts collided there).
+- **Run report of `kofl mesh`** (FE-10, FE-11, HEAL-10): every polyhedral run writes a TOML report, `foehncraft.report.toml` beside the mesh or `OUT.report.toml` beside the output when it fails: the surface's BLAKE3, per small feature (by the surface file's number) what was done, the cell size reached, the wall layers and the cells and worst faces near it, the places with poor faces away from every feature, whether the wall follows each kept line and how far it passes each relaxed one, and on failure the code, message, last stage and the nearest small feature and line.
+- **Shells with a free edge no longer lose a boundary face in the hand-off.** Where the boundary pieces on the front and the back of a zero-thickness shell would merge into the same polygon (their inner points are doubled, the free edge is not), both sides now keep their pieces instead of one face being listed twice. This error ("a boundary face is listed twice") now names the face's position and its two patches.
+- **Feature lines in the surface file, and tools to prepare them.** KoflCraft reads and writes surface file 1.1: the feature lines as VTK line cells with class (keep, relax), origin (automatic, by hand) and reason, and the small features with their actions; 1.0 files still open, and ParaView and VTK open what KoflCraft writes (the HDF5 writer now writes variable-length strings). New tools `edge.detect`, `edge.propose`, `edge.set`, `edge.list` and `feature.small` prepare a surface step by step; marks by hand always win and survive a new proposal or detection. `kofl mesh` given a prepared file follows exactly its kept lines, with no setting, and a thin gap a person let go no longer stops the run. New page docs/feature-lines.md. In stored small features the resolving size is now `cell_size`.
+- `kofl mesh`: wall layers on a resolved narrow ring now taper to 5 percent of its width at the ring's lines (was half), so they no longer fan into the corner of a small step such as a 0.5 mm step at a cylinder top.
+
+#### Porous structures
+
+- **Porous structures, stage 1** (PS-01 to PS-56, new section 4f): the shared crate `mesh-porous` (also used by MurmelCraft) describes TPMS lattices (gyroid, Schwarz P and D, I-WP, Neovius, Fischer–Koch S, F-RD, Lidinoid, Split P and your own periodic formula; sheet, network or surface) and straight-channel honeycombs (square, rectangle, hexagon, triangle; cpsi or pitch, wall in mm or mil, channel fillets) as solid fields, read from the new file `koflcraft.porous` 1.0 (TOML). `kofl porous new|inspect|cell` (tools `porous.new`, `porous.inspect`, `porous.cell`) write a starter file, check a file and make a zone's periodic unit cell as a closed STL with a report: solid fraction, wetted area, hydraulic diameter, a sheet's measured wall, a honeycomb's open frontal area and hydraulic diameter beside the closed forms. New codes POR001 and POR002. No grading, housing or mesh yet.
+- **Porous structures: the preview's WGSL** (PS-39): `mesh_porous::wgsl` generates the GPU code of a zone's solid field for MurmelCraft's live preview from the same formulas as the CPU field (a test checks they agree to 1e-12, and naga validates the WGSL of every type, a typed formula and a honeycomb); every number goes into one uniform, so a slider needs no new shader. `parse` and `write` read and write a `koflcraft.porous` file without and with the checks, for an editor.
+- **Porous structures in a housing** (PS-12, PS-13, PS-28 to PS-34, PS-41, PS-55): `porous.house` puts a TPMS or honeycomb structure into a housing from an STL (in mm unless told otherwise) or STEP file. It says whether the file is the metal or the space inside it, finds the openings and makes them ports, and gives the structure the usual join: a fillet and walls that grow thicker towards the housing for a TPMS, a skin and filled rim channels for a honeycomb. `porous.body` writes housing and structure as one closed solid (STL) with a report: separate parts, trapped pockets, which ports each passage reaches, whether two fluids meet, porosity and wetted area. A port can keep a space free (`clear`) or feed one of the two passages only (`passage`, `seal`), which also plugs a honeycomb by turns. The file `koflcraft.porous` is 1.1 with a housing; files without one stay 1.0. `mesh_porous::wgsl` draws the joined field for MurmelCraft's preview.
+- **Grading of porous structures** (PS-07, PS-10, PS-23, PS-24, PS-27, PS-56): walls and cells change in size across the part. `porous.grade` (`kofl porous grade`) sets profiles along x, y, z and the distance r from the lattice axis (constant, linear, power, smooth or a table) and formulas of x, y, z, r and the distances to the housing, a port or a datum, as factors or as lengths added. Cell sizes along their own axis are met exactly; sizes by formula come from the phases that fit the wish best (least squares, solved by cosine transforms), and the report says where they miss it. `frame.cylindrical` puts a whole number of cells round an axis, and `[zone.grade.blend]` turns one TPMS type into another. Walls keep the thickness asked for through all of it. `porous.inspect`, `porous.cell` and `porous.body` report the thinnest and thickest wall and the smallest and largest cell with their places; a wall that vanishes or fills its cell is said, never changed. The file `koflcraft.porous` is 1.2 with a grading; other files keep their version. `mesh_porous::Lattice` holds a zone with its phases, and `mesh_porous::wgsl` draws it.
+
+#### Polyhedral meshing
+
+- **Flat walls: the wall recovery ends where it used to split without end.** Two flat plates across a box (as `shells`, or as the contacts of `domains`) could stop `kofl mesh` with "the wall could not be recovered in the volume mesh" after 41,431 points, depending on where the plates were. The recovery split a wall edge that was not Delaunay in its plane, and then split the edges that split had left, again and again. It now flips those edges in the plane instead. The wall keeps its shape exactly, and a wall that needed no recovery point gives the same mesh as before; the one-tube furnace needs 23 recovery points instead of 48.
+- Fixed: tiny cells where interior points of the tetrahedral scaffold
+  piled up beside an obtuse surface triangle, from both sides of a contact
+  between two regions (1,192 cells down to 2e-17 m3 in one spot of the
+  heat exchanger). The refinement now refuses a circumcentre inside the
+  smallest sphere through a surface triangle (Shewchuk's encroachment
+  rule). Heat exchanger at 5.5 mm: smallest cell 7e-12 m3, faces above 70
+  degrees non-orthogonality 5,095 to 2,732, faces with skewness above 0.9
+  740 to 301, build 116 s to 100 s. Other meshes change by a few cells
+  (the test elbow: one more split cell). `report.json` counts the refused
+  points as `scaffold.build.encroached_points`.
+- Fixed: a tetrahedron of no volume on two triangles of an inner surface
+  (a shell, a contact between regions) is removed also where the
+  tetrahedra on its side leave no room for the edge removal: the surface
+  takes the other diagonal of the quadrilateral and the old one is
+  removed on the far side. Four corners of a contact face on one circle
+  with the points below lined up under them (the side of a swept plate,
+  a tube end) left such tetrahedra, and the mesh was refused with cells
+  of no volume (`MESH006`). The scaffold report counts
+  `turned_inner_diagonals`.
+- Changed: the hand-off joins the boundary faces one cell has on one
+  patch into one polygon per flat side. Before, they were joined only
+  when all of them lie in one plane, so a cell at an edge of the wall
+  kept every small piece, and FoehnCraft measures each piece against the
+  cell centre. On the duct assembly of the fixtures the faces over 70
+  degrees that FoehnCraft counts go from 15 to 1. Cells, volumes and
+  patch areas do not change; curved wall pieces stay as they are.
+- Fixed: a face of a split polyhedral cell could be wound inwards (CORE-04).
+  The quadrilateral of a corner piece on a face of its tetrahedron took
+  its winding from the middles of the edges, and a middle that the wall
+  corners moved onto the exact STEP face can lie on the other side of a
+  flat tetrahedron. The part of a split cell with that face was then not
+  closed, and one such cell sent the whole mesh back to flat wall faces
+  (the heat exchanger with swept tube walls: 2 of 356,672 cells, 583,746
+  cells instead of 407,729). The winding is now read from the corners of
+  the tetrahedron.
+
+#### Motion transfer
+
+- **The overlap transfer reads SU2 meshes.** `kofl motion transfer` and the `motion.transfer` tool take 2D and 3D ASCII SU2 files; a 2D file is extruded by `--thickness` as the solver extrudes it, so a FoehnCraft run on one SU2 mesh can start another mesh of the same domain (`[initial.from]`). `--closure` sets the largest share of a cell the other mesh may leave uncovered.
+- **Moments about the cell centroid.** The closure of the first moments is now measured about each cell's own centroid, so a partly covered cell no longer depends on the origin (0.95 before, 2.8·10⁻³ now on a plume mesh of 381 500 cells).
+
+#### Patches, limits, documentation and release files
+
+- Release files: the Windows build of the Executables workflow gives rustc's threads 64 MiB of stack (`RUST_MIN_STACK`), because thin LTO of the STEP reader's `step-io` crate overflowed the default stack and the 0.6.0 release got no downloads at first.
+- **READMEs use neutral hardware names.** CPU and GPU instead of vendor brand names; vendor names remain only in build flags, crate names, macOS signing steps and other places where an instruction needs them.
+- **MCP input limits are soft and much higher.** The server now reads files up to 1 GiB (was 8 MiB), STLs up to 5,000,000 facets (was 100,000 for duct builds, 200,000 for patch tools) and builds up to 5,000,000 cells and 8 GiB of output (was 500,000 and 1 GiB). A file over the size limit no longer fails with an I/O error: like every other limit it asks the person to allow it once. The command line still has no limits.
+- **Meshing tools guide.** `docs/meshing-guide.md` shows which mesher and tool fits which geometry, how to call each one, and which of them combine, with two combination matrices, typical tool chains and the combinations that do not work yet. The README and the recipes link to it, and AGENTS.md now asks every feature PR to keep it up to date.
+- **Kraxn files once, without the version in the name.** The release attaches Kraxn as `kraxn-macos-universal.dmg`, `kraxn-windows-x86_64.exe`, `kraxn-linux-x86_64.tar.gz` and `kraxn-linux-aarch64.tar.gz` only, no longer also as identical `kraxn-<v>-…` copies. The download links (`releases/latest/download/…`) stay the same.
+- **STL reader: a solid may end with `end solid`.** Some exporters end an ASCII solid with `end solid` in two words instead of `endsolid`; the reader refused such a file at its last line. It now reads it like `endsolid`, with the solid's name or without; a different name is still refused (BS-35, tolerant reader).
+- **Status exchange with MurmelCraft.** New `docs/exchange.md`: one file where the KoflCraft and MurmelCraft coordinators record their running threads, merged PRs, what they wait on and open questions.
+- **`patch.propose`: the `neighbours` of a region are ids.** The result lists for every region the regions across its rim. They were documented as ids (a region's `id` is its lowest facet) but written as positions in the list, so on a box the side `xmin` named the opposite side `xmax` among its neighbours, and two regions that do not exist. They are ids now, in increasing order. No proposal changes: patches, names and roles are as before.
+- **No names of third-party test data in the repository**: the ICEM import docs, comments, research note and changelog no longer name the test case whose blocking files the layout was read from (the maintainer does not know its licence); they say "sample files". No code changes.
+- **Bills of materials with every release.** `tools/sbom.sh` writes a
+  CycloneDX 1.6 file for each program and release target; Executables
+  attaches them to the release and lists them in `SHA256SUMS.txt`.
+- **Known vulnerabilities stop a release.** `tools/vulncheck.sh` checks the
+  lock file against the RustSec advisories, in CI on every push and pull
+  request, once a day, and before each release.
+- **Updated dependencies:** `serde_json` 1.0.157 (RUSTSEC-2026-0649, -0650,
+  -0659: deeply nested JSON could end the MCP server) and `serde` 1.0.230
+  (1.0.229 was withdrawn).
+- **Release files: an Intel Mac can build the Mac programs.** Run by hand, the Executables workflow takes the kind of Mac (`mac_runner`), for days when GitHub has no Mac with Apple silicon free; both kinds build the same universal programs.
+- The code passes the checks of Rust 1.101 (a new Clippy rule); nothing changes in what the programs do.
 
 ## 0.6.0 (2026-12-08) – block grids on CAD, an engine head template, rotor zones
 

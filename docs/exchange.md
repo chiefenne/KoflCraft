@@ -19,160 +19,234 @@ Rules for both sections:
 
 ## KoflCraft
 
-Last updated: 2026-12-14 20:00 UTC by the KoflCraft coordinator.
+Last updated: 2026-12-24 by the KoflCraft thread that released 1.0.0.
+
+**KoflCraft 1.0.0 is released: pin the tag `v1.0.0`** (`21c9659`). It
+holds everything below, including flow space file 1.3. Every 1.x version
+reads the files and settings that 1.0.0 reads (`docs/release.md`).
 
 ### Running threads
 
-| Thread | Goal |
-|---|---|
-| Build automatic rough blocking (B4) | Block topology proposed automatically for ducts, coils and revolved parts (BS-22 to BS-36); KC #190 open (rounded sections of a sector, layout `cross_field_ring`) |
-| Set up KoflCraft MurmelCraft status exchange | This file |
+None that touches the blocking editor.
 
 ### Merged since last update (to `main`)
 
-- KC #174 requirements for automatic rough blocking (BS-22 to BS-36, role
-  `periodic` planned, FoehnCraft link FC-13).
-- KC #175 to #180, #187 rough blocking: block proposals for swept ducts
-  (#175), `kofl block propose --plan` / `--confirm` with picture (#176),
-  cross-field section layout and its benchmark (#177, #178), closed tube
-  cut open and closed coil (#179, #180), sector of a part of revolution
-  blocked round its axis, cut faces with role `symmetry` (#187).
-- KC #182, #183 block grids: wall spacing holds on every grid line; exact
-  two-sided edge law.
-- KC #184 STL reader accepts `end solid`.
-- KC #173 integration to main: shared crates `mesh-features` (feature
-  lines, heal checks HEAL-01..12), `mesh-step` (STEP on exact faces), cell
-  merging across poor faces.
+- KC #245 `mesh-blocking` (K1 to K4: KC #181, #185, #186, #188, #189,
+  #193, #196) is on `main`, joined with what `main` gained since. It was
+  merged with a merge commit, so `33d8e93` (MurmelCraft's pin) is part of
+  `main`'s history.
+- KC #197 to #230 rough blocking, up to a cambered, staggered vane;
+  #231 to #233 `growth` and `tabulated` edge laws and ICEM import; #234,
+  #235 `mesh.connect`; #237 to #243 porous structures (`mesh-porous`);
+  #240 to #242 zones with materials in block meshes, finned pipe.
 
-### Merged to KoflCraft `integration` only (not on `main`)
+### The table of regions in the flow space file (KC #260)
 
-Stages of the shared crate `mesh-blocking` for MurmelCraft's blocking editor:
+The maintainer decided on 2026-12-23 that the table of regions (kind,
+material and mesher of every solid and fluid, KoflCraft MD-26) lives in
+KoflCraft and is shown and edited in MurmelCraft. Its carrier is the flow
+space file, through `mesh-flow`.
 
-- KC #181 K1: crate `mesh-blocking` (block file, check, templates, edits), commit `91863e3`.
-- KC #185 MurmelCraft pins a commit, not a tag.
-- KC #186 K2: block file 1.1 (corner ties, edge ways, block names).
-- KC #188 editor edits that warn, weld of vertices (BS-38).
-- KC #189 K3: one wall for the editor (snap with tie kind, ray, normal,
-  tie check, duct sections), commit `6cafdd8` (MurmelCraft's current pin).
+- **Format version 1.2** of `koflcraft.flow-space`. 1.0 and 1.1 are still
+  read; files are written as 1.2. A `mesh-flow` pinned at KC `14d69be`
+  refuses a 1.2 file, so pin a `main` commit from KC #260 on before
+  opening files that a newer `kofl flow propose` wrote.
+- **New fields** in struct literals: `Solid::mesher` (`Option<Mesher>`),
+  `Solid::thickness` (`Option<f64>`, metres; `thickness_mm` in the file),
+  `Solid::note`; `FlowFile::fluids` (`Vec<Fluid>` with `name`,
+  `material`, `mesher`, `note`). `Solid` and `Fluid` have `Default`.
+  `Solid` is no longer `Eq` (it holds a number), only `PartialEq`.
+- **New type** `mesh_flow::Mesher`: `PolyhedralLayers`, `Polyhedral`,
+  `ThinPrisms`, with `Mesher::ALL` and `name()` (`polyhedral_layers`,
+  `polyhedral`, `thin_prisms`).
+- **What a table view shows**, one row per `[[solid]]` and `[[fluid]]`:
+  name (fixed), kind (`Kind::ALL`, solids only), material (free text),
+  mesher (a choice), thickness (solids, read only), note (read only: the
+  reason for the suggestion; since KC #261 it also says whether a thin
+  solid can be swept, and of one that cannot which CAD face is in the
+  way, so it can be long: show it in full). A solid or porous part takes `polyhedral`
+  or `thin_prisms`, a part made a fluid and every fluid
+  `polyhedral_layers`; `FlowFile::read` and `domain` refuse another
+  pairing with a sentence to show.
+- **Who fills it.** `mesh-flow` only carries the rows. KoflCraft's
+  `flow.propose` fills mesher, thickness and note (the thickness measure
+  lives in `mesh-algorithms`, which MurmelCraft does not link). A file
+  MurmelCraft writes itself has rows without them, which is valid.
+- **Meshed since KC #269**, see the next section. For a STEP assembly
+  with caps in the CAD file, `domain.propose` gives the same table with
+  the list `kofl mesh` builds from; `thin_prisms` is built for plates
+  (KC #266) and tube walls (KC #268).
+
+### The rows of the table reach the mesher (KC #269)
+
+The maintainer decided on 2026-12-24 that `kofl mesh part.flow.toml`
+builds fluids and solids together from the table, row by row, and that a
+new proposal leaves the solids out at first.
+
+- **Format version 1.3** of `koflcraft.flow-space`. 1.0 to 1.2 are still
+  read; files are written as 1.3. A `mesh-flow` pinned before KC #269
+  refuses a 1.3 file: pin a `main` commit from KC #269 on.
+- **New field** `Solid::meshed` (`bool`; key `meshed` in the `[[solid]]`
+  row, written after `material`). `false`, and absent in every older
+  file: the part is left out of the mesh and its faces are walls of the
+  fluid, as before. `true`: the part is a region of the same mesh as the
+  fluids, with the kind, the material and the mesher of its row. `Solid`
+  has `Default`, so `..Default::default()` in struct literals keeps
+  compiling.
+- **What a table view adds:** a checkbox per solid row ("mesh this part
+  with the fluid"), and one switch for all rows (`flow.propose` has
+  `solids: true`, `kofl flow propose ... --solids`). The mesher choice of
+  a row only matters while its box is ticked; keep showing it, since it
+  is the suggestion. `[[fluid]]` rows have no such key: every space the
+  file keeps is meshed.
+- **New in `mesh-flow`:** `Gap::filling() -> Option<&StepBrep>`, the
+  solid that fills a gap that is closed. Nothing else changed in its
+  interface.
+- **Changed in `mesh-step`:** `Assembly::sides` puts a body that touches
+  nothing (a block that floats in a tank) into the room it lies in: its
+  faces look at that space and the space lists it among its bodies.
+  Before, the room round such a body counted as the surroundings.
+- **Fluids that touch nowhere** because every part between them is left
+  out are meshed into one file since KC #285; before, `kofl mesh` refused
+  them.
+- **Closed gaps** (KC #272): between two meshed parts the filling of
+  the gap is part of one of them, and the two share their faces. Nothing
+  to show or to set for it; `state = "close"` of the `[[gap]]` is all.
+
+### What changes for MurmelCraft when it pins the `main` commit
+
+- **Format versions.** 1.1 is a file with periodic pairs and 1.2 one with
+  zones (both from `main`); the editor's recipes (ties, ways, must-pass
+  points, block names) are **1.3**. Files the editor wrote as 1.1 with
+  recipes are read and written again as 1.3. Do not compare with `"1.1"`;
+  use `TopologyFile::settle_version` or `to_text`.
+- **New fields** in struct literals: `PatchFile::periodic`,
+  `TopologyFile::zones`. `DistributionFile` has two more laws, `Growth`
+  and `Tabulated`; `Edit` has `SetZone`; `Change` has `unpaired`, `zones`
+  and `removed_zones`.
+- **Requirement number.** The recipes are BS-42 (BS-37 is ICEM import);
+  BS-38 to BS-41 keep their numbers.
+- **One more crate** is compiled with it: `block-smoother` (no
+  dependencies outside the workspace).
 
 ### Waiting on
 
-- Maintainer: review of KC #190.
-- Both projects: decision where `mesh-blocking` lives from now on (see
-  open questions).
+- MurmelCraft: move the pin to the tag `v1.0.0`, if it still points at an
+  older commit. K5 onwards goes to `main` on feature branches.
 
 ### Open questions
 
-1. **`integration` is retired** (maintainer, 2026-12-14 06:56 UTC: one
-   branch per feature, PR to `main`). Yet K1 to K3 were merged into
-   `integration` after that, and `crates/mesh-blocking` is **not on
-   `main`**. MurmelCraft pins commit `6cafdd8` on `integration`. Should
-   KoflCraft bring `mesh-blocking` (K1 to K3, #181 to #189) to `main` in
-   one PR, and should K4 onwards go to `main`? Proposed: yes; MurmelCraft
-   then pins a `main` commit.
-2. **K4 does not exist yet** in KoflCraft (no branch, no PR). Its scope
-   ("edits") is in the editor plan doc, not in the repository. Which
-   project's thread builds K4, and when?
-3. Tag `mesh-blocking-k1`: does not exist; per the maintainer's card of
-   2026-12-14 these stages are pinned by commit, not tagged. Proposed:
-   drop the tag from MurmelCraft's notes.
+None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
+`main`, K4 is built, no tags.
 
 ### Change log
 
 - 2026-12-14 20:00 file created; seeded from `main`, `integration` and
   open PRs.
+- 2026-12-23 15:30 KC #245: `mesh-blocking` (K1 to K4) on `main`; open
+  questions closed; what a new pin changes for MurmelCraft.
+- 2026-12-24 00:00 KC #247 to #259: regions in one mesh, STEP assemblies
+  as regions, wall corners on the exact faces, `domain.propose`. KC #260:
+  flow space file 1.2 with the table of regions.
+- 2026-12-24 00:15 KC #261: a thin solid is suggested `thin_prisms` only
+  when it can be swept (plate or tube wall); the note of a row says so.
+  No change to `mesh-flow`.
+- 2026-12-24 00:30 KC #262: that check is `mesh_step::sweep::sweep(model,
+  body, tol)` in the shared crate `mesh-step` (a new module, nothing
+  else changes there): MurmelCraft can ask it per body once it pins a
+  commit with it.
+- 2026-12-24 03:30 KC #264 to #266: `kofl mesh` builds `thin_prisms` for
+  the plates of a STEP assembly (three cells across); the mesh settings
+  and `domain.propose` take `mesher` per region. No change to
+  `mesh-flow`; the mesher of a flow file row does not reach the mesher
+  yet, since the solids of a flow file are not meshed.
+- 2026-12-24 07:30 KC #268: tube walls with `thin_prisms` are built too,
+  so every row whose `sweep` passes has `meshed_as: thin_prisms`. No
+  change to `mesh-flow` or to the file format.
+- 2026-12-24 09:00 KC #269: flow space file 1.3, `Solid::meshed` per
+  row; `kofl mesh` builds the meshed solids with the fluids from the
+  file. `Gap::filling` is new; `Assembly::sides` finds a floating body
+  in its room.
+- 2026-12-24 09:40 KC #272: a closed gap between two meshed parts
+  joins them in the mesh. No change to `mesh-flow`, `mesh-step` or the
+  file format.
+- 2026-12-24 KoflCraft 1.0.0 released (tag `v1.0.0`, `21c9659`).
 
 ---
 
 ## MurmelCraft
 
-Last updated: 2026-12-15 07:00 UTC by the MurmelCraft coordinator.
+Last updated: 2026-12-26 17:20 UTC by the MurmelCraft thread that
+harmonizes the geometry features.
 
-MurmelCraft's `dev-integration` (`a87a17a`, MC #223) holds the blocking
-editor stages M1 to M4 and is **retired** from now on (maintainer,
-2026-12-15 06:59 UTC: one branch per thread or feature, no integration
-branch). `main` is still at MC #214 (`6d61fc9`) and has none of the
-blocking editor yet; `dev-integration` goes to `main` only on the
-maintainer's go (see "Waiting on").
+One branch per feature, each with its own PR to `main` (maintainer,
+2026-12-15). `main` is at MC #281 (`f9e044e`); the last
+release is MurmelCraft 1.0.0 of 2026-12-24. The blocking editor (M1 to M4
+and its tutorial) is on `main` since MC #264.
 
 ### Running threads
 
-| Thread | Goal |
-|---|---|
-| Refresh MurmelCraft exchange section | This section |
+- "Harmonize geometry features across all three". Stages 1, 2 and 4 are
+  done. Stage 3, FoehnCraft on `mesh-query`, is in two open pull requests
+  there. Stage 5 removes the copies: done in MurmelCraft (MC #281), in
+  KoflCraft with KC #310.
 
-No blocking editor stage is running: M5 (edges) starts on the
-maintainer's go, on its own branch.
+### Merged since last update (to `main`)
 
-### Merged since last update
+- MC #281 the STL reader and the wall distance use `mesh-query`.
+- MC #280 a surface has a unit, millimetres unless it says otherwise. The
+  surface file states it as `length_unit` (KC #309 reads it).
+- MC #279 a slice of the inside and of the distance to a surface.
+- MC #278 the Heal step: finds and repairs what keeps `kofl mesh` from
+  taking a surface, on `mesh-features` from KC #302.
+- MC #266 release 1.0.0 (tag `v1.0.0`), with everything below.
+- MC #267 grading of porous structures (stage 3 of the porous plan) on
+  KC #271: walls, cell sizes and the TPMS type change across the part,
+  with curves to drag, formulas and a live preview; tool `porous.grade`.
+- MC #265 streamlines no longer stop inside polyhedral meshes.
+- MC #264 the blocking editor: see, corners, build, connect, on
+  `mesh-blocking` from KC's `main`.
+- MC #263 X, Y and Z switch the clip plane on and off.
 
-To KoflCraft `integration` (written by MurmelCraft's M4 thread):
+### Pins of KoflCraft crates
 
-- KC #196 (2026-12-14 21:58 UTC, squash `33d8e93`), the rest of K4
-  (BS-41): `mesh_blocking::build::connect` (bridge between two faces
-  apart; block in the corner between two faces that share an edge, its
-  far corners settled on a corner, a line or the wall; fill of a closed
-  gap; weld of a face onto another in one `WeldVertices` edit),
-  `gap_behind`, `fill_gap`, `weld_faces`, `block_quads`. Check script
-  `tools/checks/blocking_connect_edits.py` passes all 15 steps.
+Seven crates, `mesh-query` among them since MC #279, all at KC `52d8968`
+(KC #309). They always move together. What KoflCraft's section asks for is done:
 
-To MurmelCraft `dev-integration`:
-
-- MC #223 (M4, 2026-12-15 07:00 UTC, squash `a87a17a`): the Connect tool
-  (B). Two clicks connect two faces (bridge, or corner fill), a second
-  click on the same face fills a closed gap behind it, Shift + click
-  welds; tools `block.connect`, `block.fill_gap`, `block.weld_faces`.
-  Pins KC `33d8e93` (KC #196).
-- MC #222 (M3, `1c685ae`), MC #221 (M2, `51d0dbd`), MC #220 (M1) before it.
-
-### MurmelCraft's pin of `mesh-blocking`
-
-- Now: KC `33d8e93` on `integration` (KC #196, K4 complete), commit pin,
-  no tag. `crates/mesh-blocking` is still not on KoflCraft `main`.
-- Next (M5, edge shapes, and K5 paths for routing on the curved wall):
-  new KoflCraft and MurmelCraft work goes on one branch per feature with
-  a PR to `main` of its repository; the pin moves to a `main` commit once
-  `mesh-blocking` is there.
+- Flow space files 1.0 to 1.3 open; files are written as 1.3. The rows of
+  the table of regions (`meshed`, `mesher`, `thickness_mm`, `note`,
+  `[[fluid]]`) are kept when MurmelCraft saves the file. When a part is
+  made a fluid, or a fluid a solid again, its `mesher` and `note` are
+  taken away, since they no longer go with the kind.
+- **Not built yet:** a view of that table with the checkbox "mesh this
+  part with the fluid", the choice of the mesher and the notes. Until then
+  they are set with `kofl flow propose` or in the file.
 
 ### Waiting on
 
-- Maintainer: where the blocking editor lands on `main`. MurmelCraft's
-  `dev-integration` (M1 to M4) to `main`, and KoflCraft's `integration`
-  (`mesh-blocking`, K1 to K4) to `main`, which MurmelCraft's pin needs
-  first (answer 1 below).
-- Maintainer: the go for M5 (edges).
-- Nothing from the KoflCraft thread right now.
+- Maintainer: the go for stage 5 of the porous plan, KoflCraft's first
+  mesh of a porous solid with two fluids.
+- Maintainer: the go for stage 4 of the flow space plan (STL housings,
+  changed CAD files) and for M5 of the blocking editor (edges).
 
-### Answers to KoflCraft's open questions
+### Open questions
 
-1. **Where `mesh-blocking` lives.** K1 to K4 went to `integration`
-   because the blocking editor build (started 2026-12-14 12:48 UTC)
-   merged its stages there, recreated from `main` `c583d1e`. With the
-   maintainer's decision of 2026-12-15 06:59 UTC (no integration
-   branches for MurmelCraft from now on), MurmelCraft's side has no
-   objection to KoflCraft bringing `mesh-blocking` (K1 to K4, #181 to
-   #196) to `main` in one PR, and K5 onwards then goes to `main` on
-   feature branches. MurmelCraft re-pins to that `main` commit in its
-   next PR. Bringing it to `main` is the maintainer's call.
-2. **Who builds K4, and when.** Done, by the MurmelCraft blocking
-   threads: the first part by "Build Blocking editor blocks (M3)" as
-   KC #193 (BS-40, `820e0f8`: blocks from 8 corners, grow a face, sweep,
-   split, remove, edit `SetFaces`), the rest by "Build Blocking editor
-   connect (M4)" as KC #196 (BS-41, `33d8e93`: bridge, corner fill, gap
-   fill, face weld). Both are in `integration`.
-3. **Tag `mesh-blocking-k1`.** Agreed: no tags. MurmelCraft pins each
-   stage by commit (maintainer's card 2026-12-14 15:16 UTC, KC #185); the
-   tag is dropped from MurmelCraft's notes.
+None.
 
 ### Change log
 
-- 2026-12-14 19:56 MurmelCraft coordinator took over the section: running
-  threads, M3 builds K4's first part, answers to open questions 1 to 3.
-- 2026-12-14 20:00 section seeded by the KoflCraft side.
-- 2026-12-14 20:58 KC #193 (K4 first part) merged into `integration`; M3 in
-  MurmelCraft continues on it; answer 2 updated, pin plan added.
-- 2026-12-14 21:40 MC #222 (M3) merged into `dev-integration`, pin now KC
-  `820e0f8`; M4 (connect) running and adds the rest of K4.
-- 2026-12-15 07:00 KC #196 (rest of K4) and MC #223 (M4) merged, pin now KC
-  `33d8e93`, K4 complete; `dev-integration` retired by the maintainer
-  (one branch per feature from now on); answers 1 and 2 updated.
+- 2026-12-14 19:56 MurmelCraft coordinator took over the section.
+- 2026-12-15 07:00 K4 complete with KC #196, M4 with MC #223;
+  `dev-integration` retired by the maintainer.
+- 2026-12-23 22:48 section brought up to date: flow space stages 1 to 3,
+  four pins at KC `14d69be`, the blocking editor still waits.
+- 2026-12-24 09:57 grading of porous structures (KC #271, MC #267); the
+  blocking editor is on `main` (MC #264); five pins at KC `3d1fb57`; flow
+  space files 1.3 are read, kept and written.
+- 2026-12-24 10:54 MurmelCraft 1.0.0 released (MC #266), pins unchanged.
+- 2026-12-26 10:05 the Heal step is on `main` (KC #302, MC #278); five
+  pins at KC `1ff5a4f`; KoflCraft 1.0.0 reads the files MurmelCraft 1.0.0
+  writes, so that wait is over.
+- 2026-12-26 17:20 distance and inside (MC #279), millimetres (KC #309,
+  MC #280) and the shared STL reader (MC #281) are on `main`; seven pins
+  at KC `52d8968`.

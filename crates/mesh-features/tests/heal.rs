@@ -136,6 +136,40 @@ fn a_cavity_wound_like_the_outside_is_inward() {
     );
 }
 
+/// Invariant: a sound cavity is sound wherever it lies, also when the
+/// corner or the edge of the body stands exactly in front of it. Counting
+/// the crossings of one ray gets some of these places wrong: the ray meets
+/// an edge and counts both triangles or none.
+#[test]
+fn a_cavity_is_found_wherever_it_lies() {
+    let (body, faces) = unit_box();
+    let mut wrong = Vec::new();
+    for k in 0..200 {
+        // the middle of the cavity's first triangle on a line that runs
+        // into an edge of the body, k of 200 along it
+        let along = 0.02 + 0.96 * f64::from(k) / 199.0;
+        let edge = [1.0, 1.0, along];
+        let ray = [5.772, 5.774, 5.776];
+        let side = 0.004;
+        let first = shifted_box([0.0; 3], side);
+        let [a, b, c] = first.1[0].map(|v| first.0[v as usize]);
+        let back = 0.9 * along;
+        let at: [f64; 3] =
+            std::array::from_fn(|i| edge[i] - back * ray[i] / ray[2] - (a[i] + b[i] + c[i]) / 3.0);
+        let (inner, turned) = shifted_box(at, side);
+        let mut p = body.clone();
+        let mut t = faces.clone();
+        let n = p.len() as u32;
+        p.extend(inner);
+        t.extend(turned.iter().map(|&[a, b, c]| [a + n, c + n, b + n]));
+        let r = check(&p, &t, &HealOptions::default()).unwrap();
+        if !r.inward_shells.is_empty() {
+            wrong.push(k);
+        }
+    }
+    assert!(wrong.is_empty(), "called inward at {wrong:?}");
+}
+
 #[test]
 fn an_almost_flat_patch_is_listed_with_its_distance() {
     let (p, t, patches) = box_with_almost_flat_top();

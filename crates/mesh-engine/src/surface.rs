@@ -14,17 +14,25 @@
 //! without it is named by the SHA-256 of its points and facets.
 
 use mesh_core::geometry::Vec3;
-use mesh_geometry::{ClosedSurface, StlOptions, closed_surface_from_facets, import_closed_stl};
+use mesh_core::units::Units;
+use mesh_geometry::resolution::Resolution;
+use mesh_geometry::{
+    ClosedSurface, StlOptions, SurfaceError, closed_surface_from_facets, import_closed_stl,
+};
 use mesh_io::surface_file::{self, SurfaceFile};
 
 use crate::artifact::sha256;
 use crate::patches::{PATCH_MAP_FORMAT, PATCH_MAP_FORMAT_VERSION, PatchDef, PatchMap};
+use crate::step_input::named_by;
 use crate::{EngineError, ErrorCode};
 
 /// Whether `data` is a surface file rather than an STL.
 pub fn is_surface_file(data: &[u8]) -> bool {
     surface_file::is_hdf5(data)
 }
+
+/// What to do about a surface the reader refuses at its first fault.
+const LIST_ALL: &str = ". `kofl heal SURFACE` lists everything that is wrong with the surface, `kofl heal SURFACE NEW.vtkhdf` repairs it (`--all`: also fills holes, cuts crossings and removes fins)";
 
 fn invalid(e: impl std::fmt::Display) -> EngineError {
     EngineError::new(ErrorCode::InvalidDomain, e)
@@ -59,31 +67,53 @@ fn is_sha256(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+/// The unit a surface says it is in: metres for a STEP file and the flow
+/// space of CAD parts, what a surface file says, `None` for an STL.
+pub fn units_in(data: &[u8]) -> Result<Option<Units>, EngineError> {
+    if is_surface_file(data) {
+        Ok(read_surface_file(data)?.units)
+    } else {
+        Ok(crate::step_input::is_step(data).then_some(Units::Metres))
+    }
+}
+
 /// The digest that names the geometry of an STL or a surface file.
 pub fn source_digest(data: &[u8]) -> Result<String, EngineError> {
     if is_surface_file(data) {
         Ok(file_digest(&read_surface_file(data)?))
     } else {
-        Ok(sha256(data))
+        Ok(sha256(named_by(data)))
     }
 }
 
 /// The closed shell of an STL, a surface file or a STEP file and its
 /// digest. A surface file's facets get their patch names as STL solid
 /// names would; a STEP file gives the start mesh of its faces
-/// ([`crate::step_input`]), named by the file's SHA-256 as an STL.
+/// ([`crate::step_input`]), cut at the normal resolution and named by the
+/// file's SHA-256 as an STL.
 pub fn import_closed(
     data: &[u8],
     facet_limit: Option<usize>,
 ) -> Result<(ClosedSurface, String), EngineError> {
+    import_closed_at(data, None, facet_limit)
+}
+
+/// [`import_closed`] with the resolution of a STEP file (refused for a file
+/// of triangles).
+pub fn import_closed_at(
+    data: &[u8],
+    resolution: Option<Resolution>,
+    facet_limit: Option<usize>,
+) -> Result<(ClosedSurface, String), EngineError> {
+    let resolution = crate::step_input::resolution_for(data, resolution)?;
     if is_surface_file(data) {
         let file = read_surface_file(data)?;
         let surface = shell_of(&file, facet_limit)?;
         Ok((surface, file_digest(&file)))
     } else if crate::step_input::is_step(data) {
         // a STEP file: its start mesh stands in for the STL (STP-05)
-        let input = crate::step_input::StepInput::read(data)?;
-        Ok((input.surface(facet_limit)?, sha256(data)))
+        let input = crate::step_input::StepInput::read(data, resolution)?;
+        Ok((input.surface(facet_limit)?, sha256(named_by(data))))
     } else {
         let surface = import_closed_stl(
             data,
@@ -92,7 +122,11 @@ pub fn import_closed(
                 facet_limit,
             },
         )
-        .map_err(invalid)?;
+        .map_err(|e| match e {
+            // no surface at all, or more of it than is asked for
+            SurfaceError::InvalidStl { .. } | SurfaceError::FacetLimit { .. } => invalid(e),
+            e => invalid(format!("{e}{LIST_ALL}")),
+        })?;
         Ok((surface, sha256(data)))
     }
 }
@@ -115,7 +149,7 @@ pub fn shell_of(
     )
     .map_err(|e| {
         invalid(format!(
-            "the surface in the surface file is not a closed shell: {e}. MurmelCraft shows open, non-manifold or inverted edges as MESH022 to MESH025; repair the STL and define the patches again."
+            "the surface in the surface file is not a closed shell: {e}{LIST_ALL}"
         ))
     })
 }
@@ -138,13 +172,27 @@ pub fn patch_map_of(file: &SurfaceFile) -> PatchMap {
             })
             .collect(),
         facet_patch: file.facet_patch.clone(),
+        resolution: None,
     }
 }
 
-/// The patch map of a surface file in `data`; `None` for an STL.
+/// The patch map a file carries itself: a surface file's, and that of the
+/// flow space of a CAD part at the resolution its file asks for; `None` for
+/// an STL and a STEP file.
 pub fn embedded_patch_map(data: &[u8]) -> Result<Option<PatchMap>, EngineError> {
+    embedded_patch_map_at(data, None)
+}
+
+/// [`embedded_patch_map`] with another resolution for a flow space.
+pub fn embedded_patch_map_at(
+    data: &[u8],
+    resolution: Option<Resolution>,
+) -> Result<Option<PatchMap>, EngineError> {
     if is_surface_file(data) {
         Ok(Some(patch_map_of(&read_surface_file(data)?)))
+    } else if crate::step_input::is_flow_space(data) {
+        let surface = crate::patches::PatchSurface::import_at(data, resolution, None)?;
+        Ok(Some(surface.initial_map()))
     } else {
         Ok(None)
     }

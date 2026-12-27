@@ -1,0 +1,16 @@
+# cargo-deny, run by tools/vulncheck.sh: known vulnerabilities, unsound and
+# yanked crates among the locked dependencies.
+#
+# An exception names its last day first; tools/vulncheck.sh fails when the
+# day is missing or over:
+#   { id = "RUSTSEC-2026-0000", reason = "until 2027-03-31: why it does not reach us" },
+
+[advisories]
+version = 2
+yanked = "warn"
+# only our direct dependencies: an unmaintained crate deep in the tree is
+# no vulnerability and has no update we could take
+unmaintained = "workspace"
+unsound = "all"
+ignore = [
+]

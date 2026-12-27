@@ -22,10 +22,12 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mcp --read-root DIR --write-root DIR [--journal FILE]
   kofl diag codes
   kofl info
-  kofl mesh GEOMETRY.stl|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
+  kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
-            [--min-size X] [--max-size X] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
-            [--plan] [--confirm]
+            [--min-size X] [--max-size X] [--units mm|cm|m|in] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
+            [--resolution coarse|normal|fine] [--space NAME] [--plan] [--confirm]
+  kofl heal SURFACE.stl|.vtkhdf [NEW_FILE.vtkhdf|.stl [--all]] [--patches FILE]
+            [--weld-tol X] [--cell-size X]
   kofl inspect CONFIG.json
   kofl generate CONFIG.json ARTIFACT.json
   kofl check ARTIFACT.json
@@ -35,12 +37,37 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl motion build CONFIG.json NEW_OUTPUT_DIR [--work NEW_WORK_DIR]
   kofl motion check BUNDLE_DIR
   kofl motion transfer OLD_MESH NEW_MESH NEW_OUTPUT_DIR [--back] [--thickness M] [--closure LIMIT]
+  kofl flow find PART.step [--part NAME]... [--edge N|--face N] [--near X,Y,Z]
+            [--gaps ask|close|keep] [--gap-limit X]
+  kofl flow propose PART.step [NEW_FILE.flow.toml] [--part NAME]... [--resolution coarse|normal|fine]
+            [--gaps ask|close|keep] [--gap-limit X] [--solids]
+  kofl flow check PART.flow.toml
+  kofl porous new tpms|honeycomb OUTPUT.toml
+  kofl porous inspect STRUCTURE.toml
+  kofl porous cell STRUCTURE.toml OUTPUT.stl [--zone NAME] [--cells N|NX,NY,NZ]
+            [--resolution N] [--length X] [--report REPORT.toml]
+  kofl porous house STRUCTURE.toml HOUSING.stl|HOUSING.step OUTPUT.toml
+            [--units mm|cm|m|in] [--kind solid|flow] [--wall X]
+  kofl porous grade STRUCTURE.toml OUTPUT.toml [--zone NAME] [--around N]
+            [--wall AXIS=A..B:F..G[:smooth]]... [--wall-formula TEXT]
+            [--cell AXIS=A..B:F..G[:smooth]]... [--cell-formula TEXT]
+            [--blend TYPE:AXIS=A..B]
+  kofl porous body STRUCTURE.toml OUTPUT.stl [--zone NAME] [--resolution N]
+            [--report REPORT.toml]
 
 `kofl mesh` builds every mesh from a geometry and a settings file
 (`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
 writes the solver mesh, report.json, mesh-evidence.json and the
 settings it used (every choice filled in) as settings.json; --paraview
-and --gmsh add the viewer files. `--mesher auto` puts hexahedra where a
+and --gmsh add the viewer files. `--resolution` says how finely the
+faces of a STEP file are cut into the start mesh the mesher reads the
+curvature from (own values: `resolution` in the settings file).
+`kofl flow propose` writes the flow space of the parts in a STEP file
+(by default all it shows, taken together) as a file to read and correct:
+the openings, the gaps between the parts to close or to keep, and the
+solid parts. `--space` names the one space to mesh where it holds
+several, as the air side and the water side of a heat exchanger.
+`--mesher auto` puts hexahedra where a
 sweep fits and polyhedra in the rest (polyhedral everywhere, with the
 reason, when that fails); it writes its plan (plan.svg, plan.json and
 mesher.regions in settings.json) beside the mesh, and `--plan` writes
@@ -54,6 +81,12 @@ proposal), blocks.svg (the block edges on the part, a line per region)
 and proposal.json, and no mesh. Look at the picture; then
 `kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm` confirms the
 proposal and grids it. Without --confirm a proposal is refused.
+`kofl heal SURFACE` lists what is wrong with a surface: holes, crossing
+or duplicate triangles, wrong winding, loose pieces. With a new file it
+does the safe repairs there (near points joined, duplicates out, wound
+outward), with `--all` every default repair (fins and small loose pieces
+removed, holes filled, crossings cut). `kofl mesh` does the safe repairs
+itself when a surface needs them, and says so.
 `inspect`, `generate`, `check`, `report` and `export` are the M1 box
 reference of the acceptance run.
 A bundle hands its mesh to FoehnCraft as the blocked binary
@@ -72,6 +105,10 @@ the hand-over between two meshes of the same domain (overlap volume
 and centroid of every pair of cells, `motion.transfer`); `--back` adds
 the way back, `--thickness` extrudes 2D SU2 meshes, `--closure` sets the
 limit of the closure measures.
+`kofl porous grade` makes walls and cells change across the part:
+`--wall z=0..30:2..1` lets the wall go from twice to once its thickness
+between z = 0 and z = 30 (axes x, y, z and r), `--cell` the same for the
+cells along that axis; `porous.grade` takes every other curve.
 Boundary patches are defined with the `patch.*` tools through
 `kofl call` (see docs/m2-stl.md); `--patches` meshes with their map.
 `--journal FILE` (or `KOFL_JOURNAL`) appends every tool call to a
@@ -236,6 +273,10 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("mesh", [geometry, output, flags @ ..]) => {
             C("mesh.build", mesh_input(geometry, output, flags)?)
         }
+        ("heal", [surface, rest @ ..]) => {
+            let (id, input) = heal_input(surface, rest)?;
+            C(id, input)
+        }
         ("inspect", [config]) => C("domain.inspect", json!({ "config": read_json(config)? })),
         ("generate", [config, artifact]) => C(
             "mesh.generate",
@@ -261,9 +302,315 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("motion", [verb, old, new, output, flags @ ..]) if verb == "transfer" => {
             C("motion.transfer", transfer_input(old, new, output, flags)?)
         }
+        ("flow", [verb, step, flags @ ..]) if verb == "find" => {
+            C("flow.find", flow_find_input(step, flags)?)
+        }
+        ("flow", [verb, step, rest @ ..]) if verb == "propose" => {
+            C("flow.propose", flow_propose_input(step, rest)?)
+        }
+        ("flow", [verb, flow]) if verb == "check" => {
+            C("flow.check", json!({ "flow": text(flow)? }))
+        }
+        ("porous", [verb, family, output]) if verb == "new" => C(
+            "porous.new",
+            json!({ "family": text(family)?, "output": text(output)? }),
+        ),
+        ("porous", [verb, structure]) if verb == "inspect" => {
+            C("porous.inspect", json!({ "structure": text(structure)? }))
+        }
+        ("porous", [verb, structure, output, flags @ ..]) if verb == "cell" => {
+            C("porous.cell", porous_cell_input(structure, output, flags)?)
+        }
+        ("porous", [verb, structure, output, flags @ ..]) if verb == "body" => {
+            // The flags of `cell` without --cells and --length, which the
+            // tool refuses.
+            C("porous.body", porous_cell_input(structure, output, flags)?)
+        }
+        ("porous", [verb, structure, output, flags @ ..]) if verb == "grade" => C(
+            "porous.grade",
+            porous_grade_input(structure, output, flags)?,
+        ),
+        ("porous", [verb, structure, housing, output, flags @ ..]) if verb == "house" => C(
+            "porous.house",
+            porous_house_input(structure, housing, output, flags)?,
+        ),
         _ => return Err(usage()),
     };
     Ok(request)
+}
+
+/// `heal.check` for `kofl heal SURFACE`, `heal.repair` with a new file.
+fn heal_input(surface: &OsString, rest: &[OsString]) -> Result<(&'static str, Value), Diagnostic> {
+    let mut input = json!({ "surface": text(surface)? });
+    let mut id = "heal.check";
+    let mut rest = rest;
+    if let [output, tail @ ..] = rest
+        && !text(output)?.starts_with("--")
+    {
+        id = "heal.repair";
+        input["output"] = json!(text(output)?);
+        rest = tail;
+    }
+    while let [flag, tail @ ..] = rest {
+        match (text(flag)?, tail) {
+            ("--all", _) if id == "heal.repair" => {
+                input["repairs"] = json!("all");
+                rest = tail;
+            }
+            ("--patches", [value, tail @ ..]) => {
+                input["patches"] = json!(text(value)?);
+                rest = tail;
+            }
+            (key @ ("--weld-tol" | "--cell-size"), [value, tail @ ..]) => {
+                input[key[2..].replace('-', "_")] = json!(length(text(value)?)?);
+                rest = tail;
+            }
+            _ => return Err(usage()),
+        }
+    }
+    Ok((id, input))
+}
+
+/// A flag `kofl flow find` and `kofl flow propose` share: the parts, and
+/// the gaps between them. False when it is none of them.
+fn flow_parts_flag(input: &mut Value, flag: &str, value: &str) -> Result<bool, Diagnostic> {
+    match flag {
+        "--part" => match &mut input["parts"] {
+            Value::Array(parts) => parts.push(json!(value)),
+            none => *none = json!([value]),
+        },
+        "--gaps" => input["gaps"] = json!(value),
+        "--gap-limit" => input["gap_limit"] = json!(length(value)?),
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn length(value: &str) -> Result<f64, Diagnostic> {
+    value
+        .parse::<f64>()
+        .map_err(|_| Diagnostic::new("invalid_arguments", format!("{value} is not a number")))
+}
+
+/// The input of `flow.find` from `kofl flow find STEP [--part NAME]...
+/// [--edge N|--face N] [--near X,Y,Z] [--gaps G] [--gap-limit X]`.
+fn flow_find_input(step: &OsString, flags: &[OsString]) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "step": text(step)? });
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        match text(flag)? {
+            key @ ("--edge" | "--face") => {
+                input[&key[2..]] = json!(value.parse::<usize>().map_err(|_| usage())?);
+            }
+            "--near" => {
+                let near = value
+                    .split(',')
+                    .map(length)
+                    .collect::<Result<Vec<_>, _>>()?;
+                input["near"] = json!(near);
+            }
+            flag if flow_parts_flag(&mut input, flag, value)? => {}
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
+}
+
+/// The input of `flow.propose` from `kofl flow propose STEP [OUTPUT]
+/// [--part NAME]... [--resolution R] [--gaps G] [--gap-limit X] [--solids]`:
+/// without an output the file gets the name of the STEP file.
+fn flow_propose_input(step: &OsString, rest: &[OsString]) -> Result<Value, Diagnostic> {
+    let step = text(step)?;
+    let mut input = json!({ "step": step });
+    // --solids stands alone: the solid rows of the file say meshed
+    let solids = |a: &&OsString| a.to_str() == Some("--solids");
+    if rest.iter().any(|a| solids(&a)) {
+        input["solids"] = json!(true);
+    }
+    let rest: Vec<OsString> = rest.iter().filter(|a| !solids(a)).cloned().collect();
+    let mut rest = &rest[..];
+    if let [output, tail @ ..] = rest
+        && !text(output)?.starts_with("--")
+    {
+        input["output"] = json!(text(output)?);
+        rest = tail;
+    } else {
+        let stem = Path::new(step).with_extension("flow.toml");
+        input["output"] = json!(stem.to_string_lossy());
+    }
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        match text(flag)? {
+            "--resolution" => input["resolution"] = json!({ "preset": value }),
+            flag if flow_parts_flag(&mut input, flag, value)? => {}
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
+}
+
+/// The input of `porous.cell` from `kofl porous cell STRUCTURE OUT.stl
+/// [--zone NAME] [--cells N|NX,NY,NZ] [--resolution N] [--length X]
+/// [--report FILE]`.
+fn porous_cell_input(
+    structure: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "structure": text(structure)?, "output": text(output)? });
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        let whole = |v: &str| {
+            v.parse::<u64>().map_err(|_| {
+                Diagnostic::new("invalid_arguments", format!("{v} is not a whole number"))
+            })
+        };
+        match text(flag)? {
+            "--zone" => input["zone"] = json!(value),
+            "--report" => input["report"] = json!(value),
+            "--resolution" => input["resolution"] = json!(whole(value)?),
+            "--length" => {
+                let v = value.parse::<f64>().map_err(|_| {
+                    Diagnostic::new("invalid_arguments", format!("{value} is not a number"))
+                })?;
+                input["length"] = json!(v);
+            }
+            "--cells" => {
+                let parts = value.split(',').map(whole).collect::<Result<Vec<_>, _>>()?;
+                input["cells"] = match parts.as_slice() {
+                    [n] => json!(n),
+                    [_, _, _] => json!(parts),
+                    _ => return Err(usage()),
+                };
+            }
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
+}
+
+/// The input of `porous.grade` from `kofl porous grade STRUCTURE OUTPUT
+/// [--zone NAME] [--around N] [--wall CURVE]... [--wall-formula TEXT]
+/// [--cell CURVE]... [--cell-formula TEXT] [--blend TYPE:AXIS=A..B]`.
+fn porous_grade_input(
+    structure: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "structure": text(structure)?, "output": text(output)? });
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        match text(flag)? {
+            "--zone" => input["zone"] = json!(value),
+            "--around" => {
+                input["around"] = json!(value.parse::<u64>().map_err(|_| {
+                    Diagnostic::new(
+                        "invalid_arguments",
+                        format!("{value} is not a whole number"),
+                    )
+                })?);
+            }
+            flag @ ("--wall" | "--cell") => {
+                let (axis, curve) = curve(value)?;
+                let of = if flag == "--wall" {
+                    "thickness"
+                } else {
+                    "cell"
+                };
+                input[of][axis] = curve;
+            }
+            "--wall-formula" => input["thickness"]["formula"] = json!(value),
+            "--cell-formula" => input["cell"]["formula"] = json!(value),
+            "--blend" => {
+                let (kind, over) = value.split_once(':').ok_or_else(usage)?;
+                let typed = format!("{over}:0..1:smooth");
+                let (axis, curve) = curve(&typed)?;
+                input["blend"] = json!({ "type": kind, "weight": {} });
+                input["blend"]["weight"][axis] = curve;
+            }
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
+}
+
+/// A profile typed as `z=0..30:2..1` or `z=0..30:2..1:smooth`: the axis,
+/// and the curve from 2 at z = 0 to 1 at z = 30.
+fn curve(typed: &str) -> Result<(&str, Value), Diagnostic> {
+    let wrong = || {
+        Diagnostic::new(
+            "invalid_arguments",
+            format!("{typed} is not a curve such as z=0..30:2..1 or r=0..20:1..0.5:smooth"),
+        )
+    };
+    let (axis, rest) = typed.split_once('=').ok_or_else(wrong)?;
+    let mut parts = rest.split(':');
+    let mut pair = || {
+        let (a, b) = parts.next()?.split_once("..")?;
+        Some((a.trim().parse::<f64>().ok()?, b.trim().parse::<f64>().ok()?))
+    };
+    let over = pair().ok_or_else(wrong)?;
+    let to = pair().ok_or_else(wrong)?;
+    let kind = parts.next().unwrap_or("linear");
+    if !matches!(axis, "x" | "y" | "z" | "r")
+        || !matches!(kind, "linear" | "smooth")
+        || parts.next().is_some()
+    {
+        return Err(wrong());
+    }
+    let curve = json!({ "kind": kind, "over": [over.0, over.1], "from": to.0, "to": to.1 });
+    Ok((axis, curve))
+}
+
+/// The input of `porous.house` from `kofl porous house STRUCTURE HOUSING
+/// OUTPUT [--units U] [--kind K] [--wall X]`.
+fn porous_house_input(
+    structure: &OsString,
+    housing: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "structure": text(structure)?, "housing": text(housing)?,
+        "output": text(output)? });
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let value = text(value)?;
+        match text(flag)? {
+            "--units" => input["units"] = json!(value),
+            "--kind" => input["kind"] = json!(value),
+            "--wall" => {
+                let v = value.parse::<f64>().map_err(|_| {
+                    Diagnostic::new("invalid_arguments", format!("{value} is not a number"))
+                })?;
+                input["wall"] = json!(v);
+            }
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(input)
 }
 
 /// The input of `motion.transfer` from `kofl motion transfer OLD NEW OUT
@@ -323,10 +670,13 @@ fn mesh_input(
                 let (key, value) = match flag {
                     "--settings" => ("settings", json!(value)),
                     "--patches" => ("patches", json!(value)),
+                    "--space" => ("space", json!(value)),
                     "--level" => ("level", json!(value)),
                     "--mesher" => ("mesher", json!(value)),
+                    "--resolution" => ("resolution", json!({ "preset": value })),
                     "--min-size" => ("min_size", number()?),
                     "--max-size" => ("max_size", number()?),
+                    "--units" => ("units", json!(value)),
                     "--handoff" => ("handoff", json!(value)),
                     _ => return Err(usage()),
                 };

@@ -4561,6 +4561,906 @@ Limits: a vane staggered so far that its nose comes near a cut line
 little room to bend in; one vane; the cut faces are planes; the flow
 check runs by hand.
 
+### Step 1c, part 11: a radial wheel passage with a curved hub and shroud
+
+Maintainer's card of 2026-12-24 (radial wheel passage, curved hub): a
+made-up passage of a radial wheel, its hub and shroud curved from along
+the axis to outward and its outlet on the rim, blocked whole by `--plan`
+with gate good, and the same flow check on the passage and the wheel of
+eight. The first of the steps toward the passage of a real impeller.
+Modules `mesh_engine::proposals` (the rim), `mesh_algorithms::block::passage`
+(the stack) and `mesh_engine::block_propose::passage` (the walls).
+
+**Test part.** `ducts::radial_vaned_sector`: a 45° sector about z. The
+hub's meridian starts at radius 1, runs 1 along the axis, turns outward
+through a quarter circle of radius 2 and runs 1.5 outward to radius 4.5;
+the shroud's starts at radius 2, runs 1 along the axis, turns through a
+quarter circle of radius 1.5 and runs 1 outward to the same radius. The
+inlet is the ring at z = 0, the outlet the rim at radius 4.5 between
+z = 2.5 and z = 3, a piece of a cylinder. The two cut faces are the planes
+at 0° and 45°. The vane stands on the plane at 22.5° from 0.28 to 0.82 of
+the way along the meridians, straight from hub to shroud, its section an
+ellipse 0.16 thick with 96 points. The surfaces between hub and shroud are
+ruled; 10,428 facets, closed. Made here; no outside source. It joins the
+[test kit](../docs/rough-blocking-test.md) as its sixth part.
+
+**What stopped it.** Three things in a row, and a fourth that made the
+grid poor.
+
+1. `patch.propose` paired the cut faces and offered the inlet, but left
+   the rim among the walls: it is no plane and no side of the bounding
+   box. No outlet could be named, and the passage has no stack without
+   one.
+2. With the rim named by hand the stack was refused: "the vane's section
+   at span share 0.000 is no closed loop". The stack measures the span
+   share between the hub's and the shroud's meridian, which it holds as
+   lines through the surface's points. In a bend a facet of the hub lies
+   off that line by its chord error (up to a thousandth of the span on the
+   test part), so the vane's foot there reads as span share 0.001 and the
+   level 0 passes under it. On the straight hub of an axial wheel the foot
+   reads 0 to rounding.
+3. With that fixed `block.check` refused the topology: a block at the
+   vane's nose was "not a right-handed hexahedron" at a corner on the
+   shroud. The proposal moves every block vertex that lies on a wall onto
+   the wall's smooth surface (part 8), by 4e-4 here. The points of the
+   span edges and of the ring's lines between those vertices stayed where
+   the stack put them. An edge at the nose is 6e-3 long, so its first
+   point 4e-4 off turns the edge's direction at its end far enough to
+   turn the corner inside out.
+4. With that fixed the passage was blocked (scaled Jacobian 0.55), but
+   the span edges at the nose and the tail of the vane ran in a zigzag.
+   The ring's corners were put where the wall has turned 45° from the
+   nose's direction, and the ring left the corner along the wall's normal
+   at the section's point picked there. On a thin section (here about
+   1 in 17) the wall turns through 45° between two of its points at the
+   nose, so the picked point's normal stood well past the 45°, and by a
+   different angle from one station to the next (73° on the thin ellipse
+   of the unit test).
+
+**Method.** One rule each.
+
+1. *The rim is an opening.* Of the faces that run from one cut face to
+   the other (the rim of part 9), a face that no inside region touches is
+   one the vane does not stand on: the fluid passes through it. Such a
+   face that would be a wall is proposed as an opening (`opening_1`),
+   whatever its shape; the inlet, a plane on the bounding box, is offered
+   as before. Hub and shroud are touched by the vane and stay walls.
+2. *Sections just inside the vane's rims.* The vane is open where it
+   stands on the hub and on the shroud. The span shares of its two rims'
+   points give where it ends: the sections at the hub and at the shroud
+   are read just inside the highest point of the lower rim and the lowest
+   of the upper. A rim more than 2 % of the span off 0 or 1, or a vane
+   that is closed at an end, is refused with the shares it ends at.
+3. *The edges' points go with the vertices.* The points of every curved
+   edge of the hub's, the shroud's and the vane's block faces are moved
+   onto the wall's smooth surface as the vertices are.
+4. *Corners at 45°, exactly.* The corner beside the nose is the section's
+   point whose normal is nearest to 45° from the nose's direction, and the
+   ring leaves it at 45° from that direction, not along the point's own
+   normal. The tail's the same.
+
+**Benchmark** of the corner rule, the whole `--plan` from the bare STL on
+the three wheel passages of the test kit, smallest scaled Jacobian (SJ)
+and largest face angle:
+
+| Corner point, ring's direction there | Straight vane (part 8) | Cambered 40° (part 10) | Radial (this part) |
+|---|---|---|---|
+| first point turned 45° or more, the point's normal (before) | 0.770, 16.3° | 0.622, 45.3° | 0.552, 20.8° |
+| first point turned 45° or more, 45° exactly | 0.751, 19.0° | 0.639, 45.2° | 0.615, 20.3° |
+| point nearest to 45°, 45° exactly (kept) | 0.829, 14.6° | 0.638, 43.3° | 0.622, 20.3° |
+
+The exact direction alone helps the two thin or bent sections and costs
+the straight vane a little: its first point past 45° is past it by up to
+a facet's turn, and the ring then leaves it askew. The nearest point
+halves that offset. Growth and skewness move little (straight 2.76 to
+2.78 and 0.15 both; cambered 5.45 to 5.50 and 0.39 to 0.36; radial 4.02
+to 4.83 and 0.15 to 0.14). The straight vane's trial grid has one cell
+fewer along the span (2,112 cells, were 2,464).
+
+**Check.** The test part from the bare STL: `patch.propose` pairs the cut
+faces and offers `zmin` and `opening_1`; with the two named, `--plan`
+blocks the passage whole in 2.3 s: 16 blocks, 768 cells (34 round the
+vane, 1 across the ring, 3 from hub to shroud), gate good, SJ 0.62, the
+worst face at 20.3°, growth 4.83, skewness 0.14, no folded corner; the
+grid's volume is 0.13 % below the surface's. `--confirm` writes the
+passage (768 cells, the pair's faces matched) and the wheel of eight
+(6,144 cells). With `--level fine`: 5,496 cells, 6 from hub to shroud, 2
+across the ring, gate good, SJ 0.50, 29.3°, in 5.4 s. Tests:
+`the_rim_of_a_radial_wheel_passage_is_proposed_as_an_opening`,
+`a_vane_on_a_curved_faceted_hub_is_stacked_from_its_rims`,
+`the_ring_corners_of_a_thin_section_stand_45_degrees_from_its_nose` and,
+from the bare STL,
+`a_radial_wheel_passage_with_a_curved_hub_and_shroud_is_blocked_whole`.
+The test kit runs the part as its sixth (34 steps).
+
+**FoehnCraft** (main 92f49f0, v2.2.0). It reads the passage (768 cells, no
+negative volume, no inverted face, largest face angle 20.29°, skewness
+0.144, the pair's two areas equal to 1e-15) and the wheel (6,144 cells,
+its volume eight times the passage's). Steady laminar flow, density 1,
+viscosity 0.01, speed 1 into the inlet along the axis, pressure 0 at the
+rim:
+
+| | Passage, pair | Wheel of 8 |
+|---|---|---|
+| Iterations to convergence | 57 | 57 |
+| Mean pressure at the inlet | 1.1667766 | 1.1667766 |
+| Axial force on the walls, per passage | 2.5844963 | 2.5844963 |
+| Velocity, largest difference to the wheel, every copy turned | 1.3e-8 (9e-9 of the largest speed, 1.47) | |
+| Pressure, largest difference to the wheel | 4.0e-9 | |
+
+On the passage FoehnCraft warns (BAL003) that its schemes add energy,
+2.5 % of the largest term of the kinetic energy balance, on this coarse
+grid; the wheel passes that check.
+
+Rules taken out to see a test fail: the rim left a wall, the sections
+read just inside the vane's lowest and highest point, the edges' points
+left where the stack put them, the ring's corners along the picked
+point's normal: each caught by its test.
+
+Limits: the cut faces are planes through the axis, so a wheel whose vanes
+are swept back, with a passage cut along curved faces between them, is
+not read (most radial impellers; part 12 reads it); one vane per passage;
+the cell size comes from the vane's perimeter, so a short vane in a wide
+passage gets few cells from hub to shroud at the default level; the flow
+check runs by hand.
+
+### Step 1c, part 12: a swept-back vane between curved cut faces
+
+Maintainer's card of 2026-12-24 (swept-back vane, curved cut faces): a
+made-up radial passage with a swept-back vane, cut along curved faces
+that follow the vane, blocked whole and added to the test kit. The second
+of the steps toward the passage of a real impeller. Modules
+`mesh_engine::proposals` (the pair), `mesh_algorithms::block::passage`
+(the stack) and `mesh_engine::block_propose::passage` (the cut face).
+
+**Test part.** `ducts::swept_vaned_sector(45.0)`: the passage of part 11
+with every point turned about the axis by tan 45° · ln(r(u) / r(0)), where
+r(u) is the radius of the meridian half way between hub and shroud at the
+point's share u of the way along the passage (1.5 at the inlet, 4.5 at
+the rim). Where the passage runs outward the vane is a logarithmic spiral
+of 45° on that middle surface: swept back by 45° from the radius. From
+nose to tail it wraps 48° about the axis, more than the pitch of 45°, so
+no plane through the axis passes between two vanes: the passage is cut
+along the same sweep of the planes at 0° and 45°, two curved faces that
+follow the vane. The rim is turned 63° from the inlet. 10,428 facets,
+closed. Made here; no outside source. `swept_vaned_sector(0.0)` is the
+part of part 11. It joins the [test kit](../docs/rough-blocking-test.md)
+as its seventh part.
+
+**What stopped it.** Five things in a row.
+
+1. `patch.propose` found no passage: it pairs planes. Both cut faces went
+   into `walls`, and only the inlet was offered.
+2. The stack lays every station out between the lines θ = 0 and θ = pitch
+   of its (m′, θ) plane. The swept vane crosses them.
+3. With the cut lines read from the cut face (method 2) the stack was
+   refused: "the ring round the vane's section folds where its wall is
+   concave". A station's section is the level line of the span share on
+   the vane's facets. Beside a row of the vane's points the level crosses
+   two edges from each point, so the section has pairs of points a
+   hundredth of a spacing apart. The ring was set off along a normal read
+   at each point from its two neighbours, which for the two points of a
+   pair is one whole spacing ahead for one and behind for the other: on a
+   bent wall the two normals differ and the ring's outer side between
+   them runs backward. A straight vane does not show it.
+4. With that fixed the passage was blocked once and not the next time: a
+   change of 5e-5 in the layout moved the run from 2 s to 2 min and the
+   result from good to a scaled Jacobian of 5e-5; the unswept part of
+   part 11 did the same. The first grid, before the smoother, had a
+   folded cell at the vane's nose half way up the span, by a hair or not.
+   The ring's corner beside the nose was the section's point nearest to
+   where the wall has turned 45° (part 11). With points in pairs or not
+   from station to station, that point lay 0.005 from the nose at the
+   hub and 0.0026 at the shroud, anywhere between along the span: the
+   two span edges at the nose crossed. A folded first grid sends the
+   smoother through its untangling steps (20,000 of them).
+5. At a sweep of 50° and more `block.check` refused a ring block as "not
+   a right-handed hexahedron". The stack wound each block by the turn of
+   its four corners against the span. The ring's block along the vane's
+   side is thin and bent round the axis with the vane (55° at a sweep of
+   50°): its four corners turn the other way than its sides do.
+
+**Method.**
+
+1. *A pair of curved cut faces.* Where no pair of planes is found: two
+   faces that are no planes and no openings, on which the same other
+   faces end, which do not meet and have a vane between them (part 9),
+   are a pair if one is the other turned about an axis by a whole
+   fraction of a turn. The axis is first the one the faces that end on
+   both turn about (hub, shroud, rim: the line fit of part 8 of step 1b,
+   Pottmann and Randrup 1998). The angle between the two centroids about
+   it gives n, the nearest whole number of passages in a turn (three at
+   least), and each face must look away from the other round the axis.
+   That axis is off by the facets' chord errors (5e-4 on the test part),
+   too far to close a grid's two cut faces onto each other, so the turn
+   is then fitted to the faces themselves: the first face's points,
+   turned, are moved onto the second by least squares of their distances
+   along the second's facet normals (the point-to-plane measure of Chen
+   and Medioni 1992, linear in a small turn and shift), in at most eight
+   rounds; the axis is the fixed line of the fitted motion, the angle
+   stays 360° / n. The pair is taken if every sampled point of the first,
+   turned, lies within 0.5 % of the face's diagonal of the second, and
+   the second turned back of the first, and if it is the only such pair.
+   The map gets the pair with its turn written out (planes give theirs).
+2. *Cut lines read per station.* The first cut line of a station is the
+   level line of the station's span share on the first cut face's
+   facets, as the vane's section is read: θ as a function of m′, held at
+   its ends' angle beyond them. The second is the first plus the pitch.
+   The layout of parts 7 and 10 stays in the true (m′, θ) plane, where
+   angles are true, so the ring round the vane is as before. The corners
+   at the inlet and the outlet, the feet of the four lines to the cut
+   lines and the edges between them lie on the two curves; the feet of a
+   pair are at the same m′, so the two sides still match when turned. The
+   three lines to the inlet (outlet) end as far from the first cut line
+   as the nose (tail) lies from it. The ring's room is the least distance
+   to a cut line, which is less than the gap round the axis where the
+   lines run askew. The lines into the cut lines arrive round the axis as
+   before, so the cells there lean by the sweep: a layout with those
+   lines square to the cut lines needs feet at different m′ on the two
+   sides and more blocks, and is left for a later step.
+3. *One normal for points close together.* The wall's normal at a point
+   of the section is square to the circle through the point and its two
+   neighbours (the wall's direction at the point however unevenly the
+   three lie). Points closer together than a fifth of the longer piece
+   beside them count as one point at their middle.
+4. *Corners between points.* The corner beside the nose lies on the
+   section's polyline where the wall's turn from the nose's direction
+   reaches 45°, by the turn at the two points either side; it becomes a
+   point of the section. Between the nose and its corners the ring's
+   normals fan evenly from the nose's direction to 45°; along the two
+   sides they turn with the corners at their ends, by as much of each
+   corner's turn as a point lies near it.
+5. *Blocks wound together.* In its station's plane every block turns one
+   way round its sides and the ring's blocks the other (the layout checks
+   that along the curved sides). Whether the span runs with or against
+   that is one answer for the passage, taken from all the blocks.
+
+**Benchmark.** The three rules for the section, `--plan` from the bare
+STL, smoother steps, run time and smallest scaled Jacobian (SJ):
+
+| Section's points and corners | Unswept (part 11) | Swept 45° |
+|---|---|---|
+| crossings beside one vertex merged, corner at the nearest point (dropped) | 15,427 steps, 120 s, SJ 0.62 | 685 steps, 2.9 s, SJ 0.43 |
+| close points one normal, corner at the nearest point (dropped) | 14,256 steps, 134 s, SJ 0.62 | 20,000 steps, 95 s, SJ 5e-5 |
+| close points one normal, corner between points (kept) | 494 steps, 1.9 s, SJ 0.67 | 689 steps, 2.4 s, SJ 0.43 |
+
+With the corner at the nearest point the swept part's first grid had its
+smallest corner determinants, -0.001 and 0.01, at the vane's nose half
+way up the span; with the corner between points the smallest is 0.59
+(unswept) and 0.13 (swept, beside the first cut face near the tail). The
+earlier wheel passages with the kept rules, before and after: straight
+vane SJ 0.83, 14.6° and 0.81, 15.2°; cambered 40° SJ 0.64, 43.3° and
+0.66, 32.8° (skewness 0.36 to 0.20); radial SJ 0.62, 20.3° and 0.67,
+21.1°. Cells unchanged.
+
+The sweep, all from the bare STL at the default level:
+
+| Sweep | Gate | SJ | Worst face | Growth | Skewness | Cells | Smoother steps | Time |
+|---|---|---|---|---|---|---|---|---|
+| 0° | good | 0.67 | 21.1° | 4.86 | 0.15 | 768 | 494 | 2 s |
+| 15° | good | 0.63 | 30.0° | 4.89 | 0.16 | 840 | 735 | 3 s |
+| 30° | good | 0.56 | 40.3° | 4.86 | 0.18 | 702 | 1,400 | 5 s |
+| 40° | good | 0.48 | 49.1° | 4.91 | 0.20 | 732 | 1,600 | 6 s |
+| 45° (test part) | good | 0.43 | 53.7° | 4.42 | 0.22 | 488 | 689 | 2 s |
+| 50° | good | 0.42 | 56.9° | 5.81 | 0.26 | 376 | 4,966 | 64 s |
+| 55° | flagged | 0.35 | 62.7° | 6.15 | 0.28 | 392 | 5,504 | 86 s |
+| 60° | no pair | | | | | | | |
+
+The cells lean about as the sweep, as expected of lines that meet the
+cut faces round the axis. At 60° a cut face meets the rim at 30°, the
+feature angle that splits the surface into faces, so the two are one
+face and no pair is found.
+
+**Check.** The test part from the bare STL: `patch.propose` (0.1 s)
+proposes `periodic_1` and `periodic_2` as a pair turned by 45° about the
+z axis (the axis found to 1e-15, the turned copy 2e-15 off) and offers
+`zmin` and `opening_1`. With the two named, `--plan` blocks the passage
+whole in 2.4 s: 16 blocks, 488 cells (38 round the vane, 1 across the
+ring, 2 from hub to shroud), gate good, SJ 0.43, the worst face at 53.7°,
+growth 4.42, skewness 0.22, no folded corner; the grid's volume is 0.28 %
+below the surface's. `--confirm` writes the passage: the pair's 48 faces
+match node for node (gap 0, areas equal to 3e-14), 71 node pairs moved as
+one by the smoother; and the wheel of eight (3,904 cells). Tests:
+`the_curved_cut_faces_of_a_swept_vane_passage_are_proposed_as_a_periodic_pair`,
+`a_swept_vane_between_curved_cut_faces_is_stacked_along_them`,
+`a_swept_passage_is_stacked_alike_wherever_it_lies_round_the_axis`,
+`the_ring_keeps_to_the_room_square_to_a_cut_line_that_runs_askew`,
+`a_ring_corner_lies_between_two_points_where_the_wall_has_turned_45_degrees`,
+`points_close_together_on_a_bent_wall_do_not_fold_the_ring` and, from the
+bare STL,
+`a_passage_with_a_swept_back_vane_is_blocked_whole_between_its_curved_cut_faces`
+and
+`the_blocks_of_a_passage_swept_back_by_50_degrees_are_right_handed`.
+The test kit runs the part as its seventh (40 steps).
+
+**Literature.** Y. Chen and G. Medioni, *Object modelling by registration
+of multiple range images*, Image and Vision Computing 10 (1992): the
+distance of a point to the tangent plane of the other surface as the
+measure to minimise. Pottmann and Randrup (1998) as in part 8 of step 1b.
+The stream surfaces and the (m′, θ) plane as in part 7. Not opened: the
+full text of Chen and Medioni; the measure is used as it is commonly
+stated, with the turn linearised, and the code is written here.
+
+Not done in this step: the flow check in FoehnCraft of parts 9 to 11. The
+written pair has the same form as theirs (a turn about the axis, faces
+matched node for node), which FoehnCraft reads. The flow checks of those
+three parts were made on their grids before the ring's corners moved and
+were not run again either.
+
+Rules taken out to see a test fail: 17, each alone. Ten were caught as
+the tests stood. Three got a test of their own: the blocks wound all
+together (the test part swept back by 50°, proposed without the gate, must
+pass `block.check`), the section moved by whole turns to lie between its
+cut lines (the swept test passage turned about the axis to eight places:
+without the rule there is no layout at three of them) and the ring's room
+measured square to a cut line that runs askew (a lens beside a cut line
+at 45°). The check that one face turned is the other was not caught at
+first, because three other tests stood before it: that the angle between
+the centroids is a whole fraction of a turn within the fit tolerance,
+that the two meridians are alike, and that the fitted motion turns by
+the pitch. All three say less than the check itself and were taken out
+of the code; the check is now caught by a look-alike, the test part with
+its second cut face waved round the axis by up to 0.02 rad, which must
+get no pair. One rule is kept without a test: each face looks away from
+the other round the axis. It keeps a wheel with one passage cut out,
+whose two cut faces are turned copies too, from being read as that
+passage; no such part is among the fixtures.
+
+Limits: the cells lean by about the sweep where the lines across the
+passage meet the cut faces, so a vane swept by 55° is flagged and one
+swept more needs another layout there (feet of the two sides at
+different places along the passage); at 60° on this part the cut face and
+the rim are one face (a smaller feature angle is untried); the cut faces
+must run from the inlet to the outlet without turning back along the
+passage, and the inlet must lie off the axis; the grid's cut faces lie
+between the cut lines of nine stations and not on the cut face's facets
+(they match each other, and the volume is right to 0.3 %); one vane per
+passage; few cells from hub to shroud at the default level; a section
+whose points lie in tight groups of three or more beside a sharp nose is
+untried.
+
+### Step 1c, part 13: cells from hub to shroud and wall layers in a passage
+
+Maintainer's card of 2026-12-25 (more span cells and wall layers): the
+wheel passages of the test kit get more cells from hub to shroud, and
+wall layers on the vane, the hub and the shroud. Modules
+`mesh_algorithms::block::passage` (the counts and the laws of the stack's
+edges) and `mesh_engine::block_propose::passage` (the first height handed
+on, the report).
+
+**Where it stood.** The stack had one cell size, the vane's perimeter at
+the middle station over `cells_around` (16), and counted the span with
+it: 6 cells from hub to shroud on the two axial test passages, 3 on the
+radial one and 2 on the swept one, whose vane is long and whose passage
+is low. A wall spacing (`layers.first_height`) was reported by the gate
+and not used by the stack: the ring round the vane was one cell thick
+(0.06 to 0.14 on the test parts) and the cells on hub and shroud a share
+of the span.
+
+**The span's count.** The span takes at least as many cells as the
+passage has from cut face to cut face past the vane at the even size:
+the two gaps and twice the ring. A passage between two walls needs its
+cells across the distance between them whatever that distance is beside
+the vane's length, and the count across the pitch is the one the layout
+already has for the other pair of sides. 12, 15, 12 and 10 cells on the
+four test passages.
+
+**Wall layers.** With a first height h and the growth g (1.25, or
+`layers.growth`):
+
+1. *Across the ring.* The ring's edges take the growth law of BS-06
+   from h at the vane, with as many cells as the longest of them needs
+   (the fewest that reach its length from h with a growth of at most g).
+   A first height no smaller than the ring's even cell leaves the ring
+   as it was.
+2. *Beyond the ring.* Each of the ten lines that leave the ring's outer
+   side (three toward the inlet, three toward the outlet, two to each
+   cut line) starts from the ring's last cell at its corner grown once
+   more and grows to the even size, so the cells do not jump where the
+   ring ends. Its class takes the count that needs. The edges on the
+   inlet, the outlet and the cut lines stay even: in the four corner
+   blocks the lines fan from the graded side to the even one.
+3. *Along the span.* Every edge from hub to shroud takes the growth law
+   from h at both ends, up to the even size between; the count is the
+   larger of the one that needs and the span's count above.
+
+One rule holds for all three: an edge takes the growth law only where
+it has room for its first cell once per cell, and keeps even cells
+otherwise (the law would shrink the cells away from the wall there, and
+it refuses an edge shorter than its first cell).
+
+The grid's own rule (step 1a part 5) then gives every line that ends on
+a wall the end cell of its block edges.
+
+**Compared** (ALG-16), on the four test passages with h = 0.04, gate
+numbers of the smoothed trial grid: the lines beyond the ring graded as
+built (the corner blocks fan), against the grading carried on along the
+whole class, to the inlet, the outlet and the cut lines, as an H grid
+carries its clustering (six more edges with a law, the two cut lines'
+start cells made equal).
+
+| | cells | as built: scaled Jacobian, worst face, growth | carried on |
+|---|---|---|---|
+| Straight vane | 9,744 | 0.81, 16.7°, 3.3 | 0.81, 13.6°, 3.2 |
+| Cambered 40° | 13,620 | 0.55, 33.7°, 5.1 | 0.61, 32.1°, 6.7 |
+| Radial | 24,640 | 0.59, 35.8°, 7.6 | 0.57, 32.9°, 7.5 |
+| Swept back 45° | 30,492 | 0.32, 57.4°, 14.1 | 0.33, 57.5°, 13.6 |
+
+No difference beyond what the smoother evens out; the variant with
+fewer rules is built.
+
+**Results** (default level, `--plan` from the bare surface).
+
+| | before | now, no wall spacing | with wall layers |
+|---|---|---|---|
+| Straight vane | 2,112 cells, 6 span, 0.81 | 4,224, 12 span, 0.81, 15.4° | h 0.03: 11,136 cells, 16 span, 2 across the ring, good 0.81, wall cells 0.030 (tallest 0.034) |
+| Cambered 40° | 2,724, 6, 0.66 | 6,810, 15, 0.67, 32.7° | h 0.03: 17,424, 16, 3, good 0.51, 0.030 (0.032) |
+| Radial | 768, 3, 0.67 | 3,072, 12, 0.66, 23.4° | h 0.04: 24,640, 20, 5, good 0.59, 0.032 (0.046) |
+| Swept back 45° | 488, 2, 0.43 | 2,440, 10, 0.43, 54.0° | h 0.08: 16,672, 16, 3, **flagged 0.34**, 0.048 (0.082) |
+
+The wall cells are those of the gate's `wall_spacing`: the median and
+the tallest height of the trial grid's cells on the walls, normal to the
+wall. Where the ring is thinner than its cells at h (round the nose of
+the radial parts) the cells are lower than asked. The wheels of eight
+without a wall spacing: 33,792, 54,480, 24,576 and 19,520 cells.
+
+**The swept vane with layers is flagged.** With any first height tried
+(0.08 to 0.01: scaled Jacobian 0.34, 0.33, 0.32, 0.32, 0.27) the worst
+cell is the first one on the vane at a corner of its sharp tail, on the
+hub; at h = 0.03 four cells of 37,680 are below 0.4. Before the
+smoother the ring's blocks are fair there (0.39 to 0.69) and the H
+blocks are not (0.19, their cells lean by the sweep); the smoother
+squares the H blocks (0.5 to 0.9) by moving the nodes on the ring and on
+the vane along the vane, toward the tail on one side, and the one-cell
+fan round the tail turns with them. With the wall's nodes held (wall
+sliding off) the ring stays fair and the H blocks stay at 0.15. So the
+cause is the layout's lean at the cut lines (part 12's limit), which
+thin cells at the tail show more than the one thick cell did. Tried and
+dropped: the cells along the vane starting at the tail and the nose from
+the cell round them, or from the first height (1.3 to 1.6 times the
+cells, the radial gate 195 s instead of 18 s, the swept part still
+0.31).
+
+**Time.** The gate's smoother takes 200 to 600 steps on the layered
+grids of the three passages cut along planes (2 to 11 s) and 2,000 to
+2,800 on the swept one, also without layers (16 s for its 2,440 cells,
+3 s before for 488; 37 s with h = 0.08). The test kit now has 48 steps
+and takes about 4 minutes on four cores (40 steps in 41 s before).
+
+**Tests.** `mesh_algorithms::block::passage`:
+`the_span_has_as_many_cells_as_the_passage_from_cut_face_to_cut_face`,
+`a_first_height_gives_wall_layers_on_the_vane_the_hub_and_the_shroud`
+(the wall cells of the grid, the first and last cells of the ring's
+edges, of the lines that leave it and of the span's edges, the cut faces
+still matched when turned),
+`a_first_height_as_thick_as_the_ring_leaves_the_ring_even`;
+`mesh-engine/tests/block_propose.rs`:
+`a_blade_passage_gets_the_wall_spacing_asked_on_its_vane_hub_and_shroud`.
+The test kit proposes and writes each of the four passages a second
+time with wall layers.
+
+**Literature.** Nothing new opened. The ring with its clustering and
+the H blocks as in part 7 (Chen and Schwab 1988); the growth law is
+this crate's own (BS-06).
+
+Not done in this step: no flow was computed on the new grids in
+FoehnCraft, and none of them was read back there.
+
+**Rules taken out one by one to see a test fail:** 15. Eleven were
+caught at once (the span's floor and the ring in its count, the ring's
+count and law, the first height the ring cannot hold, the lines that
+leave the ring with their counts and their start one growth above the
+ring's last cell, the span's law, the first height refused where it is
+not positive, the engine handing the height on). Three were guards of
+the same kind, one each across the ring, beyond it and along the span:
+even cells where the edge has no room for its first cell. No test part
+has such an edge across or beyond the ring, so none failed; they are now
+one rule (`grown`) with a test of its own, and the stack is asked for a
+first height taller than the passage. One was removed: the start cell of
+a line that leaves the ring was held at the even size, which the growth
+law does by itself.
+
+Limits: the vane's layers must fit in the ring (5 % of the chord), so a
+first height above the ring's even cell gives layers on hub and shroud
+only; round the nose and the tail the vane has one cell per 45° at the
+default level, with layers too; the cells along the vane do not start
+smaller beside the layers, so the first cells on the vane are long
+(aspect up to 50 on the radial part with h = 0.01); a swept vane with
+layers is flagged until the layout stops leaning at the cut lines; the
+lines across the ring lean toward its 45° corners, so the wall cell is a
+little lower than h there.
+
+### Step 1c, part 14: a layout for a swept tail
+
+Maintainer's card of 2026-12-25 (build the three-block tail layout): the
+triangle left behind a swept tail gets three blocks round a centre
+point, a sharp tail four blocks at its edge; aim: good up to about 60°
+on the kit's swept part. Modules `mesh_algorithms::block::passage` (the
+layout, its choice) and `mesh_engine::block_propose::passage` (the
+choice by name, the fall-back, the report).
+
+**Where it stood.** The ring and ten H blocks (parts 7 to 13) lay their
+lines from the ring to the two cut lines round the axis, so between cut
+lines that lean with a swept vane the cells lean by about the sweep. On
+the made-up vane swept back by 45° the gate was good with 0.43 and
+flagged with wall layers (0.34); at 50° and 55° it was flagged without
+layers too (0.39 and 0.33), and the smoother, squaring the leaning
+cells, took a minute and a half. A first trial the same day (staggered
+feet, three blocks at the tip; not merged) showed where the worst cells
+sit: not in the leaning H blocks but at the tail's tip, where two ring
+blocks stand on a tip much smaller than the ring is thick.
+
+**The geometry.** Two lines that meet the two cut lines at the same m′
+(the periodic match, BS-26) cannot both stand square on cut lines that
+lean: the line square from the trailing edge to the cut line the tail
+leans away from has its foot ahead of the tail, and its twin on the
+other cut line lies opposite the vane's far side. Carried on from the
+edge to the other cut line's end at the outlet, the tail's line cuts a
+triangle off the passage behind the tail: the wake's direction, the
+outlet and that line. One block cannot fill a triangle; three round a
+point of valence 3 can (the tri-center split of this crate, BS-03).
+Where a cut line meets the outlet at a constant radius the corner is
+90° less the sweep for any layout, so no cell there has a scaled
+Jacobian over the sweep's cosine (0.57 at 55°, 0.50 at 60°).
+
+**The layout** (`ring_h_swept_tail`, 21 blocks; in the plane (m′, θ) of
+a station, the cut lines rising along the passage):
+
+- The ring ends at the trailing edge: four blocks meet there, the
+  ring's last block on each side and the two blocks either side of the
+  wake line. Each of the ring's two lines across at the edge stands half
+  way between its side and the wake line, and the ring's normals turn
+  to that over two ring thicknesses.
+- The wake line runs from the edge straight down the passage and meets
+  the outlet square.
+- The tail's line runs from the edge to its foot square on the second
+  cut line. From the twin of that foot on the first cut line a line
+  crosses to the vane's first side, to the point of it nearest to the
+  twin, and through the ring.
+- The centre point lies below the wake line's middle, half way down to
+  the triangle's third side, and no lower than half way down to the
+  ring's corner on the first side. Its line runs from the outlet level
+  through the centre point to the wake line and on to the second cut
+  line, half way from the tail's foot to the outlet; its twin crosses to
+  the first side as well.
+- Three blocks round the centre point fill the triangle; four blocks,
+  two by two, lie between the wake line and the second cut line; the
+  nose and the inlet keep the blocks they had.
+
+Cut lines that fall along the passage get the same layout turned over
+(the station's plane read from the second cut line to the first, the
+two cut patches keeping their names).
+
+**Where it is taken.** At every station: a sharp tail (the two sides,
+read over the ring's thickness, stand at less than 60°), cut lines that
+lean with the vane (the tail's foot lies ahead of the tail), at least
+half a ring thickness of the first side between the lines that cross to
+it, and every block turning the same way round. A passage that fits at
+every station takes the layout; any other keeps the ring and ten H
+blocks. Both are named in the proposal (`alternatives`), and
+`mesher.layouts` chooses either by name; a choice that does not fit is
+refused with the reason. A threshold on the sweep (the layout from 40°
+only) was built first and taken out: side by side the layout is no
+worse wherever it fits (table), and with wall layers at 40° the ring
+and ten H blocks are already flagged.
+
+**Compared** (ALG-16), made-up radial passage `swept_vaned_sector`,
+default level, `--plan` from the bare surface, gate (scaled Jacobian,
+worst face angle, time); ring and ten H blocks against the layout the
+passage now gets by itself:
+
+| Sweep | ring and ten H blocks | now | with wall layers 0.08: ring and ten H | now |
+|---|---|---|---|---|
+| 0°, 10° | 0.66, 0.65 | the same (no room) | | |
+| 15° | 0.63, 31.1° | 0.66, 36.3° | 0.57, 35.4° | 0.57, 40.5° |
+| 20° | 0.61, 34.6° | 0.70, 33.9° | 0.54, 36.6° | 0.56, 39.9° |
+| 30° | 0.55, 40.7° | 0.55, 29.4° | 0.46, 42.9°, 34 s | 0.51, 41.8°, 8 s |
+| 40° | 0.48, 49.5° | 0.49, 34.4° | flagged 0.37, 50.8°, 50 s | 0.50, 44.6°, 18 s |
+| 45° | 0.43, 54.0°, 15 s | 0.47, 37.1°, 7 s | flagged 0.34, 38 s | 0.51, 46.2°, 20 s |
+| 50° | flagged 0.39, 59.2°, 95 s | 0.48, 42.8°, 8 s | flagged 0.31, 58.7°, 41 s | 0.51, 45.7°, 21 s |
+| 55° | flagged 0.33, 64.6°, 106 s | 0.50, 47.2°, 11 s | flagged 0.31, 65.2°, 117 s | 0.50, 58.9°, 13 s |
+
+At 45° the passage has 21 blocks and 3,047 cells (16 and 2,440 before),
+with layers 24,384 (16,672). The worst cells are no longer behind the
+tail: at 30° and above they sit at the nose's tip (0.47 at 45° on both
+sides of the tip, the cells behind the tail 0.52 and more), which the
+layout does not touch. At 60° the patch proposal finds no pair on this
+part (part 12), unchanged.
+
+**Tried and dropped.**
+
+- A wake line level with the cut lines and ring lines square to the
+  vane at the edge: 45° with layers only just good (0.405), one cell at
+  the tail's tip on the shroud. The smoother slides the outlet's nodes
+  until the wake line meets the outlet square, which squeezes the block
+  between the first side and the wake line to 37° at the tip. Hence the
+  wake line straight down the passage and the ring lines half way.
+- The centre point at the centre of the circle that touches the
+  triangle's three sides: the centre point's line then crosses to the
+  first side less than a ring thickness from the tail on the 45° part.
+- The centre point half way down the triangle whatever the ring's
+  thickness: where the triangle is wide (a test vane's shroud station)
+  it lies below the ring's corner and the block from that corner to the
+  first cut line's end turns in.
+- From the first trial (not merged): staggered feet alone (0.33 at
+  45°), three blocks at the tip (0.32), four at the tip without the
+  triangle (0.37).
+
+**Tests.** `mesh_algorithms::block::passage`: both layouts conform
+(edges across a block share a count, every edge between two blocks or on
+the boundary once); a sharp lens swept by 45°: the feet, the wake line,
+the ring lines half way; refused at a round tail and between cut lines
+that do not lean; a sharp swept vane stacked (21 blocks, no folded
+cell, cut faces match when turned, the other layout by name, the ring
+and ten H blocks with the outlet far behind the tail); the same swept
+the other way (the mirror image, vertex for vertex).
+`mesh_engine/tests/block_propose.rs`: the 45° passage takes the layout
+by itself and is good (over 0.45, under 45°); both layouts of the 50°
+passage pass `block.check`; the layout chosen for the 10° passage is
+refused by name. Test kit: the swept part's step with wall layers
+passes on good only, and the kit's limit for the tallest wall cell went
+from 25 % to 30 % over the height asked, for every passage (the
+maintainer's choice, 2026-12-25).
+
+**The tallest wall cell.** With 0.08 asked at 45° the wall cells are
+0.044 at the median and 0.102 at the tallest (0.082 with the ring and
+ten H blocks; 0.076 on the grid before the smoother; 0.084, 0.092,
+0.099, 0.103 at 20°, 30°, 40°, 50°). The tallest is the cell at the tip
+of the tail on its first side at the hub, at the end of a row of 0.090
+to 0.093 along the vane's last piece. That piece, from the tail's second
+foot to the edge, shares its cell count with the two gap lines through
+the periodic match of the cut pieces: 12 cells that are shorter along
+the wall than the layer is high, and the smoother opens the last of
+them. With the centre point nearer to the tail (0.35 of the wake line
+for 0.5) the cell stays at 0.0995, but the scaled Jacobian falls to 0.45
+and the worst face rises to 54°: not taken.
+
+**Rules taken out one by one to see a test fail:** 12. Seven were
+caught (the sharp tail, the ring lines half way, the cut patches' names
+and the choice of the side when turned over, the centre point above the
+ring's corner, the cut lines that lean, the points of the wall's own
+turn into a sharp edge left out of the two sides: without that the 45°
+passage is not blocked). Three said nothing the later checks do not say
+and were removed: the threshold of 40°, the order of the points behind
+the tail, the triangle's sides in order. One was relaxed: room of a
+whole ring thickness on the first side kept the layout from 15° to 20°,
+where it measures better than the ring and ten H blocks. One is caught
+by the test kit only: with the ring's normals turned to the half-way
+lines at once and not over two ring thicknesses, the ring of the 45°
+part no longer holds the first height (one cell across the ring).
+
+One more rule has no test part: a passage that takes the layout by
+itself and does not pass the gate is proposed again with the ring and
+ten H blocks. With the rule above taken out by hand the 45° passage
+falls back that way (good 0.43, as before); no part as it is does.
+
+**Literature.** Nothing new opened. The H blocks and the ring as in
+part 7; the three blocks round a point of valence 3 are the tri-center
+split (research/block-triangle-split.md).
+
+Not done in this step: no flow was computed on the new grids in
+FoehnCraft, and none was read back there; the whole wheel of the 45°
+part was written by the test kit only.
+
+Limits: the layout is for a sharp tail; a strongly swept vane with a
+round or a cut-off tail keeps the ring and ten H blocks and their
+leaning cells. With the outlet far behind the tail (the first cut line
+has passed the tail's θ before the outlet) no triangle is left and the
+passage keeps the ring and ten H blocks. The nose is untouched and now
+holds the worst cells; its tip takes one of two shapes in the smoother
+(0.74 at 28°, 0.55 at 30° on the test part). The hard limit at the
+outlet's corners, the sweep's cosine, stays. Passages swept back by 60°
+and more were not measured: no pair is found on the test part. The cell
+at the tail's tip stands up to 28 % over the first height asked. The
+layout is not measured against the ring and ten H blocks on each part
+(the gate would run twice); it is taken where it fits.
+
+### Step 1c, part 15: a layout for a swept nose
+
+Maintainer's card of 2026-12-25 (block layout for a strongly swept
+nose): the nose gets its own block lines, as the tail got, tested on a
+made-up blade; aim: gate good with a round nose swept back by 60° to
+70°, without and with wall layers, and no worse on the kit's parts.
+Modules `mesh_algorithms::block::passage` (the layout, its choice) and
+`mesh_engine::block_propose::passage` (the choice by name, the
+fall-back, the report); fixture `ducts::swept_nose_sector`.
+
+**Where it stood.** With the layout of a swept tail (part 14) the worst
+cells sit at the nose, which kept the lines of the ring and ten H
+blocks: from the ring's corners at the nose to feet at the same m′ on
+both cut lines. Beside a nose swept back by 60° those lines run nearly
+along the vane. On the new test part (below) the gate was good up to
+40° at the nose, flagged at 50° and 55° (0.31 and 0.37), and from 60°
+the first grid had folded corners beside the nose that the smoother had
+not undone after 60 to 100 s: no proposal.
+
+**The test part.** `swept_nose_sector(nose, tail)`: a radial wheel of
+eight vanes, the passage 1 high all the way (hub: radius 1 for an axial
+length of 1, a quarter circle of radius 2, outward to radius 6; shroud:
+radius 2, a quarter circle of radius 1), the lines from hub to shroud
+square on both. The vane is 0.12 thick with a round nose at mid radius
+3 and a tail that thins to a point over 0.5 at radius 5.5; its lean
+against the radius rises from 0 at mid radius 2 to the nose's sweep at
+3, is held to 3.5 and runs on to the tail's sweep. The cut faces follow
+the vane's line and are planes at the inlet. All numbers are round and
+its own. A first version had hub-to-shroud lines inclined by 45°: the
+vane then leaned 45° against the hub, and no layout got past 0.36
+there.
+
+**The geometry.** As behind the tail, two lines that meet the two cut
+lines at the same m′ cannot both stand square on cut lines that lean.
+The nose's line, square on both, has its foot on the second cut line
+further up the passage than its foot on the first. A line across the
+passage that joins twins stands at one m′, and the corner it leaves
+with a cut line is 90° less the cut line's lean there. So a cross line
+at the nose's foot, where the lean is greatest, gives corners of 25° at
+65°; it has to stand where the cut lines lean less, up the passage, and
+the blocks between it and the nose's line are set off by one along the
+cut lines. The offset leaves a triangle: the cross line, the first cut
+line down to the twin of the nose's foot, and the line from there to
+the cross line's end on the second cut line.
+
+**The layout** (`ring_h_swept_nose_tail`, 40 blocks: 8 round the vane,
+4 from the inlet, 7 in the triangle, 8 between the triangle and the
+nose's line, 2 beside the vane's second side, and the 11 of the swept
+tail's layout behind the nose's feet; in the plane (m′, θ) of a
+station, the cut lines rising along the passage):
+
+- The nose's line runs from the ring's two corners at the nose to feet
+  square on both cut lines (the nearest points of the cut lines to the
+  ring's corners).
+- The cross line joins twins up the passage; the four blocks from the
+  inlet end on it, and their lines to the inlet follow the cut line.
+- The triangle between the cross line and the twin, on the first cut
+  line, of the nose's foot on the second is filled by blocks round a
+  centre point of valence 3 (the centroid of the three lines' feet).
+- The three lines from the ring's corners and the leading edge run up
+  the passage to the triangle's third side and on through the triangle
+  to the cross line and the inlet, at shares 0.3, 0.45 and 0.6 of each
+  line they cross. They split the triangle's blocks into seven.
+- The centre point's line ends on the first cut line; the line from its
+  twin crosses the three lines to a foot on the first cut line half way
+  between the triangle's corner and the nose's foot there, and from
+  that foot's twin and from the twin of the nose's foot a line crosses
+  to the ring on the vane's second side (the nearest points of that
+  side).
+
+Two rules place the lines:
+
+- *The cross line* stands at the first place up the passage from the
+  nose's foot where the triangle's third side leaves the second cut
+  line half way between that line and the cross line: the two blocks
+  that meet there get the same angle. Between cut lines that lean
+  evenly the triangle then has two sides alike; where the cut lines
+  lose their lean ahead of the nose the cross line lands where they
+  lean less. It is looked for over the first 80 % of the way to the
+  inlet.
+- *The centre point's line* ends where the first cut line turns between
+  the triangle's corners: the mean of the cut line's points weighed by
+  the fourth power of their distance from the straight line between the
+  corners, each distance raised by 2 % of that line's length, which is
+  the middle where the cut line hardly turns. A block corner on a kink
+  of the cut line takes the kink; a kink inside a block's edge leaves a
+  cell with one side on either part.
+
+**Where it is taken.** By itself where it lays out at every station and
+the cut lines lean by 40° or more at the nose (the straight line
+between the nose's two feet on the first cut line, the mean of the
+stations). It needs a tail that takes the layout of a swept tail, room
+on the vane's second side for the two lines that cross to it (half a
+ring thickness between them and to the ring's corners), and a place for
+the cross line. Otherwise the passage gets the layout of a swept tail
+where that fits, else the ring and ten H blocks. The proposal lists the
+layouts the passage can have (`alternatives`); one chosen by name that
+does not fit is refused with the reason and the layout the passage gets
+by itself, and one chosen by name that does not pass the gate is
+refused with its name and the gate's number (before, the message spoke
+of a junction). A layout taken by itself that does not pass the gate
+is tried again with the next plainer one.
+
+**Compared** (ALG-16), `swept_nose_sector`, default level, `--plan`
+from the bare surface, gate (scaled Jacobian, worst face angle, time);
+the layout of a swept tail, which every one of these parts got before,
+against the layout of a swept nose chosen by name, and the layout the
+passage now gets by itself:
+
+| Nose, tail | swept tail (before) | swept nose | by itself | swept nose, wall layers 0.08 |
+|---|---|---|---|---|
+| 20°, 15° | 0.59, 40.9°, 8 s | 0.56, 43.6°, 16 s | swept tail | |
+| 30°, 20° | 0.61 | 0.56, 43.2°, 14 s | swept tail | |
+| 40°, 30° | 0.53, 48.5°, 8 s | 0.54, 47.7°, 7 s | swept tail | |
+| 50°, 40° | flagged 0.31 | 0.46, 55.1°, 10 s | swept nose | |
+| 55°, 45° | flagged 0.37 | 0.45, 55.9°, 9 s | swept nose | 0.53, 52.9°, 17 s |
+| 60°, 45° | no grid | 0.42, 56.7°, 6 s | swept nose | 0.50, 54.7°, 15 s |
+| 65°, 50° | no grid | 0.46, 56.0°, 5 s | swept nose | 0.45, 58.3°, 18 s |
+| 70°, 50° | no grid | 0.45, 57.0°, 4 s | swept nose | 0.42, 59.7°, 34 s |
+| 65°, 10° | | 0.54, 46.4°, 11 s | swept nose | |
+| 65°, 0° | | 0.53, 46.3°, 18 s | swept nose | |
+
+"No grid": corners still folded when the run was stopped after 60 to
+100 s. At 65° the passage has 5,610 cells (335 smoother steps), with
+layers 36,720, wall cells 0.056 at the median and 0.070 at the tallest
+of 0.08 asked. Below 40° the swept tail's layout does as well or better
+with 21 blocks, so the nose's layout starts at 40°; the chord's lean
+there is the one number that tells the two apart on this part (the
+40° part's chord leans by less than 40°, the 50° part's by more). The
+kit's first swept part (45°, part 12) is refused the layout by name:
+its vane's second side has no room for the two lines, and its inlet
+lies too close to the nose for the cross line. Its numbers
+and those of the six parts before it are unchanged.
+
+**Tried and dropped.**
+
+- The cross line at the nose's foot on the second cut line (one row of
+  blocks less): 0.10 at 65°. Pictures of the station planes showed the
+  25° corners of the geometry paragraph and the three lines' feet
+  bunched on the cross line.
+- The layout of a swept nose ahead of the ring and ten H blocks' tail
+  (a third layout, for a round tail): the tail's blocks folded or
+  failed the gate on every part tried, whose tails are sharp. Taken out
+  again; a round or cut-off tail behind a swept nose needs its own tail
+  layout first.
+- The centre point's line ending half way along the first cut line by
+  arc length, and the cross line's place not yet tied to the triangle's
+  angle: 0.39 at 65° and 70°, the worst cells at the cut line's kink on
+  the shroud. Hence the two rules above.
+- Two cells at least along each quarter of the nose's round: 0.41 for
+  0.35 on the first, inclined test part; on the final part 0.40 at 60°
+  with the rule and 0.42 without, the other sweeps the same to two
+  digits, with 9 % fewer cells at 65°. Removed.
+
+**Tests.** `mesh_algorithms::block::passage`: the layout conforms (40
+blocks; edges across a block share a count, every edge between two
+blocks or on the boundary once); a lens swept by 45°: the nose's line
+square on both cut lines, the twins, the cross line up the passage, the
+triangle's two sides alike; between cut lines with a kink ahead of the
+nose: the cross line ahead of the kink, the third side at 45°, the
+centre point's line at the kink; refused without room on the second
+side; a sharp swept vane stacked (the layout by itself from 40°, 40
+blocks, 8 vane faces, no folded corner, the cut faces match when
+turned; below 40° the tail's layout, the nose's by name; with the inlet
+close to the nose refused by name). `mesh_engine/tests/block_propose.rs`:
+the 65° passage takes the layout by itself and is good (over 0.43 in
+under 2,000 smoother steps); the 20° passage keeps the tail's layout,
+gets the nose's by name, and the ring and ten H blocks chosen by name
+are refused with the gate's number. Test kit: the 65° passage is its
+eighth part (`swept-nose-passage`: plan, mesh, wheel of eight, and the
+same with wall layers 0.08; 56 steps).
+
+**Rules taken out one by one to see a test fail:** 7. Three were caught
+as they stood: the 40° of lean for the choice, the cross line's place
+(half way), the centre point's line at the cut line's turn. One was
+not caught and got its test: room on the vane's second side (on a
+wide passage the two lines land at the trailing edge). Three said nothing
+the later checks do not say, or nothing at all, and were removed: the
+nose's feet in order along the cut lines (the cross line's search and
+the blocks' order say it), the cross line's points in order (the same),
+and the two cells per quarter of the nose's round (above).
+
+One rule has no test part, as in part 14: the fall-back to the next
+plainer layout when the one taken by itself does not pass the gate.
+
+**Literature.** Nothing new opened. The triangle's blocks round a point
+of valence 3 are the tri-center split (research/block-triangle-split.md);
+the pairing of a point of valence 3 with one of valence 5 across a row
+of blocks set off by one is the textbook picture of a quad mesh's
+dislocation.
+
+Not done in this step: no flow was computed on the new grids in
+FoehnCraft, and none was read back there beyond the test kit's export;
+the full CI run was not started.
+
+Limits: the layout carries that of a swept tail, so a strongly swept
+nose ahead of a round or a cut-off tail has no layout. It needs room
+ahead of the nose (the kit's first swept part has none). A vane that
+runs into hub or shroud through a fillet is not told from them (part
+8), whatever its sweep. The layout is measured on one made-up family of
+vanes, whose cut faces are planes at the inlet; the threshold of 40° is
+taken from it. The hard limit where a cut face meets the inlet or the
+outlet at a constant radius, the sweep's cosine, stays (0.64 at the
+part's 50° tail). The cells are no better than about 0.42 to 0.46 from
+55° on.
+
 ## 8. Sources also checked
 
 - Paper lists: [SIGGRAPH 2025](https://kesen.realtimerendering.com/sig2025.html)

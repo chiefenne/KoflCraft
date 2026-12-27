@@ -192,6 +192,15 @@ pub const CODES: &[Code] = &[
         ),
     ),
     code(
+        "MESH008",
+        "broken_surface",
+        Error,
+        "The input surface is broken (holes, crossings, fins, several pieces) and the safe repairs do not make it one closed shell. Nothing was meshed; the result lists every item.",
+        Some(
+            "Run `kofl heal SURFACE` for the list and `kofl heal SURFACE NEW.vtkhdf --all` to repair it, then mesh the new file.",
+        ),
+    ),
+    code(
         "PATCH001",
         "invalid_patch_map",
         Error,
@@ -237,6 +246,42 @@ pub const CODES: &[Code] = &[
         "The topology is a proposed blocking (BS-30) that the engineer has not confirmed, or one that blocks only part of the domain: it is not gridded.",
         Some(
             "Open the picture named in the message. If the blocking is right, run `kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm`; an assistant asks the person first.",
+        ),
+    ),
+    code(
+        "POR001",
+        "invalid_porous_structure",
+        Error,
+        "A porous structure file (`koflcraft.porous`) cannot be used: not TOML, an unknown or missing field, a value out of range (a wall that fills the cell, a fillet wider than the channel), or a formula that does not parse or does not repeat after 2π.",
+        Some(
+            "Read `issues` in the message: each names its place in the file (`zone[0].generator.wall`). `porous.new` writes a starter file.",
+        ),
+    ),
+    code(
+        "POR002",
+        "porous_cell_open",
+        Error,
+        "The extracted unit cell or solid is not a closed, consistently oriented surface, so its volume and the numbers that follow from it are not trustworthy. Nothing was written.",
+        Some(
+            "Report it with the structure file; a different resolution usually avoids it until it is fixed.",
+        ),
+    ),
+    code(
+        "POR003",
+        "invalid_porous_housing",
+        Error,
+        "The housing of a porous structure cannot be used: its file is not a readable STL or STEP file, its surface is not closed, a port does not lie on it, or its inside leaks through an opening that is not given as a port.",
+        Some(
+            "`porous.house` lists every opening it finds: add the missing one as a `[[housing.port]]` with its `at`, `out` and `radius`. If the file is the space inside the housing and not its metal, set kind = \"flow\".",
+        ),
+    ),
+    code(
+        "FLOW001",
+        "invalid_flow_space",
+        Error,
+        "A flow space file (`koflcraft.flow-space`, NAME.flow.toml) cannot be used: not TOML, an unknown or missing field, a name used twice, or the STEP file beside it is not the one it was made from.",
+        Some(
+            "The message names the line or the field. `flow.propose` writes a file; for a changed STEP file write it again.",
         ),
     ),
     code(
@@ -362,6 +407,14 @@ impl From<mesh_engine::EngineError> for Diagnostic {
             .and_then(|v| v.as_str().map(str::to_string))
             .unwrap_or_else(|| "generation_failed".to_string());
         Self::new(&name, error.message)
+    }
+}
+
+/// A refusal of the shared block crate, as the engine's refusal of the
+/// same code.
+impl From<mesh_engine::block::BlockError> for Diagnostic {
+    fn from(error: mesh_engine::block::BlockError) -> Self {
+        mesh_engine::EngineError::from(error).into()
     }
 }
 

@@ -1,0 +1,1 @@
+- A wall shared by a fluid and a meshed solid keeps one polygon prism per point and layer also under a very thin first layer: the coarse heat exchanger has 217,000 cells in place of 368,000 (269,000 in place of 434,000 with swept tubes), with fewer steep faces.

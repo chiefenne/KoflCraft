@@ -1,1 +1,0 @@
-- **Status exchange with MurmelCraft.** New `docs/exchange.md`: one file where the KoflCraft and MurmelCraft coordinators record their running threads, merged PRs, what they wait on and open questions.

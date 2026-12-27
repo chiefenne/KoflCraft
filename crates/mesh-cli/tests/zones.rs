@@ -109,6 +109,7 @@ fn mesh_layers(
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("tank.stl"), stl).unwrap();
     let mut settings = json!({
+        "units": "m",
         "zones": zones,
         "advanced": {"max_relative_geometry_error": 0.01},
     });

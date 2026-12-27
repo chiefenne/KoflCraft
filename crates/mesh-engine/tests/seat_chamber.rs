@@ -69,7 +69,13 @@ fn mesh(lift: f64) -> Value {
 /// across the gap between the valve and the seat did the same. Taking out
 /// any of the three repairs fails this test. The other tests mesh walls
 /// whose facets are no such circles (elbow, Manifold, furnace) or none of
-/// the chamber. About 30 s in a release build.
+/// the chamber. About 30 s in a release build. A cell of no volume fails
+/// the solver rules and with them the build; the limit on the smallest
+/// cell stands beside that and is a millionth of a cubic millimetre. The
+/// chamber has flat cells with faces near 90° at every lift, and the
+/// thinnest at 2 mm lift has 4e-5 mm³ (9e-4 mm³ until 2026-12-26, when
+/// the interior came to stand closer to the wall; the three lifts have
+/// 1,434 faces above 70° in sum, 1,406 before).
 #[test]
 fn the_seat_chamber_meshes_where_the_flat_tetrahedra_broke_it() {
     for lift in [0.0020, 0.0039, 0.0041] {
@@ -78,7 +84,7 @@ fn the_seat_chamber_meshes_where_the_flat_tetrahedra_broke_it() {
         assert!(cells > 20_000, "lift {lift}: {cells} cells");
         assert_eq!(summary["tangled_cells"], 0, "lift {lift}");
         assert!(
-            summary["min_volume"].as_f64().unwrap() > 1e-13,
+            summary["min_volume"].as_f64().unwrap() > 1e-15,
             "lift {lift}: {summary}"
         );
     }

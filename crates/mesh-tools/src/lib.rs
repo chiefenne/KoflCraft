@@ -10,17 +10,22 @@
 
 mod block;
 mod build;
+mod connect;
 pub mod context;
 pub mod diag;
+mod domain;
 mod edge;
 mod estimate;
+mod flow;
 mod grading;
+mod heal;
 pub mod journal;
 mod markdown;
 mod mesh;
 mod motion;
 mod page;
 mod patch;
+mod porous;
 mod propose;
 mod regions;
 mod schemas;
@@ -179,13 +184,14 @@ pub static TOOLS: &[Tool] = &[
         id: "patch.init",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Start a patch map for a closed STL (convex or not) from its solid names: one patch per solid, names made FoehnCraft boundary names, roles from the names (BC-01).",
+        summary: "Start a patch map for a closed STL (convex or not) from its solid names: one patch per solid, names made FoehnCraft boundary names, roles from the names (BC-01). Of a STEP file it names the triangles its faces are cut into at `resolution` (FS-05); the map keeps the resolution, and every tool that takes the map uses it.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
-                json!({"surface": schemas::path(), "output": schemas::path()}),
-                &[],
+                json!({"surface": schemas::path(), "output": schemas::path(),
+                       "resolution": schemas::resolution()}),
+                &["resolution"],
             )
         },
         output_schema: schemas::patch_result,
@@ -263,12 +269,66 @@ pub static TOOLS: &[Tool] = &[
                 json!({"surface": schemas::path(), "output": schemas::path(),
                        "inlet": {"type": "integer", "minimum": 0}, "outlet": {"type": "integer", "minimum": 0},
                        "planar_angle_deg": {"type": "number", "minimum": 0, "maximum": 30},
-                       "candidates": {"type": "integer", "minimum": 2}}),
-                &["inlet", "outlet", "planar_angle_deg", "candidates"],
+                       "candidates": {"type": "integer", "minimum": 2},
+                       "resolution": schemas::resolution()}),
+                &[
+                    "inlet",
+                    "outlet",
+                    "planar_angle_deg",
+                    "candidates",
+                    "resolution",
+                ],
             )
         },
         output_schema: schemas::patch_detect_ports,
         run: patch::detect_ports,
+    },
+    Tool {
+        id: "heal.check",
+        version: 1,
+        action: Action::Read,
+        summary: "List what is wrong with an STL or a surface file (.vtkhdf), broken or not: near points, duplicates, triangles without area, needles, winding, inward shells, holes, open borders, edges of more than two triangles, fins, loose pieces, crossings and almost flat patches. Each item has its number, code (HEAL01 to HEAL13), words, size, place, whether it stops the mesh, the default repair and the choices; `mesher_takes_it` says whether `kofl mesh` takes the surface as it is. `cell_size` is what needles are judged against (default: the box diagonal / 50), `weld_tol` the distance under which points are one (default: a millionth of it), `limit` the items listed (default 200, those that stop the mesh first) (HEAL-13).",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "patches": schemas::path(),
+                       "cell_size": {"type": "number", "exclusiveMinimum": 0},
+                       "weld_tol": {"type": "number", "exclusiveMinimum": 0},
+                       "limit": {"type": "integer", "minimum": 0}}),
+                &["patches", "cell_size", "weld_tol", "limit"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: heal::check,
+    },
+    Tool {
+        id: "heal.repair",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Repair a broken STL or surface file into a new file; the input stays as it is. `repairs` safe (the default) joins near points, removes duplicates and triangles without area and winds every shell outward; all also removes fins and small loose pieces, fills holes (flat ones as an opening, a patch of its own without a role; curved ones as wall) and cuts crossings. Or `items`, numbers of one kind from heal.check, with a `repair` from its `choices` (default: each item's own). `output` .vtkhdf keeps the patches and the list of repairs, .stl a solid per patch. The answer lists what was done, what is `left`, read back from the file written, and whether `kofl mesh` takes it (HEAL-14).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
+                       "repairs": {"enum": ["safe", "all"]},
+                       "items": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+                       "repair": schemas::heal_repair(),
+                       "cell_size": {"type": "number", "exclusiveMinimum": 0},
+                       "weld_tol": {"type": "number", "exclusiveMinimum": 0}}),
+                &[
+                    "patches",
+                    "repairs",
+                    "items",
+                    "repair",
+                    "cell_size",
+                    "weld_tol",
+                ],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: heal::repair,
     },
     Tool {
         id: "edge.detect",
@@ -363,6 +423,166 @@ pub static TOOLS: &[Tool] = &[
         run: edge::small,
     },
     Tool {
+        id: "flow.find",
+        version: 1,
+        action: Action::Read,
+        summary: "Find the openings of the solid parts in a STEP file (FS-09, FS-15): the CAD edges round each, its centre, diameter and direction out of the part (metres), a rank (likely, possible, unlikely) with the reason, for example a straight drilled hole beside a much larger passage, the spaces behind them with their volume and CAD faces, and the gaps between the parts (the two parts, width, contact area and place of each, or why it cannot be closed). `parts` names the solids that are taken together, by default all the file shows; parts that touch are cut along their contact and are one from there on. `gap_limit` (metres) is the widest gap that is listed, `gaps` closes or keeps all of them for this search (ask, the default, takes them for closed where they can be). With `edge` or `face` (CAD numbers) only the opening there, with `near` (a point) the piece of it next to that point (FS-10).",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({"step": schemas::path(), "parts": schemas::parts(),
+                       "gap_limit": {"type": "number", "exclusiveMinimum": 0},
+                       "gaps": {"enum": ["ask", "close", "keep"]},
+                       "edge": {"type": "integer", "minimum": 0},
+                       "face": {"type": "integer", "minimum": 0},
+                       "near": schemas::point()}),
+                &["parts", "gap_limit", "gaps", "edge", "face", "near"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: flow::find,
+    },
+    Tool {
+        id: "flow.propose",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Write a flow space file (`koflcraft.flow-space` 1.3, TOML with comments) for the solid parts in a STEP file (`parts`, by default all it shows, taken together): their likely openings with a name and a role each (the widest is taken for the inlet, or the names the CAD file gives its caps), small holes in the same walls closed with the role wall, no ducts. Separate spaces are named from those caps, else fluid_1, fluid_2. With several parts it lists each gap between them (`[[gap]]`, `gaps` = ask, close or keep for all, up to `gap_limit` metres wide), the solid parts with kind and material (`[[solid]]`), and gives each part a wall patch of its own. The solid and fluid rows are the table of regions (MD-26): each solid has the mesher suggested for it (`polyhedral`, or `thin_prisms` where its measured thickness, `thickness_mm`, is under 4 cells of the largest cell `kofl mesh` takes at its coarse level and under a quarter of its longest side) and the reason (`note`), each space a `[[fluid]]` row with its material and `polyhedral_layers`; the answer lists them as `solids` and `fluids`. Every solid row says whether the part is meshed with the fluid (`meshed`): `false` at first, so the mesh is the fluid alone and the part's faces are its walls; `solids` true writes `true` in all of them, and one changes single rows in the file. `output` ends in .flow.toml and lies beside the STEP file. `result` says what the file makes, `problem` why it is not closed yet, with the holes to mark. One reads and corrects the file, and mesh.build takes it as the geometry: one space a mesh, or all spaces and the solids whose rows say `meshed = true` as the regions of one mesh (FS-09 to FS-16, FS-18, MD-06).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"step": schemas::path(), "parts": schemas::parts(),
+                       "gap_limit": {"type": "number", "exclusiveMinimum": 0},
+                       "gaps": {"enum": ["ask", "close", "keep"]},
+                       "output": schemas::path(), "resolution": schemas::resolution(),
+                       "solids": {"type": "boolean"}}),
+                &["parts", "gap_limit", "gaps", "resolution", "solids"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: flow::propose,
+    },
+    Tool {
+        id: "flow.check",
+        version: 1,
+        action: Action::Read,
+        summary: "Check a flow space file: the spaces its openings lead to with their volumes and the CAD faces the fluid touches, the patches with their roles, the gaps between its parts and which of them are still to be decided (`gaps_to_decide`, places in `gaps`), the table of regions (`solids` with kind, material, whether the part is meshed with the fluid (`meshed`), mesher, thickness and note; `fluids` with material and mesher; `fluids_without_space` for rows that name no space), and the triangles of the start mesh; or `problem` with the holes through which one still gets outside, their edges, centre and width, and the CAD faces along the way, also from one space into another (FS-11, FS-12, FS-15, FS-16).",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || schemas::input(json!({"flow": schemas::path()}), &[]),
+        output_schema: schemas::open_object,
+        run: flow::check,
+    },
+    Tool {
+        id: "porous.new",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Write a starter porous structure file (`koflcraft.porous` 1.0, TOML, with comments) for `family` tpms (a gyroid sheet) or honeycomb (400 cpsi, 4 mil square cells) to `output` (.toml) (PS-01, PS-54).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"family": {"enum": ["tpms", "honeycomb"]}, "output": schemas::path()}),
+                &[],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::new,
+    },
+    Tool {
+        id: "porous.inspect",
+        version: 1,
+        action: Action::Read,
+        summary: "Read and check a porous structure file and list its zones: family, TPMS type and form or honeycomb shape, cell sizes, pitch, wall, fillet, period, frame, and for honeycombs the closed-form open frontal area, hydraulic diameter, geometric surface area and cpsi; a graded zone's curves and formulas and, in its housing, what they give (`graded`: the thinnest and thickest wall, the smallest and largest cell along each axis, each with its place, where a cell is farthest from the size asked for, and `problems`). Every problem comes back at once with its place in the file (PS-01, PS-09, PS-11, PS-23, PS-24, PS-27).",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || schemas::input(json!({"structure": schemas::path()}), &[]),
+        output_schema: schemas::open_object,
+        run: porous::inspect,
+    },
+    Tool {
+        id: "porous.cell",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Make the periodic unit cell of a zone of a porous structure file: the solid of `cells` periods (default 1) in the zone's lattice frame as a closed binary STL (`output`), and its report (solid fraction, porosity, wetted area, area density, hydraulic diameter; a sheet's measured mean wall against the wall set; a honeycomb's measured open frontal area and hydraulic diameter against the closed forms), also as TOML to `report`. `resolution` is the grid cubes along the shortest period (default 32); `length` the channel length of a honeycomb piece. A graded zone does not repeat: it gives a piece of that many cells from the lattice's origin (round an axis: to every side of it) with what the grading gives there (PS-42, PS-43, PS-49).",
+        legacy_name: None,
+        outputs: &["output", "report"],
+        input_schema: || {
+            schemas::input(
+                json!({"structure": schemas::path(), "zone": {"type": "string"},
+                       "cells": {"oneOf": [
+                           {"type": "integer", "minimum": 1, "maximum": 64},
+                           {"type": "array", "items": {"type": "integer", "minimum": 1, "maximum": 64}, "minItems": 3, "maxItems": 3}]},
+                       "resolution": {"type": "integer", "minimum": 4, "maximum": 512},
+                       "length": {"type": "number", "exclusiveMinimum": 0},
+                       "output": schemas::path(), "report": schemas::path()}),
+                &["zone", "cells", "resolution", "length", "report"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::cell,
+    },
+    Tool {
+        id: "porous.house",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Put a porous structure into a housing read from an STL (in `units`: mm unless cm, m or in is given) or a STEP file: say whether the surface is the housing's metal (`kind` solid) or the space inside it (flow, with an optional `wall` put round it), find its openings and make the likely ones ports, give each zone the usual join (a fillet and a ramp for a TPMS, a skin and filled rim channels for a honeycomb) and start it at the first port, and write the structure file (`koflcraft.porous` 1.1) to `output` (.toml). `problem` says why the housing cannot be used yet, for example an opening that is not a port (PS-28, PS-29, PS-30, PS-33).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"structure": schemas::path(), "housing": schemas::path(), "output": schemas::path(),
+                       "units": {"enum": ["mm", "cm", "m", "in"]},
+                       "kind": {"enum": ["solid", "flow"]},
+                       "wall": {"type": "number", "minimum": 0}}),
+                &["units", "kind", "wall"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::house,
+    },
+    Tool {
+        id: "porous.grade",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Make the walls and cells of a zone change across the part, or change how they do, and write the structure file (`koflcraft.porous` 1.2) to `output` (.toml). `thickness` and `cell` hold profiles along `x`, `y`, `z` and `r` (the distance from the lattice z axis), each {kind: constant, value} or {kind: linear or smooth, over: [start, end], from, to} or {kind: power, ..., exponent} or {kind: table, points: [[place, value], ...]}, a `formula` of x, y, z, r, d_housing, d_<port> and d_<datum> (for the cells also one per axis), and `combine`: product (factors on the generator's wall or cell, the default) or sum (lengths added; the way for a network's struts). A profile of `cell` changes the size along its own axis only, a formula anywhere. `blend` turns the zone's TPMS type into a second one: {type, weight: {profiles, formula}} with 0 the first and 1 the second. `around` gives whole cells round the lattice z axis (a cylindrical frame), `datums` the points, axes and planes formulas measure from. What is left out stays, null takes it away (PS-07, PS-10, PS-23, PS-24).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"structure": schemas::path(), "output": schemas::path(),
+                       "zone": {"type": "string"},
+                       "thickness": {"type": ["object", "null"]},
+                       "cell": {"type": ["object", "null"]},
+                       "blend": {"type": ["object", "null"]},
+                       "around": {"type": ["integer", "null"], "minimum": 3, "maximum": 100000},
+                       "datums": {"type": "array", "maxItems": 8, "items": {"type": "object"}}}),
+                &["zone", "thickness", "cell", "blend", "around", "datums"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::grade,
+    },
+    Tool {
+        id: "porous.body",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Make a zone of a structure file and its housing one closed solid: the structure cut to the housing's inside, joined to its wall by the zone's fillet, ramp or skin, with the ports' free spaces, seals and plugs, as a binary STL (`output`), and its report (also as TOML to `report`): closed, separate solid parts, trapped pockets, which ports each passage of the fluid reaches and whether two fluids meet, volumes, porosity, wetted area, hydraulic diameter, and of a graded zone the walls and cells it got. `resolution` is the grid cubes along the shortest period; without it about 2.5 cubes span a wall where the grid's limit allows (PS-27, PS-31, PS-32, PS-34, PS-41, PS-42).",
+        legacy_name: None,
+        outputs: &["output", "report"],
+        input_schema: || {
+            schemas::input(
+                json!({"structure": schemas::path(), "zone": {"type": "string"},
+                       "resolution": {"type": "integer", "minimum": 4, "maximum": 512},
+                       "output": schemas::path(), "report": schemas::path()}),
+                &["zone", "resolution", "report"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: porous::body,
+    },
+    Tool {
         id: "patch.propose",
         version: 1,
         action: Action::WriteFiles,
@@ -375,8 +595,10 @@ pub static TOOLS: &[Tool] = &[
                        "feature_angle_deg": {"type": "number", "minimum": 1, "maximum": 90},
                        "plane_angle_deg": {"type": "number", "minimum": 0, "maximum": 10},
                        "fit_tolerance": {"type": "number", "minimum": 0, "maximum": 0.5},
-                       "merge_walls": {"type": "boolean"}}),
+                       "merge_walls": {"type": "boolean"},
+                       "resolution": schemas::resolution()}),
                 &[
+                    "resolution",
                     "feature_angle_deg",
                     "plane_angle_deg",
                     "fit_tolerance",
@@ -391,14 +613,16 @@ pub static TOOLS: &[Tool] = &[
         id: "bc.skeleton",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Write a FoehnCraft case skeleton (TOML) from a patch map (BC-05): one `[boundary.<patch>]` per patch with the FoehnCraft type of its role and `TODO` comments for the values FoehnCraft needs. KoflCraft sets no physical value; a patch without a role is left without a type.",
+        summary: "Write a FoehnCraft case skeleton (TOML) from a patch map or a block topology (BC-05): one `[boundary.<patch>]` per patch with the FoehnCraft type of its role and `TODO` comments for the values FoehnCraft needs. KoflCraft sets no physical value; a patch without a role is left without a type. `space` names one space of a flow space file that holds several. The case is in metres: `units` is the unit of the surface and of the motions in its patch map (as for `mesh.build`: what the file says, else mm). A `topology` in place of the `surface` also gives one `[regions.<zone>]` per zone it declares, and the periodic pair that drives a fluid without an inlet.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
             schemas::input(
-                json!({"surface": schemas::path(), "patches": schemas::path(), "output": schemas::path(),
-                       "mesh": {"type": "string", "minLength": 1}}),
-                &["mesh"],
+                json!({"surface": schemas::path(), "patches": schemas::path(), "topology": schemas::path(),
+                       "space": {"type": "string", "minLength": 1},
+                       "units": {"enum": ["mm", "cm", "m", "in"]},
+                       "output": schemas::path(), "mesh": {"type": "string", "minLength": 1}}),
+                &["surface", "patches", "space", "topology", "units", "mesh"],
             )
         },
         output_schema: schemas::bc_skeleton,
@@ -485,7 +709,7 @@ pub static TOOLS: &[Tool] = &[
         id: "mesh.build",
         version: 1,
         action: Action::StartBuild,
-        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL, a MurmelCraft surface file (`.vtkhdf`), a STEP file (`.step`, `.stp`: its start mesh takes the patch map, every CAD face goes whole to one patch, and the wall is remeshed onto the exact faces) or a block topology (`koflcraft.block-topology`, `.json`, written by `block.template`). An STL's patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, raised per sweep until its sections keep to `advanced.max_wall_deviation`, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral), `block` (a topology: the grid algorithm, default `{\"kind\": \"variational\"}`; also `elliptic`, `tfi`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh. A topology is meshed by the block mesher (`mesher.default` block): its cell counts, spacings and patches are the topology's (`block.set_count`, `block.set_distribution`, `block.set_patch`), so `patches`, `level`, `min_size`, `max_size`, `plan` and the settings keys `size`, `layers`, `shells`, `advanced` are refused for it. `mesher` block on a surface proposes its blocking and needs `plan`: it writes the plan folder of `block.propose` (`blocks.json`, `blocks.svg`, `proposal.json`, the surface, `patches.json`, `settings.json`) and no mesh. A proposed blocking as the geometry is refused until the person has confirmed it (BS-30): `confirm` true says that the person has looked at its picture and confirms it, and grids it (the MCP server asks the person first, policy `confirm_blocking`); `block.confirm` writes a confirmed copy instead. A proposal that blocks only part of the domain is not gridded by `confirm`.",
+        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL, a MurmelCraft surface file (`.vtkhdf`), a STEP file (`.step`, `.stp`: its start mesh takes the patch map, every CAD face goes whole to one patch, and the wall is remeshed onto the exact faces; `resolution`, or the same key of the settings, says how finely its faces are cut into the start mesh, and must be that of its patch map), the flow space of CAD parts (`.flow.toml`, written by `flow.propose`; `space` names the one to mesh where it holds several; where a solid row of the file says `meshed = true`, all its spaces and those solids are the regions of one mesh, each with the kind, material and mesher of its row, as for a STEP assembly) or a block topology (`koflcraft.block-topology`, `.json`, written by `block.template`). An STL's patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, raised per sweep until its sections keep to `advanced.max_wall_deviation`, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral), `block` (a topology: the grid algorithm, default `{\"kind\": \"variational\"}`; also `elliptic`, `tfi`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh. A topology is meshed by the block mesher (`mesher.default` block): its cell counts, spacings and patches are the topology's (`block.set_count`, `block.set_distribution`, `block.set_patch`), so `patches`, `level`, `min_size`, `max_size`, `plan` and the settings keys `size`, `layers`, `shells`, `advanced` are refused for it. `mesher` block on a surface proposes its blocking and needs `plan`: it writes the plan folder of `block.propose` (`blocks.json`, `blocks.svg`, `proposal.json`, the surface, `patches.json`, `settings.json`) and no mesh. A proposed blocking as the geometry is refused until the person has confirmed it (BS-30): `confirm` true says that the person has looked at its picture and confirms it, and grids it (the MCP server asks the person first, policy `confirm_blocking`); `block.confirm` writes a confirmed copy instead. A proposal that blocks only part of the domain is not gridded by `confirm`.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
@@ -496,12 +720,27 @@ pub static TOOLS: &[Tool] = &[
                        "level": {"enum": ["coarse", "medium", "fine"]},
                        "mesher": {"enum": ["polyhedral", "auto", "block"]},
                        "min_size": size, "max_size": size,
+                       "units": {"enum": ["mm", "cm", "m", "in"]},
                        "handoff": {"enum": ["vtu", "vtkhdf"]},
                        "paraview": {"type": "boolean"}, "gmsh": {"type": "boolean"},
-                       "plan": {"type": "boolean"}, "confirm": {"type": "boolean"}}),
+                       "plan": {"type": "boolean"}, "confirm": {"type": "boolean"},
+                       "resolution": schemas::resolution(),
+                       "space": {"type": "string", "minLength": 1}}),
                 &[
-                    "patches", "settings", "level", "mesher", "min_size", "max_size", "handoff",
-                    "paraview", "gmsh", "plan", "confirm",
+                    "space",
+                    "resolution",
+                    "patches",
+                    "settings",
+                    "level",
+                    "mesher",
+                    "min_size",
+                    "max_size",
+                    "units",
+                    "handoff",
+                    "paraview",
+                    "gmsh",
+                    "plan",
+                    "confirm",
                 ],
             )
         },
@@ -716,13 +955,14 @@ pub static TOOLS: &[Tool] = &[
         id: "block.template",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Write a block topology (`koflcraft.block-topology`, BS-02/BS-03) for a standard case: `channel` (one block, optional two-sided wall clustering) `pipe_ogrid` (H-core and four O-grid blocks, optional wall spacing) `elbow` (the pipe O-grid swept through a bend with optional straight legs, walls projected onto cylinders and the torus) `airfoil_cgrid` (an extruded C-grid of six blocks around a NACA 4-digit section or a Selig/Lednicer coordinate file, the wall a spline through the points) `multi_element_airfoil` (an extruded H-grid around a main element with an optional slat and flap, each a NACA section or coordinate file placed by chord, deflection, gap and a negative overlap; its layout is optimised and triangle blocks are split where that measurably helps), `triangle` (a triangle extruded along +z as three hexahedra around its centroid) or `tetrahedron` (four hexahedra around the centroid; both with cells per corner, MB1h). The file is checked before it is written.",
+        summary: "Write a block topology (`koflcraft.block-topology`, BS-02/BS-03) for a standard case: `channel` (one block, optional two-sided wall clustering) `pipe_ogrid` (H-core and four O-grid blocks, optional wall spacing) `elbow` (the pipe O-grid swept through a bend with optional straight legs, walls projected onto cylinders and the torus) `airfoil_cgrid` (an extruded C-grid of six blocks around a NACA 4-digit section or a Selig/Lednicer coordinate file, the wall a spline through the points) `multi_element_airfoil` (an extruded H-grid around a main element with an optional slat and flap, each a NACA section or coordinate file placed by chord, deflection, gap and a negative overlap; its layout is optimised and triangle blocks are split where that measurably helps), `finned_pipe` (a piece of a pipe with fins along +z, a fluid inside and one that flows across: three materials with exact, matching contacts, the ends periodic; the fins equal or each with its own angle, thickness and length), `triangle` (a triangle extruded along +z as three hexahedra around its centroid) or `tetrahedron` (four hexahedra around the centroid; both with cells per corner, MB1h). The file is checked before it is written. With `case` it also writes the FoehnCraft case skeleton of the topology (BC-05), for the mesh file `mesh`.",
         legacy_name: None,
-        outputs: &["output"],
+        outputs: &["output", "case"],
         input_schema: || {
             schemas::input(
-                json!({"config": schemas::block_template(), "output": schemas::path()}),
-                &[],
+                json!({"config": schemas::block_template(), "output": schemas::path(),
+                       "case": schemas::path(), "mesh": {"type": "string", "minLength": 1}}),
+                &["case", "mesh"],
             )
         },
         output_schema: || json!({"type": "object", "description": "`koflcraft.block-result` with the written file and its check"}),
@@ -746,10 +986,51 @@ pub static TOOLS: &[Tool] = &[
         run: block::icem_import,
     },
     Tool {
+        id: "mesh.connect",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Connect the meshes of a machine's parts into one mesh for FoehnCraft. Each part (`parts[]`: `name`, `mesh` a Fluent `.msh` file, ASCII or binary, read with MurmelCraft's names and roles, `scale`) becomes a cell zone named like the part. A part given as one passage is copied `copies` times round `axis` through `origin` and the copies are welded along the periodic face pairs of its file, which must be 360°/copies apart and match node for node. A part with `rotating` (`rpm`, `axis`, `origin`) is a rotor: it gets an `[[mrf]]` table in `foehncraft-tables.toml`, or a `[[sliding]]` table when it has sliding interfaces. Each interface (`interfaces[]`: `name`, `between` two sides `part:zone`, the zone by its name in the file or its Fluent boundary type such as `velocity-inlet` or `outflow`) is joined by `join`: `patches` (default) gives two patches with the role `interface` whose faces need not match, the report gives the area of both sides and the largest distance between them; `imprint` and `sliding` first put both sides onto one cylinder, cone or disc about the axis (the interface's `axis` and `origin`, default the rotor's, else the first part's; the side whose nodes lie closer to a straight meridian sets the surface and the ends of the band, the nodes of the other side move onto it, by as much as the two meshes differ, micrometres for meshes of one machine; refused when the sides are not one such band or not whole rings), then `imprint` joins them into interior faces, one per overlap of a face of each side, with the corners put into the edges of the faces next to them, so the mesh is conformal there (a fixed interface, or a frozen rotor for `[[mrf]]`), and `sliding` writes them as FoehnCraft's two sliding boundaries `<rotor>_rotor_interface` and `<rotor>_stator_interface` (one pair per rotor, holding all its sliding interfaces). Every other boundary zone becomes the patch `<part>_<zone name or boundary type>`, copies and zones of one name joined; `rename` (zone name or pattern with `*` → new name, an exact name before a pattern, a longer pattern before a shorter) gives zones new names, so many wall zones become one patch. Writes `output/` with `foehncraft.vtkhdf`, `report.json` (`koflcraft.connect`), `foehncraft-tables.toml` and `mesh-evidence.json`.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            let three =
+                json!({"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3});
+            schemas::input(
+                json!({
+                    "parts": {"type": "array", "minItems": 1, "items": {
+                        "type": "object", "additionalProperties": false, "required": ["name", "mesh"],
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "mesh": schemas::path(),
+                            "scale": {"type": "number", "exclusiveMinimum": 0},
+                            "copies": {"type": "integer", "minimum": 1, "maximum": 1000},
+                            "axis": three, "origin": three,
+                            "rotating": {"type": "object", "additionalProperties": false, "required": ["rpm"],
+                                "properties": {"rpm": {"type": "number"}, "axis": three, "origin": three}},
+                            "rename": {"type": "object", "description": "zone name or pattern with `*`: new name",
+                                "additionalProperties": {"type": "string", "minLength": 1}}
+                        }}},
+                    "interfaces": {"type": "array", "items": {
+                        "type": "object", "additionalProperties": false, "required": ["name", "between"],
+                        "properties": {
+                            "name": {"type": "string", "minLength": 1},
+                            "between": {"type": "array", "items": {"type": "string", "pattern": "^[^:]+:.+$"}, "minItems": 2, "maxItems": 2},
+                            "join": {"enum": ["patches", "imprint", "sliding"]},
+                            "axis": three, "origin": three
+                        }}},
+                    "output": schemas::path()
+                }),
+                &["interfaces"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.connect-result` with the written files and the report (`koflcraft.connect`)"}),
+        run: connect::connect,
+    },
+    Tool {
         id: "block.propose",
         version: 1,
         action: Action::WriteFiles,
-        summary: "Propose the blocking of a part (automatic rough blocking, BS-22): from a closed STL or a MurmelCraft surface file (`.vtkhdf`) with its patch map (found as `mesh.build` finds it; an inlet and an outlet are needed, except for a part without openings that is one closed tube, a ring or a coil: its map has walls only, and it is cut open at one section and blocked as a pipe that closes on itself; and except for a sector of a part of revolution, whose two cut faces through its axis have the role `symmetry`: it is blocked round its axis, the layout of its meridional section carried from one cut face to the other and the blocks at the axis split into a kite and two blocks, so none collapses; a rounding of its section counts as a corner, a fillet as one, a half round as two, also right beside a sharp corner, and the corners are followed round the axis; such a section also gets the layout `cross_field_ring`, a ring of thin blocks along the wall that keeps the wall spacing on the roundings; a half model, a part of revolution cut by one plane through its axis, has one such face and is blocked the same way through half a turn, about the line in that plane that its walls turn about, when at least half of them do and the face lies on both sides of it, or about the line that `axis` (or `mesher.axis` of the settings: a point and a direction in that plane) names, whatever share of its walls turns about it, for a part with bumps or pockets over most of its wall; the result's `sector.axis_from` says which; a whole part of revolution, without openings and without symmetry faces and with no handle (a bowl, a tank, a dome under a flat head), is blocked the same way through a whole turn that closes on itself, about the line its walls turn about anywhere in space, when at least half of them do, or about the line `axis` names (a ball, deep bumps, a pocket on one side that pulls the walls' line off); `sector.whole_part` says so; and except for one passage of a vaned wheel, whose two cut faces are a periodic pair turned about its axis, with an inlet, an outlet and one vane from hub to shroud: it is blocked whole as a stack from hub to shroud, a ring round the vane and H blocks out to the inlet, the outlet and the cut faces, which keep the pair; `passage` names the axis, the pitch and the cut faces), find the regions of the part (the fields of `regions.propose`) and give every pipe region blocks: a section layout carried along the pipe, broken where a bend or a change of section starts and ends and every 30° of a bend. The layouts of a region are those of the template catalogue (`ogrid` for round sections, `h_block` for four-cornered ones) and `cross_field`, the layout of the section's cross field, which also lays out sections the catalogue has no entry for (a half round, a quarter round, an L-shape; any number of sharp corners, the same along the pipe). Every layout of a region is measured on a trial grid that is not written (`block.check`, the variational smoother without a fold, smallest scaled Jacobian: 0.4 and above good, 0.2 to 0.4 kept and flagged, below 0.2 not kept) and the best one is recommended, a template on a near tie; with a wall spacing asked, a layout whose tallest wall cell is more than 2 times smaller is recommended first; the others are named with their numbers. Junctions, chambers and bodies in the flow (but the vane of such a passage) are not blocked yet and are listed with the reason. Writes the new plan folder `output`: `blocks.json` (a `koflcraft.block-topology` with the state `proposal`, not confirmed), `blocks.svg` (the part from four sides with the block edges, solid in view and dashed behind the surface, and a line per region), `proposal.json` (`koflcraft.block-proposal`: every region with its layout, alternatives, segments and gate numbers), a copy of the surface and `patches.json` (the topology's wall surface reads both), and `settings.json` (every choice written out: `mesher.layouts` holds the layout of each region; edit it and pass it as `settings` to propose again; `layouts`, region number to layout name, switches regions in the call itself). The settings keys of a proposal are `size.level` (or `level`: 16, 24, 32 cells around a section), `mesher.sweep.cells_around` and `core_fraction`, `layers.first_height` and `growth` (the wall spacing of the block edges; uniform without; the wall spacing the trial grid of a region reached is its `gate.wall_spacing` with `asked`, `median` and `largest`, a wall cell's height measured normal to the wall), `mesher.layouts` and `mesher.axis`. Nothing is meshed: `mesh.build` grids `blocks.json` only after the person's confirm (`confirm`: true there, or `block.confirm`). `kofl mesh PART DIR --mesher block --plan` runs the same.",
+        summary: "Propose the blocking of a part (automatic rough blocking, BS-22): from a closed STL or a MurmelCraft surface file (`.vtkhdf`) with its patch map (found as `mesh.build` finds it; an inlet and an outlet are needed, except for a part without openings that is one closed tube, a ring or a coil: its map has walls only, and it is cut open at one section and blocked as a pipe that closes on itself; and except for a sector of a part of revolution, whose two cut faces through its axis have the role `symmetry`: it is blocked round its axis, the layout of its meridional section carried from one cut face to the other and the blocks at the axis split into a kite and two blocks, so none collapses; a rounding of its section counts as a corner, a fillet as one, a half round as two, also right beside a sharp corner, and the corners are followed round the axis; such a section also gets the layout `cross_field_ring`, a ring of thin blocks along the wall that keeps the wall spacing on the roundings; a half model, a part of revolution cut by one plane through its axis, has one such face and is blocked the same way through half a turn, about the line in that plane that its walls turn about, when at least half of them do and the face lies on both sides of it, or about the line that `axis` (or `mesher.axis` of the settings: a point and a direction in that plane) names, whatever share of its walls turns about it, for a part with bumps or pockets over most of its wall; the result's `sector.axis_from` says which; a whole part of revolution, without openings and without symmetry faces and with no handle (a bowl, a tank, a dome under a flat head), is blocked the same way through a whole turn that closes on itself, about the line its walls turn about anywhere in space, when at least half of them do, or about the line `axis` names (a ball, deep bumps, a pocket on one side that pulls the walls' line off); `sector.whole_part` says so; and except for one passage of a vaned wheel, whose two cut faces are a periodic pair turned about its axis, with an inlet, an outlet and one vane from hub to shroud: it is blocked whole as a stack from hub to shroud, a ring round the vane and H blocks out to the inlet, the outlet and the cut faces, which keep the pair, with at least as many cells from hub to shroud as from cut face to cut face and, with a wall spacing asked, layers on the vane, the hub and the shroud; `passage` names the axis, the pitch and the cut faces, and the region's `cells` the counts), find the regions of the part (the fields of `regions.propose`) and give every pipe region blocks: a section layout carried along the pipe, broken where a bend or a change of section starts and ends and every 30° of a bend. The layouts of a region are those of the template catalogue (`ogrid` for round sections, `h_block` for four-cornered ones) and `cross_field`, the layout of the section's cross field, which also lays out sections the catalogue has no entry for (a half round, a quarter round, an L-shape; any number of sharp corners, the same along the pipe). Every layout of a region is measured on a trial grid that is not written (`block.check`, the variational smoother without a fold, smallest scaled Jacobian: 0.4 and above good, 0.2 to 0.4 kept and flagged, below 0.2 not kept) and the best one is recommended, a template on a near tie; with a wall spacing asked, a layout whose tallest wall cell is more than 2 times smaller is recommended first; the others are named with their numbers. A round T-junction (a branch at a right angle to a straight round pipe, whole or cut in half by a symmetry plane through both axes, its edge sharp or rounded) is blocked whole by a template, layout `tee_ogrid`, and `tee` in the report names its axes and radii. Other junctions, chambers and bodies in the flow (but the vane of such a passage) are not blocked yet and are listed with the reason. Writes the new plan folder `output`: `blocks.json` (a `koflcraft.block-topology` with the state `proposal`, not confirmed), `blocks.svg` (the part from four sides with the block edges, solid in view and dashed behind the surface, and a line per region), `proposal.json` (`koflcraft.block-proposal`: every region with its layout, alternatives, segments and gate numbers), a copy of the surface and `patches.json` (the topology's wall surface reads both), and `settings.json` (every choice written out: `mesher.layouts` holds the layout of each region; edit it and pass it as `settings` to propose again; `layouts`, region number to layout name, switches regions in the call itself). The settings keys of a proposal are `size.level` (or `level`: 16, 24, 32 cells around a section), `mesher.sweep.cells_around` and `core_fraction`, `layers.first_height` and `growth` (the wall spacing of the block edges; uniform without; the wall spacing the trial grid of a region reached is its `gate.wall_spacing` with `asked`, `median` and `largest`, a wall cell's height measured normal to the wall), `mesher.layouts` and `mesher.axis`. Nothing is meshed: `mesh.build` grids `blocks.json` only after the person's confirm (`confirm`: true there, or `block.confirm`). `kofl mesh PART DIR --mesher block --plan` runs the same.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
@@ -757,6 +1038,7 @@ pub static TOOLS: &[Tool] = &[
                 json!({"surface": schemas::path(), "output": schemas::path(),
                        "patches": schemas::path(), "settings": schemas::path(),
                        "level": {"enum": ["coarse", "medium", "fine"]},
+                       "units": {"enum": ["mm", "cm", "m", "in"]},
                        "layouts": {"type": "object",
                                    "description": "region number: layout name",
                                    "additionalProperties": {"type": "string"}},
@@ -769,7 +1051,7 @@ pub static TOOLS: &[Tool] = &[
                                                   "minItems": 3, "maxItems": 3}},
                                 "required": ["point", "direction"],
                                 "additionalProperties": false}}),
-                &["patches", "settings", "level", "layouts", "axis"],
+                &["patches", "settings", "level", "units", "layouts", "axis"],
             )
         },
         output_schema: || json!({"type": "object", "description": "`koflcraft.block-proposal` with `output`, `files`, `made` and `next`"}),
@@ -848,6 +1130,39 @@ pub static TOOLS: &[Tool] = &[
         run: block::set_edge_curve,
     },
     Tool {
+        id: "block.set_tie",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Tie a corner (vertex) to an STL or STEP surface of the topology, or free it (no `tie`): `fixed` at a point it does not leave (`at` line_corner, where kept lines meet, or triangle_corner), `line` to slide along a line (numbered as block.check lists them under surface_edges), `wall` to slide on the surface. A recipe of format 1.3 for the blocking editor (BE-31); the grid does not read it. The corner does not move. Writes a new checked topology, as 1.3 while it holds a recipe and at its former version again when the last one goes.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_tie,
+        output_schema: schemas::block_edit_result,
+        run: block::set_tie,
+    },
+    Tool {
+        id: "block.set_edge_way",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Set how one block edge finds its way on the geometry and the `must_pass` points it passes through (from the edge's first vertex as given, stored in the file's edge direction), or take its recipe away (no `way`): `rule` (along a kept line where both ends lie on it, else the shortest path on the wall, else straight), `line` (along a line of a surface; `forward` false the other way round), `shortest`, `plane_cut` (with a `normal`), `nearest`, `straight`, `mean_bend` (bent as four other edges bend on average: an O-grid's inner edge). A recipe of format 1.3 for the blocking editor (BE-32, BE-33); the curve stays as it is and the grid reads only the curve. Writes a new checked topology.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_edge_way,
+        output_schema: schemas::block_edit_result,
+        run: block::set_edge_way,
+    },
+    Tool {
+        id: "block.set_block_name",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Name a block of a topology, or take its name away (no `name`); a name is the block's own (format 1.3). After a split the half that keeps the block's index keeps its name. Writes a new checked topology.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_block_name,
+        output_schema: schemas::block_edit_result,
+        run: block::set_block_name,
+    },
+    Tool {
         id: "block.move_vertex",
         version: 1,
         action: Action::WriteFiles,
@@ -879,6 +1194,17 @@ pub static TOOLS: &[Tool] = &[
         input_schema: schemas::block_remove_vertex,
         output_schema: schemas::block_edit_result,
         run: block::remove_vertex,
+    },
+    Tool {
+        id: "block.weld_vertices",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Weld vertices: the first vertex of each pair is put onto the second, which takes its place in every block, edge, patch and surface face, and the first is removed (higher vertex indices move down). Block faces the welds bring together become shared and leave their patches and surfaces, so four pairs weld two blocks at a face. The kept vertex keeps its position and its tie. Refused when a weld would put two corners of one block on one point, a vertex is welded twice or both welded and welded onto. Writes a new checked topology.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_weld_vertices,
+        output_schema: schemas::block_edit_result,
+        run: block::weld_vertices,
     },
     Tool {
         id: "block.add_block",
@@ -958,6 +1284,28 @@ pub static TOOLS: &[Tool] = &[
         run: block::set_patch,
     },
     Tool {
+        id: "block.set_zone",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Say what a zone of a block topology is (MD-07): its `kind` (fluid, solid, porous) and the name of its `material` (water, aluminium; FoehnCraft gives it properties, KoflCraft sets none), and with `blocks` put those blocks into it. The grid holds the surfaces between two zones exactly (flat and circular ones to rounding), and a contact between a solid and a fluid is a wall for the fluid. Writes a new checked topology (version 1.2, or 1.3 with recipes of the blocking editor).",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_zone,
+        output_schema: schemas::block_edit_result,
+        run: block::set_zone,
+    },
+    Tool {
+        id: "block.set_faces",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Put boundary faces of blocks onto a patch (created with `role` when new) and onto a surface or none (`surface` absent): they leave their old patch and surface, patches and surfaces left empty are removed. This is how faces new blocks leave on the outside are sorted, wall faces onto the wall surface and the rest to `open`. Refused for a face of no block, a face two blocks share, or an unknown surface. Writes a new checked topology.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: schemas::block_set_faces,
+        output_schema: schemas::block_edit_result,
+        run: block::set_faces,
+    },
+    Tool {
         id: "block.set_surface",
         version: 1,
         action: Action::WriteFiles,
@@ -991,10 +1339,70 @@ pub static TOOLS: &[Tool] = &[
         run: block::step_inspect,
     },
     Tool {
+        id: "domain.bodies",
+        version: 1,
+        action: Action::Read,
+        summary: "List the bodies of a STEP assembly and how they touch, as the start of a mesh with several regions (MD-06, MD-09, MD-10, MD-15, MD-19). The bodies are joined on their CAD faces: where two solids touch on the same plane or cylinder, the common area is found exactly (edges that lie on each other become one, faces are cut along each other) and listed as a contact with its area and the patch names its two sides get (`<a>_to_<b>`, `<b>_to_<a>`); the room that solids and caps (surface bodies over openings) close between them is a space, a fluid of the model, with its volume, the solids round it and its caps, named after the word its caps share (`water` for `water_inlet` and `water_outlet`). Every solid is listed with volume, box, its measured thickness, whether it can be swept from one face to the face opposite (`sweep`: a plate or a tube wall, else `refused` with the reason), the solids it touches and the spaces it bounds, every cap with its area and the space it closes. Nothing is moved or closed to make bodies touch: bodies that run into each other, faces that could not be joined (contacts on cones, spheres, tori and free-form faces are not joined yet) and open bodies are listed under `problems`, and `summary.joined` is false then. Areas and volumes are measured on triangles at `resolution` (default normal). Writes nothing.",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({"file": schemas::path(), "resolution": schemas::resolution()}),
+                &["resolution"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.domain-result` with unit, to_metre, resolution, summary (solids, caps, contacts, spaces, faces read and joined, triangles, joined), solids, caps, contacts, spaces, problems and notes"}),
+        run: domain::bodies,
+    },
+    Tool {
+        id: "domain.propose",
+        version: 1,
+        action: Action::Read,
+        summary: "The table of regions of a STEP assembly, to accept or to change row by row before the mesh is built (MD-23, MD-24, MD-26). One row per region (every solid body and every closed space between the bodies, named as its cell zone will be): kind (a space is a fluid, a body a solid), material tag (of a body from the file, of a space from the name its openings share), the suggested mesher with the reason in a sentence, the wall layers, its volume and its interfaces (the regions it touches, each with the area; all are conformal). A fluid gets `polyhedral_layers`; a solid gets `polyhedral`, or `thin_prisms` when it is thin (its thickness, measured on its own surface as `domain.bodies` gives it, is under 4 cells of the largest cell size and under a quarter of its longest side) and can be swept: a plate between two parallel planes with upright sides, or a tube wall between two cylinders about one axis (`sweep` of the row: shape, exact thickness, direction, faces). A thin solid that cannot be swept (a housing with nozzles, a tank, a part with a step or a fillet) keeps `polyhedral`, and `reason` names the CAD face that is in the way. The sizes are `size.min` and `size.max` as in the mesh settings, else those `kofl mesh` takes at `size.level` (default coarse). Swept prisms are three cells through the thickness of a plate or a tube wall: `meshed_as` says what `kofl mesh` builds for the row and `cells_across` how well polyhedral cells would resolve the wall. To change kind, material or mesher give `regions`, the same list the mesh settings take as `domains.regions` (a name or a pattern with `*`, `kind`, `material`, `mesher`; a mesher that does not fit the row is refused); the answer is the table with the changes applied and, under `settings`, that list filled in for every region, ready to save as the settings file of `kofl mesh`. Refused when the bodies do not join (`domain.bodies` lists why). Writes nothing.",
+        legacy_name: None,
+        outputs: &[],
+        input_schema: || {
+            schemas::input(
+                json!({
+                    "file": schemas::path(),
+                    "resolution": schemas::resolution(),
+                    "size": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "description": "The cell sizes of the mesh, as `size` of the mesh settings; without them the sizes of `kofl mesh`",
+                        "properties": {
+                            "level": {"enum": ["coarse", "medium", "fine"]},
+                            "min": {"type": "number", "exclusiveMinimum": 0},
+                            "max": {"type": "number", "exclusiveMinimum": 0}
+                        }
+                    },
+                    "regions": {
+                        "type": "array",
+                        "description": "The rows to change, as `domains.regions` of the mesh settings",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "required": ["name"],
+                            "properties": {
+                                "name": {"type": "string", "minLength": 1, "description": "The name of a region, or a pattern with * for any run of characters"},
+                                "kind": {"enum": ["fluid", "solid", "porous"]},
+                                "material": {"type": "string", "minLength": 1},
+                                "mesher": {"enum": ["polyhedral_layers", "polyhedral", "thin_prisms"], "description": "Your own pick for the row: a fluid takes polyhedral_layers, a solid polyhedral or thin_prisms (a body that can be swept)"}
+                            }
+                        }
+                    }
+                }),
+                &["resolution", "size", "regions"],
+            )
+        },
+        output_schema: || json!({"type": "object", "description": "`koflcraft.domain-proposal` with unit, to_metre, resolution, size (min, max, level, from, thin_below), summary (regions, fluids, solids, thin, swept), regions (name, kind, material, material_from, mesher, meshed_as, layers, volume, interfaces, reason, changed; a solid also thickness, cells_across and outside, a fluid its openings), settings (domains.regions) and notes"}),
+        run: domain::propose,
+    },
+    Tool {
         id: "motion.build",
         version: 1,
         action: Action::StartBuild,
-        summary: "Write a motion bundle (`koflcraft.motion-bundle` 0.3, docs/motion-bundle.md, MOT-01 to MOT-12, MOT-16, MOT-18 to MOT-23) into a new directory: the meshes of one cycle of a flow with a body on a prescribed periodic path, for FoehnCraft. `config.case` = `mesh` takes mesh files of any geometry (`meshes`: a file and its `rest` angle each; `bodies`: patches, sliding patches, axis and law of each body; `weights`: `rbf` by default, or `harmonic`, `graded`, `biharmonic`, `idw`) and certifies each against `limits` raised to its own worst value at rest; `config.case` = `stl` plans the meshes itself: it moves an STL (`geometry`, its patch map, `kofl mesh` `settings`) with the bodies (body facets rigid, sliding facets stretched along the axis), meshes it with `kofl mesh` where the plan needs a mesh, marches each mesh until a limit breaks and starts the next epoch there (`plan`: `step`, `placement` `both_ways` (default: the mesh is stored ahead and serves both ways) or `start`, `max_epoch`, `max_meshes`, or the `epochs` of an earlier plan); the moved STLs, their meshes and `plan.json` go to `work` (default `<output>-plan`); every other `config.case` is a generated test geometry, built by the block mesher as rings about the x axis: `cylinder_piston` (a closed cylinder between a flat head and a piston on a crank-slider; `bore`, `stroke`, `rod`, `pin_offset`, `crank_offset`, `compression_ratio`) or `valve_in_pipe` (a pipe with a narrower port, a stem and a flat valve head that opens into the pipe; the radii, lengths and `lift_min`, `lift_max`). `motion` replaces the default law (`crank_slider` with `pin_offset` and `crank_offset` and the crank angle from true top dead centre, `harmonic`, or a periodic `table` with `linear`, `cubic_periodic` or `monotone_cubic` interpolation). Without `layers` the bundle has one mesh (`epoch_000.vtkhdf`) whose nodes follow the body by their weight (the point array `weight_<body>`); with `layers` (`spacing`, `growth`, `min`) the cell layers between head and piston, or seat and valve head, stay near `spacing`: an event renews the mesh when a layer leaves `spacing / growth` to `spacing * growth`, and a transfer file (`transfer_<k>.h5`) holds the overlap volumes and centroids between the cells of the two meshes: exact layer overlaps (`transfer` = `layers`, the default), or overlaps of general polyhedra as `motion.transfer` computes them (`polyhedral`). `alternate` (`radial_cells`, `core_fraction`) gives every second mesh another cross-section between the same walls, so its events are polyhedral. Every mesh is moved through its valid range without flow and certified (`certificate` in `motion.json`: smallest volume ratio, non-orthogonality, aspect ratio, clearance, boundary deviation, against `limits`); the build fails with `MOT001` when a limit breaks or a transfer does not close. Also writes `motion.json` (the index) and `mesh-evidence.json`.",
+        summary: "Write a motion bundle (`koflcraft.motion-bundle` 0.4, docs/motion-bundle.md, MOT-01 to MOT-12, MOT-16, MOT-18 to MOT-23, MOT-25) into a new directory: the meshes of one cycle of a flow with a body on a prescribed periodic path, for FoehnCraft. `config.case` = `mesh` takes mesh files of any geometry (`meshes`: a file and its `rest` angle each; `bodies`: patches, sliding patches, axis and law of each body; `weights`: `rbf` by default, or `harmonic`, `graded`, `biharmonic`, `idw`) and certifies each against `limits` raised to its own worst value at rest; `config.case` = `stl` plans the meshes itself: it moves an STL (`geometry`, its patch map, `kofl mesh` `settings`) with the bodies (body facets rigid, sliding facets stretched along the axis), meshes it with `kofl mesh` where the plan needs a mesh, marches each mesh until a limit breaks and starts the next epoch there (`plan`: `step`, `placement` `both_ways` (default: the mesh is stored ahead and serves both ways) or `start`, `max_epoch`, `max_meshes`, or the `epochs` of an earlier plan); the moved STLs, their meshes and `plan.json` go to `work` (default `<output>-plan`); every other `config.case` is a generated test geometry, built by the block mesher as rings about the x axis: `cylinder_piston` (a closed cylinder between a flat head and a piston on a crank-slider; `bore`, `stroke`, `rod`, `pin_offset`, `crank_offset`, `compression_ratio`) or `valve_in_pipe` (a pipe with a narrower port, a stem and a flat valve head that opens into the pipe; the radii, lengths and `lift_min`, `lift_max`; `closed` (`from`, `to`, degrees) closes the valve in that part of the cycle: the gap at the smallest lift is cut along the edge of the port into the two walls `seat_port` and `seat_pipe`, so no gas passes, with one event where it closes and one where it opens). `motion` replaces the default law (`crank_slider` with `pin_offset` and `crank_offset` and the crank angle from true top dead centre, `harmonic`, or a periodic `table` with `linear`, `cubic_periodic` or `monotone_cubic` interpolation). Without `layers` the bundle has one mesh (`epoch_000.vtkhdf`) whose nodes follow the body by their weight (the point array `weight_<body>`); with `layers` (`spacing`, `growth`, `min`) the cell layers between head and piston, or seat and valve head, stay near `spacing`: an event renews the mesh when a layer leaves `spacing / growth` to `spacing * growth`, and a transfer file (`transfer_<k>.h5`) holds the overlap volumes and centroids between the cells of the two meshes: exact layer overlaps (`transfer` = `layers`, the default), or overlaps of general polyhedra as `motion.transfer` computes them (`polyhedral`). `alternate` (`radial_cells`, `core_fraction`) gives every second mesh another cross-section between the same walls, so its events are polyhedral. Every mesh is moved through its valid range without flow and certified (`certificate` in `motion.json`: smallest volume ratio, non-orthogonality, aspect ratio, clearance, boundary deviation, against `limits`); the build fails with `MOT001` when a limit breaks or a transfer does not close. Also writes `motion.json` (the index) and `mesh-evidence.json`.",
         legacy_name: None,
         outputs: &["output", "work"],
         input_schema: || {

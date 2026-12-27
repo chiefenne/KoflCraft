@@ -112,6 +112,7 @@ pub(crate) fn list(input: Value, ctx: &Context) -> Run {
         return Ok(duct::list_shells(&s.shells, vec![None; s.shells.len()]));
     };
     let build = BuildInput {
+        space: None,
         geometry,
         output: String::new(),
         patches: i.patches,
@@ -120,11 +121,13 @@ pub(crate) fn list(input: Value, ctx: &Context) -> Run {
         mesher: None,
         min_size: None,
         max_size: None,
+        units: None,
         handoff: None,
         paraview: None,
         gmsh: None,
         plan: None,
         confirm: None,
+        resolution: None,
     };
     let p = prepare(&build, ctx)?;
     Ok(p.resolved.partition.shell_listing(Some(&p.stl))?)

@@ -24,12 +24,14 @@ use serde_json::{Value, json};
 use super::cases::{Case, Layers, MotionConfig, TransferKind};
 use super::law::Law;
 use super::measure::{Replay, Row, classify, closure, row_problem, weight_problems};
+use super::seal;
 use super::transfer::operator;
 use super::{
     ATTRIBUTE_EPOCH, ATTRIBUTE_FORMAT, ATTRIBUTE_VERSION, BUNDLE_FORMAT, BUNDLE_FORMAT_VERSION,
     Body, BundleIndex, Certificate, CertificateEpoch, Closure, DEFINITIONS, EVENT_LAYERS,
     EVENT_POLYHEDRAL, Epoch, Event, EventCells, Expected, ExpectedVolume, FileDigest, Generator,
-    INDEX_FILE, LawCheck, Parameter, config_error, epoch_file, transfer_file, weight_array,
+    INDEX_FILE, LawCheck, Parameter, Region, Seal, config_error, epoch_file, transfer_file,
+    weight_array,
 };
 use crate::block::{self, TopologyFile, VolumeAlgorithm};
 use crate::{EngineError, ErrorCode};
@@ -55,6 +57,8 @@ struct Plan {
     start: f64,
     end: f64,
     layers: usize,
+    /// The valve is closed: the mesh is cut along the seat.
+    closed: bool,
 }
 
 fn wanted(l: &Layers, height: f64) -> usize {
@@ -63,7 +67,9 @@ fn wanted(l: &Layers, height: f64) -> usize {
 
 /// The epochs of the cycle (section 8 of the format page): one without
 /// `layers`; with them a new epoch whenever a layer of the layered zone
-/// leaves `spacing / growth` to `spacing * growth`.
+/// leaves `spacing / growth` to `spacing * growth`. A valve that closes
+/// adds an event where it closes and one where it opens; those keep the
+/// layers, so that they hand every cell over as it is.
 fn plan(case: &Case, law: &Law) -> Result<Vec<Plan>, EngineError> {
     let height = |theta: f64| -> Result<f64, EngineError> {
         let h = case.layered_height(law.s(theta));
@@ -85,14 +91,36 @@ fn plan(case: &Case, law: &Law) -> Result<Vec<Plan>, EngineError> {
         start: 0.0,
         end: case.period,
         layers,
+        closed: case.seal.is_some_and(|s| s.closed.holds(0.0)),
     }];
     let steps = (case.period / case.event_step).ceil() as usize;
-    for i in 1..steps {
-        let theta = i as f64 * case.event_step;
+    let mut angles: Vec<(f64, bool)> = (1..steps)
+        .map(|i| (i as f64 * case.event_step, false))
+        .collect();
+    if let Some(seal) = &case.seal {
+        let changes = [seal.closed.from, seal.closed.to];
+        angles.retain(|(theta, _)| !changes.contains(theta));
+        angles.extend(changes.iter().filter(|c| **c > 0.0).map(|c| (*c, true)));
+        angles.sort_by(|a, b| a.0.total_cmp(&b.0));
+    }
+    for (theta, seat) in angles {
         if theta >= case.period {
             break;
         }
         let h = height(theta)?;
+        let closed = case.seal.is_some_and(|s| s.closed.holds(theta));
+        if seat {
+            if let Some(last) = plans.last_mut() {
+                last.end = theta;
+            }
+            plans.push(Plan {
+                start: theta,
+                end: case.period,
+                layers,
+                closed,
+            });
+            continue;
+        }
         let Some(l) = &case.layers else {
             continue;
         };
@@ -108,6 +136,7 @@ fn plan(case: &Case, law: &Law) -> Result<Vec<Plan>, EngineError> {
                 start: theta,
                 end: case.period,
                 layers: new,
+                closed,
             });
             layers = new;
             if plans.len() > MAX_EPOCHS {
@@ -137,6 +166,7 @@ struct BlockInfo {
     cells: [usize; 3],
     first_cell: usize,
     zone: usize,
+    band: usize,
     levels: Vec<usize>,
 }
 
@@ -149,14 +179,17 @@ struct EpochData {
     patches: Value,
 }
 
-/// The mesh of epoch `k` at the law value `s` with its weights.
+/// The mesh of epoch `k`, planned as `plan`, at the law value `s` with its
+/// weights.
 fn epoch(
     case: &Case,
     bodies: &[Body],
+    seals: &[Seal],
     s: f64,
-    layers: usize,
+    plan: &Plan,
     k: usize,
 ) -> Result<EpochData, EngineError> {
+    let layers = plan.layers;
     let spec = case.stack(s, layers, k);
     let stack =
         ring_stack(&spec, &|face| (case.patch_of)(face).to_string()).map_err(config_error)?;
@@ -187,6 +220,7 @@ fn epoch(
             .block_zone
             .get(range.block)
             .ok_or_else(|| failed("the grid names a block the stack does not have"))?;
+        let band = stack.block_band.get(range.block).copied().unwrap_or(0);
         if range.first_cell != next_cell {
             return Err(failed(
                 "the blocks of the grid are not in the order of their cells",
@@ -236,6 +270,7 @@ fn epoch(
             cells: range.cells,
             first_cell: range.first_cell,
             zone,
+            band,
             levels,
         });
     }
@@ -256,11 +291,35 @@ fn epoch(
         )));
     }
 
-    let (_, mesh, _) = block::validate(&file, &grid)?;
+    let (_, mut mesh, _) = block::validate(&file, &grid)?;
+    let closed: Vec<String> = match &case.seal {
+        Some(seat) if plan.closed => {
+            // the faces of the gap between the bands on the two sides
+            let mut side = vec![None; mesh.cell_count()];
+            for b in blocks.iter().filter(|b| b.zone == case.layered_zone) {
+                let [ni, nj, nk] = b.cells;
+                side[b.first_cell..b.first_cell + ni * nj * nk]
+                    .fill(Some(usize::from(b.band > seat.band)));
+            }
+            let (cut, origin) = seal::cut(
+                &mesh,
+                &|owner, neighbour| match (side[owner], side[neighbour]) {
+                    (Some(a), Some(b)) if a != b => Some(a),
+                    _ => None,
+                },
+                seat.patches,
+            )
+            .map_err(failed)?;
+            mesh = cut;
+            weight = seal::carry(&weight, &origin);
+            vec![seat.name.to_string()]
+        }
+        _ => Vec::new(),
+    };
     let weights = vec![weight];
     let sliding: Vec<String> = case.sliding.iter().map(|s| s.to_string()).collect();
     let fixed: Vec<String> = case.fixed.iter().map(|s| s.to_string()).collect();
-    let kinds = classify(&mesh, bodies, &sliding, &fixed).map_err(failed)?;
+    let kinds = classify(&mesh, bodies, &sliding, &fixed, seals, &closed).map_err(failed)?;
     if let Some(problem) = weight_problems(&mesh, bodies, &weights, &kinds, 1).first() {
         return Err(failed(problem));
     }
@@ -413,6 +472,24 @@ pub fn build(
             s: check_s,
         },
     }];
+    let seals: Vec<Seal> = case
+        .seal
+        .iter()
+        .map(|s| Seal {
+            name: s.name.to_string(),
+            body: Some(case.body.to_string()),
+            patches: s.patches.map(String::from).to_vec(),
+        })
+        .collect();
+    let regions: Vec<Region> = case
+        .seal
+        .iter()
+        .flat_map(|s| s.regions)
+        .map(|(name, patch)| Region {
+            name: name.to_string(),
+            patch: patch.to_string(),
+        })
+        .collect();
     let hint = if case.layers.is_some() {
         "use a smaller layers.growth, or relax `limits`"
     } else {
@@ -427,7 +504,7 @@ pub fn build(
     let mut worst: Option<Row> = None;
     for (k, p) in plans.iter().enumerate() {
         let rest_s = law.s(p.start);
-        let mut data = epoch(&case, &bodies, rest_s, p.layers, k)?;
+        let mut data = epoch(&case, &bodies, &seals, rest_s, p, k)?;
         let (valid_from, valid_to) = (p.start - case.overlap, p.end);
         let mut rows = CertificateEpoch {
             index: k,
@@ -490,6 +567,11 @@ pub fn build(
             cells: data.replay.mesh.cell_count(),
             points: data.replay.mesh.points.len(),
             weights: [(case.body.to_string(), weight_array(case.body))].into(),
+            closed_seals: seals
+                .iter()
+                .filter(|_| p.closed)
+                .map(|s| s.name.clone())
+                .collect(),
         });
         certificate.push(rows);
         epochs.push(data);
@@ -553,6 +635,15 @@ pub fn build(
                 )));
             }
             methods.push(method);
+            let (seals_closed, seals_opened) =
+                seal::changes(&index_epochs[from], &index_epochs[to]);
+            // one seal: it parts and joins the two regions it lies between
+            let pair = |changed: &[String]| -> Vec<[String; 2]> {
+                match &regions[..] {
+                    [a, b] if !changed.is_empty() => vec![[a.name.clone(), b.name.clone()]],
+                    _ => Vec::new(),
+                }
+            };
             events.push(Event {
                 index: from,
                 theta,
@@ -570,10 +661,10 @@ pub fn build(
                     pairs: t.columns.len(),
                 },
                 closure: c,
-                seals_opened: Vec::new(),
-                seals_closed: Vec::new(),
-                regions_joined: Vec::new(),
-                regions_split: Vec::new(),
+                regions_joined: pair(&seals_opened),
+                regions_split: pair(&seals_closed),
+                seals_opened,
+                seals_closed,
             });
             transfers.push(t);
         }
@@ -632,6 +723,8 @@ pub fn build(
         bodies,
         sliding_patches: case.sliding.iter().map(|p| p.to_string()).collect(),
         fixed_patches: case.fixed.iter().map(|p| p.to_string()).collect(),
+        seals,
+        regions,
         epochs: index_epochs,
         events,
         certificate: Certificate {
@@ -660,7 +753,12 @@ pub fn build(
                 TransferKind::Polyhedral => "events hand over by overlaps of general polyhedra (kind `polyhedral`): closed to the limit of the certificate, not exact to the last bit as layer overlaps are",
             }
             .to_string(),
-            "no valve closure: a lift of zero, seals and regions are not part of format 0.3".to_string(),
+            if case.seal.is_some() {
+                "a closed valve rests at its smallest lift: the gap stays in the mesh, cut along the edge of the port, so the volume of the gap is never zero"
+            } else {
+                "no valve of this bundle closes: it has no seals and no regions"
+            }
+            .to_string(),
             "flow accuracy on these meshes is untested".to_string(),
         ],
     };
@@ -706,12 +804,13 @@ pub fn build(
         "cells": index.epochs.iter().map(|e| e.cells).sum::<usize>(),
         "epochs": index.epochs.iter().map(|e| json!({
             "index": e.index, "mesh": e.mesh, "start": e.start, "end": e.end,
-            "cells": e.cells, "points": e.points,
+            "cells": e.cells, "points": e.points, "closed_seals": e.closed_seals,
         })).collect::<Vec<_>>(),
         "events": index.events.iter().zip(&methods).map(|(e, method)| {
             let mut event = json!({
                 "index": e.index, "theta": e.theta, "from": e.from, "to": e.to, "kind": e.kind,
                 "transfer": e.transfer, "cells": e.cells, "closure": e.closure,
+                "seals_closed": e.seals_closed, "seals_opened": e.seals_opened,
             });
             if let Some(method) = method {
                 event["method"] = method.clone();

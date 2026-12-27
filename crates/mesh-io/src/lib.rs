@@ -3,6 +3,7 @@
 pub mod block;
 pub mod block_join;
 mod directory;
+pub mod fluent;
 mod gmsh;
 pub mod handoff;
 pub mod hdf5;
@@ -10,6 +11,7 @@ pub mod hdf5_read;
 pub mod motion;
 mod msh;
 pub mod picture;
+mod rings;
 pub mod su2;
 pub mod surface_file;
 pub mod viewer;

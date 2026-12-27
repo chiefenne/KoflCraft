@@ -2,8 +2,11 @@
 
 A release is the annotated Git tag `v<version>` on `main` plus a GitHub
 release whose notes are that version's section of
-[CHANGELOG.md](../CHANGELOG.md). Versions follow semantic versioning; before
-1.0 a minor step (0.1 to 0.2) may change file formats and tool inputs.
+[CHANGELOG.md](../CHANGELOG.md). Versions follow semantic versioning:
+every 1.x version reads the files and settings that 1.0.0 reads and writes.
+A file format may gain optional entries under a new minor version of the
+format; removing or changing one needs KoflCraft 2.0. Meshes are not part of
+this promise: cell counts and shapes may change with any version.
 
 1. In a pull request (branch `release-v<version>-changelog`):
    - set `version` in `[workspace.package]` of `Cargo.toml` and run
@@ -40,10 +43,33 @@ installer of all three programs (`Kraxn.app` in a `.dmg`, a `.exe`, a
 
 To attach them to a release that exists already, run Executables by hand
 with `tag` = `v<version>` and *upload* checked (unchecked, it only builds,
-and the files are an artifact of the run). A pull request that changes
+and the files are an artifact of the run). When GitHub has no free Mac with
+Apple silicon (the Mac jobs end as cancelled or "not acquired by Runner"),
+no file is attached; run it with `mac_runner` = `macos-15-intel` then, which
+builds the same universal programs. A pull request that changes
 `executables.yml` builds everything without uploading. The Mac builds are
 signed with the Apple Developer ID and notarized by Apple (repository
 secrets `APPLE_CERT_P12_BASE64`, `APPLE_CERT_PASSWORD`,
 `APPLE_API_KEY_P8_BASE64`, `APPLE_API_KEY_ID`, `APPLE_API_ISSUER_ID`; how
 to renew them is in MurmelCraft's `docs/release.md`, "Signing the Mac
 programs"). Without the secrets (a fork) they are signed ad hoc only.
+
+## Bills of materials and known vulnerabilities
+
+Every release carries a software bill of materials (SBOM) per program and
+target, `<program>-<version>-<target>.cdx.json` (CycloneDX 1.6), made from
+`Cargo.lock` and listed in `SHA256SUMS.txt`. The workflow **Known
+vulnerabilities** checks the lock file against the RustSec advisories on
+every push and pull request and once a day; the Release workflow does not
+start before it passes. By hand:
+
+```sh
+cargo install cargo-cyclonedx --locked --version 0.5.10   # once
+cargo install cargo-deny --locked --version 0.22.3        # once
+tools/sbom.sh --target all-release --out target/sbom      # without --target: this machine
+tools/vulncheck.sh --target all-release
+```
+
+When it finds something, update the crate (`cargo update -p <crate>`). Only
+when no fixed version exists, add an exception to `deny.toml` with the last
+day it holds and the reason; it fails again after that day.
