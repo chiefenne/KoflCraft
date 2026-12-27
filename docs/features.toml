@@ -2067,9 +2067,14 @@ how = "A made-up blocking in the layout read from the sample files imports to on
 tests = [
   "crates/mesh-engine/src/icem.rs::imports_a_made_up_blocking",
   "crates/mesh-engine/src/icem.rs::refuses_what_it_cannot_read",
+  "crates/mesh-engine/src/icem.rs::a_split_vertex_takes_the_layout_of_the_parallel_line",
+  "crates/mesh-engine/src/icem.rs::a_split_vertex_near_an_end_keeps_the_distance_from_it",
+  "crates/mesh-engine/src/icem_curves.rs::an_unstructured_curve_is_chained_by_its_edges",
+  "crates/mesh-engine/src/icem_curves.rs::a_piece_that_runs_back_and_forth_is_refused",
+  "crates/mesh-engine/src/icem_curves.rs::a_vertex_goes_onto_a_curve_and_a_surface",
 ]
 commands = ["kofl call icem.import --input import.json"]
-gaps = "Block edges are straight (the .tin geometry is not projected onto); collapsed blocks are refused; the ICEM spline law gets even cells; two numbers per edge row are not understood; only ICEM CFD 14 text files were read"
+gaps = "Edges follow the .tin curves only where EDGE_CURVES ties them; the places of split vertices are guessed from the files and tested on made-up lattices; surface trims are not applied; collapsed blocks are refused; the ICEM spline law gets even cells; two numbers per edge row are not understood; only ICEM CFD 14 text files were read"
 
 [[feature]]
 id = "mesh-connect"
