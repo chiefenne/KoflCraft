@@ -1,6 +1,6 @@
 # M1 box-clipped Voronoi reference
 
-The initial library covers the geometry, construction, reconciliation, validation, and export stages in [section 15](../docs/requirements.md#15-immediate-m1-engineering-sequence). [`generate_mesh`](../crates/mesh-engine/src/assembly.rs) takes a box and an ordered slice of interior sites. [`clipped_voronoi`](../crates/mesh-algorithms/src/voronoi.rs) exposes the candidate cells for inspecting the construction stage.
+The initial library covers the geometry, construction, reconciliation, validation, and export stages in [section 15](../docs/requirements.md#15-immediate-m1-engineering-sequence-completed-kept-for-traceability). [`generate_mesh`](../crates/mesh-engine/src/assembly.rs) takes a box and an ordered slice of interior sites. [`clipped_voronoi`](../crates/mesh-algorithms/src/voronoi.rs) exposes the candidate cells for inspecting the construction stage.
 
 For sites $p$ and $q$, the condition $\|x-p\|^2 \le \|x-q\|^2$ simplifies to $(q-p)\cdot(x-(p+q)/2) \le 0$. Each cell starts as the box and intersects the half-space for every other site in input order. Taveira et al. describe exhaustive bisector clipping as the baseline for independently constructed cells. [Taveira et al., §4.1](https://arxiv.org/html/2605.06408v1#S4.SS1)
 
