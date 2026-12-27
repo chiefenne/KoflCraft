@@ -1,6 +1,6 @@
 # GRD-04 geometry-derived sizes: curvature, gaps and feature edges
 
-Design note of ALG-16 for the last open piece of M2 size control. Question: how does the STL itself make the size field finer near curved walls, across narrow gaps between opposite walls and along sharp edges, on top of the datum objects and regions of [m2-size-control.md](m2-size-control.md)? The outcome is built in [`mesh_algorithms::sizing::surface`](../crates/mesh-algorithms/src/sizing/surface.rs) and [`mesh_engine::sizing`](../crates/mesh-engine/src/sizing.rs); usage is in [m2-stl.md](../docs/m2-stl.md#size-control).
+Design note of ALG-16 for the last open piece of M2 size control. Question: how does the STL itself make the size field finer near curved walls, across narrow gaps between opposite walls and along sharp edges, on top of the datum objects and regions of [m2-size-control.md](m2-size-control.md)? The outcome is built in [`mesh_algorithms::sizing::surface`](../crates/mesh-algorithms/src/sizing/surface.rs) and [`mesh_engine::sizing`](../crates/mesh-engine/src/sizing.rs); usage is in [m2-stl.md](../docs/m2-stl.md#size-sources).
 
 ## From the surface to the field
 
@@ -82,7 +82,7 @@ An edge is a feature when the normals of its two facets turn more than `feature_
 
 ## Results on built meshes
 
-The integration tests ([geometry_sizing.rs](../crates/mesh-engine/tests/geometry_sizing.rs)) build and validate: a 1 × 1 × 0.1 slab with 3 cells asked gets at least 3 on every sample, where the background alone gives one; a strip cylinder with `angle` 15° gets the wall cells at angle·R within 10 % (median) and nothing on the caps; a box with a feature size of 0.05 (held over 0.05) gets it along the edges within 15 %. A source's cells in the evidence are those whose centroid lies within one own cell size of the source's reach (plus `distance`), because a derived source sits on the wall where no centroid lies; the field has grown by up to (gradation − 1) times that size there, so achieved medians read a few per cent above the target.
+The integration tests (`geometry_sizing.rs`, since removed with the convex STL mesher) build and validate: a 1 × 1 × 0.1 slab with 3 cells asked gets at least 3 on every sample, where the background alone gives one; a strip cylinder with `angle` 15° gets the wall cells at angle·R within 10 % (median) and nothing on the caps; a box with a feature size of 0.05 (held over 0.05) gets it along the edges within 15 %. A source's cells in the evidence are those whose centroid lies within one own cell size of the source's reach (plus `distance`), because a derived source sits on the wall where no centroid lies; the field has grown by up to (gradation − 1) times that size there, so achieved medians read a few per cent above the target.
 
 The benchmark's production builds:
 
