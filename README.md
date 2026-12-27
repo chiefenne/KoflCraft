@@ -42,11 +42,11 @@ airfoil. The earlier Manifold slideshow is on the
 
 ---
 
-> **Status: release 1.0.0 (tag `v1.0.0`).** New in 1.0.0: STEP assemblies
-> as one mesh of fluids and solids, thin plates and tube walls as swept
-> prisms, the flow space of metal parts found from their openings, blocks
-> proposed for pipes, parts of revolution and vaned wheel passages, porous
-> structures in housings, and part meshes of other programs connected.
+> **Status: release 1.1.0 (tag `v1.1.0`).** New in 1.1.0: broken STLs
+> healed (`kofl heal`), STL files in millimetres, large STEP assemblies with
+> half the memory and every zone held to its CAD volume, contacts on
+> spheres, blocks proposed for round T-junctions and wheel passages with
+> swept-back vanes, and valves that close in a motion bundle.
 > From 1.0 on, every 1.x version reads the files that 1.0.0 reads; meshes
 > may still change from one version to the next. Box meshing (M1) is
 > verified; most other features are graded *partial* on the
