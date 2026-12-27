@@ -928,9 +928,6 @@ pub fn import(
     Ok((file, report))
 }
 
-/// Block vertices a superblock lists but `NODES` does not (the vertices of a
-/// split block): each gets a position by relaxing the lattice of its
-/// superblock with the listed vertices held fixed. Returns how many it placed.
 /// An orthonormal frame: along `t`, then `h` without its part along `t`,
 /// then their cross product; `None` when they are parallel.
 fn frame(t: [f64; 3], h: [f64; 3]) -> Option<[[f64; 3]; 3]> {
@@ -964,6 +961,9 @@ struct Curves<'a> {
     polylines: &'a HashMap<usize, Vec<[f64; 3]>>,
 }
 
+/// Block vertices a superblock lists but `NODES` does not (the vertices of a
+/// split block): each is placed along its lattice lines, or by the trilinear
+/// map (or relaxation) of its superblock. Returns how many it placed.
 fn place_missing(
     nodes: &mut HashMap<usize, Node>,
     list: &[usize],
@@ -976,8 +976,8 @@ fn place_missing(
     let listed: Vec<bool> = known.iter().map(Option::is_some).collect();
     let idx0 = |a: usize, b: usize, c: usize| a + dims[0] * (b + dims[1] * c);
     // first: along the lattice lines, between the nearest vertices with a
-    // position on both sides, at the fraction of the cells between them
-    // (ICEM splits an edge in index space); then lines from those, and so on
+    // position on both sides, at the fraction of the index space between
+    // them (ICEM splits an edge in index space); then lines from those, and so on
     loop {
         let mut found: Vec<(usize, [f64; 3])> = Vec::new();
         for c in 0..dims[2] {
@@ -1168,15 +1168,7 @@ fn place_missing(
     let mut pos: Vec<[f64; 3]> = known.iter().map(|k| k.unwrap_or(mean)).collect();
     let idx = |a: usize, b: usize, c: usize| a + dims[0] * (b + dims[1] * c);
     // first guess: the trilinear map of the lattice that fits the listed vertices
-    let frac = |a: usize, n: usize| {
-        if n > 1 {
-            a as f64 / (n - 1) as f64
-        } else {
-            0.0
-        }
-    };
     let basis = |a: usize, b: usize, c: usize| -> [f64; 8] {
-        let _ = frac;
         let (u, v, w) = (params[0][a], params[1][b], params[2][c]);
         let mut f = [0.0; 8];
         for (m, fm) in f.iter_mut().enumerate() {
@@ -1447,5 +1439,74 @@ define_surface height 1 name srf.wall2 family WALLS tetra_size 10\r
         let short = BLK.replace(" 1 2 3 4 5 6 7 }", " 1 2 3 4 5 6 }");
         let why = import(&short, None, 1.0).unwrap_err();
         assert!(why.to_string().contains("vertices listed"), "{why}");
+    }
+
+    /// The vertices of a lattice of `dims`, listed where `at` gives a point,
+    /// placed by `place_missing`; returns the position of each vertex.
+    fn placed(dims: [usize; 3], along: &[f64], at: &[Option<[f64; 3]>]) -> Vec<[f64; 3]> {
+        let list: Vec<usize> = (0..at.len()).collect();
+        let mut nodes: HashMap<usize, Node> = at
+            .iter()
+            .enumerate()
+            .filter_map(|(n, p)| {
+                let node = Node {
+                    p: (*p)?,
+                    kind: 3,
+                    entity: 0,
+                };
+                Some((n, node))
+            })
+            .collect();
+        let params = [along.to_vec(), vec![0.0, 1.0], vec![0.0, 1.0]];
+        let curves = Curves {
+            tied: &HashMap::new(),
+            polylines: &HashMap::new(),
+        };
+        place_missing(&mut nodes, &list, dims, &params, &curves, "1").unwrap();
+        list.iter().map(|n| nodes[n].p).collect()
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) {
+        assert!(icem_curves::distance(a, b) < 1e-12, "{a:?} is not {b:?}");
+    }
+
+    /// Invariant: a vertex of a split block takes the bend of the parallel
+    /// line that lists it. Breaking change: placing it on the straight chord
+    /// (y = 0). The made-up blocking above has no split block.
+    #[test]
+    fn a_split_vertex_takes_the_layout_of_the_parallel_line() {
+        let p = placed(
+            [3, 2, 1],
+            &[0.0, 0.5, 1.0],
+            &[
+                Some([0.0, 0.0, 0.0]),
+                None,
+                Some([2.0, 0.0, 0.0]),
+                Some([0.0, 1.0, 0.0]),
+                Some([1.0, 1.3, 0.0]),
+                Some([2.0, 1.0, 0.0]),
+            ],
+        );
+        close(p[1], [1.0, 0.3, 0.0]);
+    }
+
+    /// Invariant: next to a line end (a thin layer at a wall) the vertex
+    /// keeps the template's distance from that end. Breaking change: scaling
+    /// it with the chord length (x = 0.1). The test above is away from ends.
+    #[test]
+    fn a_split_vertex_near_an_end_keeps_the_distance_from_it() {
+        let p = placed(
+            [3, 2, 1],
+            &[0.0, 0.05, 1.0],
+            &[
+                Some([0.0, 0.0, 0.0]),
+                None,
+                Some([2.0, 0.0, 0.0]),
+                Some([0.0, 1.0, 0.0]),
+                Some([0.2, 1.0, 0.0]),
+                Some([4.0, 1.0, 0.0]),
+            ],
+        );
+        close(p[1], [0.2, 0.0, 0.0]);
     }
 }

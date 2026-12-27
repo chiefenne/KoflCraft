@@ -626,4 +626,53 @@ mod tests {
         // a point far from the curve gives none
         assert!(piece(c1, [0.0, 5.0, 0.0], [4.0, 5.0, 0.0], 5).is_none());
     }
+
+    /// Invariant: an `unstruct_curve` follows its edges, not the order of its
+    /// points. Breaking change: reading the points as listed. The test above
+    /// lists them in order.
+    #[test]
+    fn an_unstructured_curve_is_chained_by_its_edges() {
+        let tin = "define_curve family A tetra_size 1 name C\n\
+            unstruct_curve n_points 4 n_edges 3\n0 0 0\n2 0 0\n1 0 0\n3 0 0\n\
+            0 2\n2 1\n1 3\n";
+        let x: Vec<f64> = read_curves(tin)["C"].iter().map(|p| p[0]).collect();
+        assert_eq!(x, [0.0, 1.0, 2.0, 3.0]);
+    }
+
+    /// Invariant: a piece that runs back and forth between an edge's ends is
+    /// not a curve for that edge. Breaking change: dropping the length or the
+    /// advance check, which folds the blocks. No other test has such a curve.
+    #[test]
+    fn a_piece_that_runs_back_and_forth_is_refused() {
+        let back = [
+            [0.0, 0.0, 0.0],
+            [0.6, 0.1, 0.0],
+            [0.4, 0.2, 0.0],
+            [1.0, 0.0, 0.0],
+        ];
+        assert!(piece(&back, back[0], back[3], 7).is_none());
+        let long = [
+            [0.0, 0.0, 0.0],
+            [0.0, 2.0, 0.0],
+            [1.0, 2.0, 0.0],
+            [1.0, 0.0, 0.0],
+        ];
+        assert!(piece(&long, long[0], long[3], 7).is_none());
+    }
+
+    /// Invariant: split vertices can be put on a curve at a fraction of its
+    /// arc length and on a `.tin` surface. Breaking change: a fraction of the
+    /// chord, or a surface record that is not read.
+    #[test]
+    fn a_vertex_goes_onto_a_curve_and_a_surface() {
+        let bent = [[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 1.0, 0.0]];
+        let x = along(&bent, bent[0], bent[2], 0.75).unwrap();
+        assert_eq!(x, [3.0, 0.0, 0.0]);
+        let tin = "define_surface height 1 name S family A\n\
+            bspline\n2,2,2,2,0\n0,0,1,1\n0,0,1,1\n0,0,0\n1,0,0\n0,1,0\n1,1,0\n";
+        let surfaces = read_surfaces(tin);
+        let (foot, d) = nearest_on_surfaces(&surfaces, [0.25, 0.5, 0.1], 0.2).unwrap();
+        assert!(distance(foot, [0.25, 0.5, 0.0]) < 1e-9 && (d - 0.1).abs() < 1e-9);
+        assert!(nearest_on_surfaces(&surfaces, [0.25, 0.5, 0.3], 0.2).is_none());
+    }
 }

@@ -64,7 +64,7 @@ report. On the draft tube this gives inlet 5, outlet 5 and wall 24 faces,
 | The intervals of a superblock are listed axis after axis, `n-1` for an axis of `n` vertices; their direction numbers differ within one axis (`10:5 1:14`); blank lines are not reliable | blade, distributor | read by count |
 | A block can carry a second `{ … }` list after its vertex list (a number per interval; meaning unknown) | blade block 15, distributor block 54 | skipped |
 | A spacing of `1e+010` means "not set" (as for the largest cell) | cone | first or last cell of 1e9 or more is not a cell |
-| A superblock lists vertices that `NODES` does not (blade: 41 % of the listed vertices of live superblocks, distributor: 68 %) | blade, distributor | **guess:** these are the vertices of split blocks; each gets a position from the trilinear map fitted to the listed vertices of its superblock; counted as `vertices_placed_by_interpolation` |
+| A superblock lists vertices that `NODES` does not (blade: 41 % of the listed vertices of live superblocks, distributor: 68 %) | blade, distributor | **guess:** these are the vertices of split blocks; each is placed as below (Split vertices); counted as `vertices_placed_by_interpolation` |
 
 With straight edges, the corner test of `block.check` fails for many blocks of the blade (about 500 issues of 525 blocks) and the
 distributor: the blocks wrap around curved parts. `icem.import` still writes the topology and reports the failed check.
@@ -75,11 +75,29 @@ distributor: the blocks wrap around curved parts. `icem.import` still writes the
 |---|---|---|
 | `EDGE_CURVES no_interpolate node_nums { a b 0 { 1 id 0 1 } … }` | the edge `a`–`b` follows the composite curve `id`; the numbers `0 1` are the same on every edge read (**guess:** the edge's own range, not a range on the curve) | blade: ids 920, 692, 117; every id is a composite curve of `COMPOSITE_CURVES` |
 | `.tin` `define_curve … name N` + `bspline` | `n,order,rational`; `n + order` knots; `n` control points `x,y,z[,w]` | one curve of 66 points, order 4 |
-| `.tin` `define_curve … name N` + `unstruct_curve n_points P n_edges E` | `P` points then `E` lines `i j`; read as a polyline in point order | a vane curve of the distributor |
+| `.tin` `define_curve … name N` + `unstruct_curve n_points P n_edges E` | `P` points then `E` lines `i j`; read as a polyline in the order its edges join the points (as listed when they are not one chain) | a vane curve of the distributor |
 
 The import cuts the piece of the composite curve between the points nearest to the edge's two
 vertices (the short way round for a closed curve) and writes it as a spline edge with 7 points.
 It does so only when both vertices lie within a tenth of the chord of the curve and the piece
-bends away from the chord by more than 1e-3 of its length. Edges without a curve stay straight.
+bends away from the chord by more than 1e-3 of its length. A piece longer than twice its
+chord, or one that turns back, is refused. Edges without a curve stay straight.
 Result: blade 418 and distributor 666 edges on curves; blocks failing the corner test of
 `block.check` fell from 526 to 89 (blade) and from 621 to 294 (distributor).
+
+## Split vertices (2026-12-20)
+
+A vertex that a superblock lists but `NODES` does not is placed along its lattice line, between
+the nearest positioned vertices on both sides, at the fraction of the index space (`GRID`
+coordinates) between them. In this order:
+
+- when both edges on the line follow one curve: at that fraction of the curve's arc length;
+- else with the offset from the chord that the nearest parallel line of listed vertices has,
+  turned and scaled onto this chord; next to a line end, the template's distance from that end,
+  not scaled;
+- what no line reaches: the trilinear map (or relaxation) of its superblock.
+
+A vertex on an edge that follows a curve then goes onto the curve, and a vertex on the boundary
+onto the nearest `.tin` surface (`bspline`, trims not applied), within half its shortest block
+edge; counted as `placed_vertices_on_surfaces`. All of this is **guessed** from the files, not
+documented by ICEM.
