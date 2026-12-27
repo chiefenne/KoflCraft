@@ -494,8 +494,8 @@ kofl mesh exchanger.flow.toml mesh-water --settings hx.json --space water
 kofl mesh exchanger.flow.toml mesh-air --settings hx.json --space air
 ```
 
-the water side has 161,064 cells and the air side 396,400, in about a
-minute and a half each. The walls of every part are a patch
+the water side has 91,360 cells and the air side 193,366, in about a
+minute each. The walls of every part are a patch
 (`tube_center_wall`, `baffle_1_wall`), so FoehnCraft can hold the tubes at
 another temperature than the housing. The starter case of one fluid is
 `bc.skeleton` with `"surface": "exchanger.flow.toml", "space": "air"`.
@@ -507,8 +507,8 @@ kofl mesh exchanger.flow.toml mesh-both --settings hx.json
 ```
 
 The mesh has two cell zones, one per fluid, each with its inlet and its
-outlet, and 329,528 cells in a little over two minutes (79,152 on the
-water side, 250,376 on the air side). The two touch nowhere, because the
+outlet, and 235,000 cells in under two minutes (79,919 on the water
+side, 155,081 on the air side). The two touch nowhere, because the
 metal between them is left out; the answer says so in its first sentence
 ("The mesh holds 2 groups of regions that touch nowhere") and the report
 lists the groups under `domains.groups`. FoehnCraft reads the mesh back

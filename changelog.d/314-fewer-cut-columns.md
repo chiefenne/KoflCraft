@@ -1,0 +1,1 @@
+- Where parts of an assembly are left out of the mesh, or a single part has walls that bulge into the fluid under a thin first layer, a layer column is cut into two to four slices in place of about six cells: both fluids of the coarse heat exchanger have 235,000 cells in place of 333,000, with fewer steep faces.

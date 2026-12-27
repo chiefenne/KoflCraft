@@ -834,9 +834,12 @@ kofl mesh exchanger.step mesh
   is cut only where a cell would fold). On an outer
   wall that bulges into the fluid (a tube left out of the mesh) and has a
   first layer much thinner than the triangles are curved, a column is cut
-  into one six-sided cell per triangle corner, about six for one:
-  there the triangles stay faces of the mesh, and the centre of a wide
-  flat cell would lie behind some of them.
+  into slices round its wall point: there the triangles stay faces of the
+  mesh, each with its own distance to the centre of the cell, and the
+  centre of a wide flat cell would lie behind some of them. It is cut
+  into the fewest slices that keep each distance at a tenth of the
+  cell's height or more, two to four in most cases
+  ([how](../research/wall-column-slices.md)).
 - A solid is filled with polyhedral cells at the local size. A thin
   plate can be built as swept prisms instead, three cells across, and
   more where it is thick beside the edges of its rim (see below).
