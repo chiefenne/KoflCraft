@@ -880,6 +880,9 @@ pub enum Part {
     /// The block of an across stretch that has the centre line as its
     /// diagonal.
     Kite,
+    /// A patch of the cross field: the only block of its stretch
+    /// ([`super::patch_grid`]).
+    Patch,
 }
 
 /// One block of a [`Grid`].

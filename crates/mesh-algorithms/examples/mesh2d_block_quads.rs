@@ -15,9 +15,14 @@
 //! regions and their share of the area are in the table and, with DIR,
 //! tinted in the pictures.
 //!
+//! A fifth row has the inside in the patches of its cross field in
+//! place of the blocks along its centre lines
+//! (`block_quads::mesh_from_patches`, PL-19; step 2 part 3g).
+//!
 //! Run: `cargo run --release -p mesh-algorithms --example mesh2d_block_quads [-- DIR]`
 //! The table goes to stdout; with DIR, a picture of every mesh there
-//! (`OUTLINE-blocks.svg`, `OUTLINE-free.svg`).
+//! (`OUTLINE-blocks.svg`, `OUTLINE-patches-of-the-cross-field.svg`,
+//! `OUTLINE-free.svg`).
 //!
 //! `... --example mesh2d_block_quads -- sizes` measures the three ways on
 //! every outline at five largest cell sizes (0.5 to 2 times the one of
@@ -119,6 +124,7 @@ fn main() {
             "blocks",
             "blocks, untangled and kept",
             "blocks, no untangling",
+            "patches of the cross field",
             "free",
         ] {
             let start = Instant::now();
@@ -130,6 +136,7 @@ fn main() {
                 "blocks, no untangling" => {
                     block_quads::mesh_from_blocks_with(&outline, &options, Folded::FreeQuads)
                 }
+                "patches of the cross field" => block_quads::mesh_from_patches(&outline, &options),
                 _ => quads::mesh_with(&outline, &options, Pairing::Rows),
             };
             let (m, report) = match made {

@@ -1,14 +1,19 @@
 //! The cells of the patches of the cross field of a 2D part: counts
 //! that fit round every patch and a grid in each (requirements section
-//! 4h, PL-19; research/mesher-2d.md, step 2 part 3f).
+//! 4h, PL-19; research/mesher-2d.md, step 2 part 3f), the cells on the
+//! loops as the wall layers left them, and the whole mesh from them
+//! (part 3g).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use mesh_algorithms::block::cross_field::{Field, Options};
+use mesh_algorithms::mesh2d::block_quads::Inside;
 use mesh_algorithms::mesh2d::blocks::Grid;
-use mesh_algorithms::mesh2d::patch_grid::{self, Laid};
+use mesh_algorithms::mesh2d::blocks::Part;
+use mesh_algorithms::mesh2d::patch_grid::{self, Laid, Walls};
 use mesh_algorithms::mesh2d::patches::Kind;
-use mesh_algorithms::mesh2d::{P2, block_quads, field};
+use mesh_algorithms::mesh2d::quads::Pattern;
+use mesh_algorithms::mesh2d::{P2, block_quads, field, quality};
 
 #[path = "../../../test-fixtures/outlines2d.rs"]
 mod outlines;
@@ -317,4 +322,360 @@ fn the_patches_of_a_part_get_cells_that_fit() {
         assert!(least >= floor, "{name}: the worst cell is {least:.3}");
     }
     assert_eq!(seen, GRIDS.len());
+}
+
+/// The staircase as wall layers with a fan would leave it: the corner
+/// at (2, 2) is a rounding of radius 0.4 in five points round the
+/// corner of the wall at (2.4, 2.4), and the cells must have a node at
+/// its two ends and at every corner. The field of [`stairs`] has the
+/// corner itself.
+fn stairs_with_a_rounding() -> Walls {
+    let mut ring = vec![[0.0, 0.0], [6.0, 0.0], [6.0, 1.0], [4.0, 1.0], [4.0, 2.0]];
+    let mut must = vec![true; 5];
+    for k in 0..=4 {
+        let a = (270.0 - 22.5 * k as f64).to_radians();
+        ring.push(match k {
+            0 => [2.4, 2.0],
+            4 => [2.0, 2.4],
+            _ => [2.4 + 0.4 * a.cos(), 2.4 + 0.4 * a.sin()],
+        });
+        must.push(k == 0 || k == 4);
+    }
+    ring.extend([[2.0, 3.0], [0.0, 3.0]]);
+    must.extend([true, true]);
+    Walls {
+        loops: vec![ring],
+        must: vec![must],
+    }
+}
+
+/// How far a point is from a loop.
+fn off(ring: &[P2], p: P2) -> f64 {
+    (0..ring.len())
+        .map(|i| {
+            let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+            let ab = [b[0] - a[0], b[1] - a[1]];
+            let t = (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1])
+                / (ab[0] * ab[0] + ab[1] * ab[1]))
+                .clamp(0.0, 1.0);
+            (p[0] - a[0] - t * ab[0]).hypot(p[1] - a[1] - t * ab[1])
+        })
+        .fold(f64::INFINITY, f64::min)
+}
+
+fn has_node(grid: &Grid, p: P2) -> bool {
+    grid.nodes[..grid.free_from]
+        .iter()
+        .any(|q| (q[0] - p[0]).hypot(q[1] - p[1]) < 1e-12)
+}
+
+/// Keeps: the wall nodes of the cells lie on the loops as the wall
+/// layers left them, not on the walls the field was laid on, with a
+/// node wherever the layers need one. On the staircase with a rounding
+/// at the corner (2, 2) and cells of 0.5: the node of the three patches
+/// at that corner is the middle of the rounding (0.33 cells from the
+/// corner of the field), every wall node of the grid lies on the loop,
+/// the two ends of the rounding are nodes, the edge from (4, 2) to the
+/// middle of the rounding has its four cells as three on the straight
+/// piece and one on the half rounding, and the line that runs west from
+/// the corner starts at the middle of the rounding and is bent to it
+/// over its whole length (its first node lies three quarters of the
+/// move above the line).
+/// With cells of 0.25 the edge from the middle of the rounding to
+/// (2, 3) has four cells, two on the half rounding and two on the
+/// straight piece: the cells go to the pieces by what they ask for.
+/// Breaks when: the nodes on a wall keep the place the field gave them,
+/// an edge on a wall keeps the points of the field's wall (its nodes
+/// lie on the straight piece to the corner), the points that must have
+/// a node are left out of the spacing, the cells of an edge all go to
+/// its first piece, or a line keeps its old end.
+/// No other test sees it: the test outlines are held as whole meshes,
+/// where a node off its loop is one refusal among many; the places are
+/// fixed by hand only here.
+#[test]
+fn the_wall_nodes_of_the_cells_lie_on_the_loops_of_the_inside() {
+    let field = stairs();
+    let walls = stairs_with_a_rounding();
+    let laid = patch_grid::lay_on(&field, &walls, &|_| 0.5, &patch_grid::Options::default())
+        .expect("the cells");
+    let ring = &walls.loops[0];
+    let middle = ring[7];
+    assert!((middle[0] - (2.4 - 0.4 * 0.5f64.sqrt())).abs() < 1e-12);
+    assert_eq!(laid.patches.patches.len(), 5);
+    assert_eq!((laid.raised, laid.added), (0, 0));
+    assert!(
+        (laid.moved - 0.4 * (2.0f64.sqrt() - 1.0) / 0.5).abs() < 1e-9,
+        "moved {}",
+        laid.moved
+    );
+    let grid = &laid.grid;
+    for &p in &grid.nodes[..grid.free_from] {
+        assert!(off(ring, p) < 1e-12, "a wall node off the loop: {p:?}");
+    }
+    // of the points of the loop the ones that must have a node have
+    // one, and the middle of the rounding, where the three patches meet
+    for (i, &p) in ring.iter().enumerate() {
+        assert_eq!(
+            has_node(grid, p),
+            walls.must[0][i] || i == 7,
+            "a node at {p:?}"
+        );
+    }
+    assert_eq!(cells_between(&laid, [4.0, 2.0], middle), 4);
+    for k in 1..3 {
+        let at = [4.0 - 1.6 * k as f64 / 3.0, 2.0];
+        assert!(has_node(grid, at), "no node at {at:?}");
+    }
+    assert_eq!(cells_between(&laid, middle, [2.0, 3.0]), 2);
+    // the line west from the corner: four cells, its nodes moved by the
+    // share of the way that is left to its far end
+    assert_eq!(cells_between(&laid, middle, [0.0, 2.0]), 4);
+    let move_by = middle[0] - 2.0;
+    for k in 1..4 {
+        let left = 1.0 - k as f64 / 4.0;
+        let at = [2.0 - 0.5 * k as f64 + left * move_by, 2.0 + left * move_by];
+        assert!(
+            grid.nodes[grid.free_from..]
+                .iter()
+                .any(|q| (q[0] - at[0]).hypot(q[1] - at[1]) < 1e-9),
+            "no node of the line at {at:?}"
+        );
+    }
+    // the cells close and cover the loop, with only the slivers more
+    // that they cut off between the nodes on the rounding
+    let mut sides: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut area = 0.0;
+    for cell in &grid.cells {
+        let a = loop_area(&cell.map(|v| grid.nodes[v]));
+        assert!(a > 0.0, "a cell of area {a}");
+        area += a;
+        for k in 0..4 {
+            let (a, b) = (cell[k], cell[(k + 1) % 4]);
+            *sides.entry((a.min(b), a.max(b))).or_default() += 1;
+        }
+    }
+    for (&(a, b), &cells) in &sides {
+        assert!(
+            cells == 2 || (cells == 1 && a < grid.free_from && b < grid.free_from),
+            "an edge of {cells} cells"
+        );
+    }
+    let section = loop_area(ring);
+    assert!(
+        area > section && area < section + 0.01,
+        "{area} of {section}"
+    );
+
+    let finer = patch_grid::lay_on(&field, &walls, &|_| 0.25, &patch_grid::Options::default())
+        .expect("the cells");
+    assert_eq!(cells_between(&finer, middle, [2.0, 3.0]), 4);
+    for at in [ring[8], [2.0, 2.4], [2.0, 2.7]] {
+        assert!(has_node(&finer.grid, at), "no node at {at:?}");
+    }
+}
+
+/// Keeps: an edge on a wall with fewer cells than pieces between the
+/// points that must have a node gets more, through its strips, so the
+/// cells still fit. On the staircase with a rounding and cells of 2
+/// each of the two edges that end in the middle of the rounding asks
+/// for one cell and has an end of the rounding within it: both get a
+/// second cell (two cells added), the ends of the rounding are nodes,
+/// and the cells fit round every patch.
+/// Breaks when: the count of an edge is not held against its points
+/// that must have a node (the spacing is refused: fewer cells than
+/// points), or the cell is added to the edge alone and not to its
+/// strip (the cells do not fit round the patch beside it).
+/// No other test sees it: with cells of 0.5 and on the test outlines
+/// every edge has cells enough.
+#[test]
+fn an_edge_with_fewer_cells_than_points_that_need_a_node_gets_more() {
+    let field = stairs();
+    let walls = stairs_with_a_rounding();
+    let laid = patch_grid::lay_on(&field, &walls, &|_| 2.0, &patch_grid::Options::default())
+        .expect("the cells");
+    let middle = walls.loops[0][7];
+    assert_eq!(laid.added, 2);
+    assert_eq!(cells_between(&laid, [4.0, 2.0], middle), 2);
+    assert_eq!(cells_between(&laid, middle, [2.0, 3.0]), 2);
+    // the strips carry the cell on: the edges that face them
+    assert_eq!(cells_between(&laid, [0.0, 2.0], [0.0, 3.0]), 2);
+    assert_eq!(cells_between(&laid, [2.0, 1.0], [4.0, 1.0]), 2);
+    for p in [[2.4, 2.0], [2.0, 2.4]] {
+        assert!(has_node(&laid.grid, p), "no node at {p:?}");
+    }
+    let without = patch_grid::lay(&field, &|_| 2.0, &patch_grid::Options::default())
+        .expect("the cells on the walls of the field");
+    assert_eq!(without.added, 0);
+    // a column more between x = 2 and 4, a row more between y = 2 and 3
+    assert_eq!((without.grid.cells.len(), laid.grid.cells.len()), (6, 9));
+}
+
+/// Keeps: loops that the walls of the field do not follow are refused
+/// in words and give no cells: a loop too many, a loop too few, a loop
+/// that runs the other way round (the nodes on the wall are not in its
+/// order), and a loop with one point where the field has two corners
+/// (two nodes on one point: an edge without length).
+/// Breaks when: the loops are not counted against those of the field
+/// (an index out of range, or a loop without a node), the order of
+/// the nodes along a loop is not checked (edges on the wall that run
+/// the long way round it, cells outside the part), or an edge between
+/// two nodes on one point is taken for a whole lap.
+/// No other test sees it: every other test gives the loops the field
+/// was laid on.
+#[test]
+fn loops_the_field_does_not_follow_are_refused_in_words() {
+    let field = stairs();
+    let good = stairs_with_a_rounding();
+    let lay = |walls: &Walls| {
+        patch_grid::lay_on(&field, walls, &|_| 0.5, &patch_grid::Options::default())
+            .map(|laid| laid.grid.cells.len())
+    };
+    assert!(lay(&good).is_ok());
+    let mut more = good.clone();
+    more.loops.push(vec![[1.0, 1.0], [1.0, 1.5], [1.5, 1.0]]);
+    more.must.push(vec![false; 3]);
+    let why = lay(&more).expect_err("a loop too many");
+    assert!(why.contains("the field has not"), "{why}");
+    let why = lay(&Walls::default()).expect_err("no loop");
+    assert!(why.contains("the inside has not"), "{why}");
+    let mut turned = good.clone();
+    turned.loops[0].reverse();
+    turned.must[0].reverse();
+    let why = lay(&turned).expect_err("the other way round");
+    assert!(why.contains("not in the order"), "{why}");
+    // the end of the lower step cut to one point: the corners of the
+    // field at (6, 0) and (6, 1) are both nearest to it
+    let mut pointed = good.clone();
+    pointed.loops[0].splice(1..3, [[5.5, 0.5]]);
+    pointed.must[0].remove(1);
+    let why = lay(&pointed).expect_err("two corners on one point");
+    assert!(why.contains("on one point"), "{why}");
+}
+
+/// Keeps: the loops for the wall nodes come in the order of the loops
+/// of the field (the loop round the inside first, though it is given
+/// last), and a point must have a node when it is a corner or a point
+/// the wall layers need a node at.
+/// Breaks when: the loops are taken in the order they are given (the
+/// nodes on the body are sought on the loop round the inside), or only
+/// the corners or only the points of the layers are marked.
+/// No other test sees it: the test outlines give the loop round the
+/// inside first, and their meshes fail in many ways when a mark is
+/// missing; here each mark is held by itself.
+#[test]
+fn the_loops_for_the_wall_nodes_come_in_the_order_of_the_field() {
+    let body = vec![[-0.5, -0.5], [-0.5, 0.5], [0.5, 0.5], [0.5, -0.5]];
+    let section = vec![[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]];
+    let inside = Inside {
+        loops: vec![body.clone(), section.clone()],
+        sharp: vec![vec![true, false, false, false], vec![false; 4]],
+        pinned: vec![vec![false; 4], vec![false, false, true, false]],
+    };
+    assert_eq!(field::order(&inside), vec![1, 0]);
+    let walls = Walls::of(&inside);
+    assert_eq!(walls.loops, vec![section, body]);
+    assert_eq!(
+        walls.must,
+        vec![
+            vec![false, false, true, false],
+            vec![true, false, false, false]
+        ]
+    );
+    // marks left out are no marks
+    let bare = Inside {
+        sharp: Vec::new(),
+        pinned: Vec::new(),
+        ..inside
+    };
+    assert_eq!(Walls::of(&bare).must, vec![vec![false; 4]; 2]);
+}
+
+/// The whole meshes of the test outlines from the patches of their
+/// cross fields: the patches, the quads, and a floor under the worst
+/// cell. The three-element wing has no layout of patches yet.
+const MESHES: [(&str, usize, usize, f64); 5] = [
+    ("channel", 40, 6824, 0.6),
+    ("cylinder in a duct", 8, 1544, 0.75),
+    ("backward step", 3, 2690, 0.5),
+    ("airfoil", 8, 3833, 0.28),
+    ("plate with holes", 56, 12488, 0.28),
+];
+
+/// Keeps: the patches of the cross field are blocks like those along
+/// the centre lines: joined to the wall layers node to node, split,
+/// smoothed and checked cell by cell, and reported block by block. On
+/// five test outlines the mesh is valid, of quads only, with every
+/// patch kept as one block and no place given to free quads; the cells
+/// and a floor under the worst cell are held. The wing, whose field
+/// has no layout, is refused in words.
+/// Breaks when: the wall nodes of the patches are not on the loops of
+/// the inside or miss a point the layers need a node at (the join
+/// refuses, the patches there are taken out and free quads take their
+/// place), the grid does not name its blocks or the report does not
+/// count the patches (no blocks in the report), the patches are
+/// reported as blocks along a centre line, or the counts change.
+/// No other test sees it: the other tests stop at the grid of the
+/// patches; only here it goes through the join to the wall layers.
+#[test]
+fn the_patches_of_a_part_are_meshed_with_its_wall_layers() {
+    let mut seen = 0;
+    for (name, outline, options) in cases() {
+        let made = block_quads::mesh_from_patches(&outline, &options);
+        let Some(&(_, patches, quads, floor)) = MESHES.iter().find(|m| m.0 == name) else {
+            let why = made.expect_err("a mesh without a layout");
+            assert!(why.message.contains("no layout"), "{name}: {why}");
+            continue;
+        };
+        seen += 1;
+        let (mesh, report) = made.unwrap_or_else(|why| panic!("{name}: {why}"));
+        if let Err(why) = quality::check(&mesh) {
+            panic!("{name}: {why}");
+        }
+        let measured = quality::measure(&mesh);
+        assert_eq!(
+            (measured.triangles, measured.quads),
+            (0, quads),
+            "{name}: the cells"
+        );
+        assert!(
+            measured.quad.least >= floor,
+            "{name}: the worst cell is {:.3}",
+            measured.quad.least
+        );
+        assert_eq!(report.backup, None, "{name}");
+        assert_eq!(report.regions.len(), 0, "{name}: places with free quads");
+        let blocks = report.blocks.as_ref().expect("the blocks");
+        assert_eq!(
+            (blocks.blocks, blocks.along, blocks.across, blocks.stems),
+            (patches, 0, 0, 0),
+            "{name}: the patches"
+        );
+        assert_eq!(blocks.laid.len(), patches, "{name}: the blocks as laid");
+        let mut cells: HashSet<usize> = HashSet::new();
+        for block in &blocks.laid {
+            assert_eq!((block.pattern, block.part), (Pattern::Patch, Part::Patch));
+            assert_eq!(block.quads.len(), block.cells[0] * block.cells[1], "{name}");
+            for &quad in &block.quads {
+                assert!(cells.insert(quad), "{name}: a cell in two patches");
+            }
+            // its four sides run round it, each from the end of the one
+            // before, the patch on their left
+            let mut round = Vec::new();
+            for k in 0..4 {
+                assert_eq!(
+                    block.sides[k].last(),
+                    block.sides[(k + 1) % 4].first(),
+                    "{name}: the sides of a patch"
+                );
+                round.extend(block.sides[k][1..].iter().map(|&v| mesh.nodes[v]));
+            }
+            assert!(loop_area(&round) > 0.0, "{name}: a patch turned over");
+        }
+        assert!(
+            !cells.is_empty() && cells.len() < quads,
+            "{name}: {} cells in patches",
+            cells.len()
+        );
+    }
+    assert_eq!(seen, MESHES.len());
 }

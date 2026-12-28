@@ -100,10 +100,12 @@ pub fn proposed(
                 "pattern": match block.pattern {
                     Pattern::Along => "along",
                     Pattern::Across => "across",
+                    Pattern::Patch => "along the lines of the cross field",
                 },
                 "part": match block.part {
                     Part::WallA | Part::WallB => "beside a wall",
                     Part::Kite => "kite",
+                    Part::Patch => "patch",
                 },
                 "stretch": block.stretch,
                 "least_scaled_jacobian": block.least,
