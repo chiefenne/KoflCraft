@@ -28,6 +28,8 @@
 //!
 //! Methods and sources: `research/mesher-2d.md`.
 
+pub mod blocks;
+pub mod centreline;
 pub mod curve;
 pub mod fill;
 pub mod layers;
