@@ -1202,6 +1202,25 @@ pub enum Start {
     Corner(usize),
 }
 
+/// How close a line of the field has to come to a singular point or to a
+/// sharp corner to end there, in mesh sizes of the field. Without (0) a
+/// line runs on to the wall, and a line whose first step would leave the
+/// section ends where it meets the wall, not at its own corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Catch {
+    pub point: f64,
+    pub corner: f64,
+}
+
+impl Default for Catch {
+    fn default() -> Self {
+        Self {
+            point: 2.0,
+            corner: 1.0,
+        }
+    }
+}
+
 /// A line of the field from a singular point or a corner.
 #[derive(Clone, Debug)]
 pub struct Separatrix {
@@ -1246,7 +1265,7 @@ impl Field {
         o: &Options,
     ) -> Result<Self, String> {
         let mesh = Mesh::new(outline, corners, rounded, holes, o.wall_points)?;
-        let mut wall = WallAngle::new(&mesh);
+        let wall = WallAngle::new(&mesh);
         let (l, mass) = mesh.laplacian();
         let mut singular = start(&mesh, &l, &mass, &wall, o.start_steps);
         // The start does not see a rounded corner: it leaves the singular
@@ -1281,6 +1300,39 @@ impl Field {
         for &k in gone.iter().rev() {
             singular.swap_remove(k);
         }
+        Self::finished(mesh, wall, &l, singular, o)
+    }
+
+    /// The field of a section whose singular points are known about
+    /// where they lie: no start is made, the points are refined from
+    /// the places given. For a field that is laid again after some of
+    /// its points were taken onto the wall as rounded corners: the
+    /// points that stay keep their places, where a new start could lose
+    /// one that lies close to a wall.
+    pub fn with_points(
+        outline: &[P2],
+        corners: &[usize],
+        rounded: &[(usize, i32)],
+        holes: &[Hole<'_>],
+        singular: &[Singular],
+        o: &Options,
+    ) -> Result<Self, String> {
+        let mesh = Mesh::new(outline, corners, rounded, holes, o.wall_points)?;
+        let wall = WallAngle::new(&mesh);
+        let (l, _) = mesh.laplacian();
+        Self::finished(mesh, wall, &l, singular.to_vec(), o)
+    }
+
+    /// The field from the singular points of its start: their indices
+    /// checked against the corners, the quarter turns on the holes
+    /// chosen and the points refined.
+    fn finished(
+        mesh: Mesh,
+        mut wall: WallAngle,
+        l: &Csr,
+        mut singular: Vec<Singular>,
+        o: &Options,
+    ) -> Result<Self, String> {
         let sum: i32 = singular.iter().map(|s| s.index).sum();
         if sum != wall.total {
             return Err(format!(
@@ -1291,12 +1343,12 @@ impl Field {
         // The quarter turns on the holes are chosen for the places of the
         // start, the points are moved, and the choice is looked at again:
         // points that have moved far can call for another.
-        let harmonic = HoleMeasures::new(&mesh, &l);
+        let harmonic = HoleMeasures::new(&mesh, l);
         let mut regular = Vec::new();
         for _ in 0..3 {
-            wall.offset = harmonic.quarter_turns(&mesh, &l, &wall, &singular);
-            regular = refine(&mesh, &l, &wall, &mut singular, o.refine_steps)?;
-            if harmonic.quarter_turns(&mesh, &l, &wall, &singular) == wall.offset {
+            wall.offset = harmonic.quarter_turns(&mesh, l, &wall, &singular);
+            regular = refine(&mesh, l, &wall, &mut singular, o.refine_steps)?;
+            if harmonic.quarter_turns(&mesh, l, &wall, &singular) == wall.offset {
                 break;
             }
         }
@@ -1364,8 +1416,9 @@ impl Field {
     }
 
     /// Where the step from `p` (inside) to `q` (outside) meets the wall,
-    /// as an arc length.
-    fn wall_hit(&self, p: P2, q: P2) -> (f64, P2) {
+    /// as an arc length; `after` leaves out the wall at `p` itself (a
+    /// share of the step) for a step that starts on the wall.
+    fn wall_hit(&self, p: P2, q: P2, after: f64) -> (f64, P2) {
         let m = &self.mesh;
         let d = sub(q, p);
         let mut best: Option<(f64, f64)> = None;
@@ -1378,7 +1431,7 @@ impl Field {
             }
             let t = cross(sub(a, p), e) / det;
             let u = cross(sub(a, p), d) / det;
-            if (-1e-9..=1.0 + 1e-9).contains(&u) && t >= -1e-9 && best.is_none_or(|(s, _)| t < s) {
+            if (-1e-9..=1.0 + 1e-9).contains(&u) && t >= after && best.is_none_or(|(s, _)| t < s) {
                 best = Some((
                     t,
                     m.outline.arc[i]
@@ -1395,10 +1448,12 @@ impl Field {
     }
 
     /// Follow the field from `from` in the direction `dir` (step 4).
-    fn trace(&self, start: Start, from: P2, dir: P2) -> Separatrix {
+    fn trace(&self, start: Start, from: P2, dir: P2, catch: Catch) -> Separatrix {
         let m = &self.mesh;
         let step = 0.5 * m.h;
-        let capture = 2.0 * m.h;
+        let capture = catch.point * m.h;
+        // lines that are not caught say where they really meet the wall
+        let free = catch.corner <= 0.0;
         let own = match start {
             Start::Singular(i) => i,
             Start::Corner(_) => NONE,
@@ -1417,7 +1472,12 @@ impl Field {
         // a line longer than this goes round and round
         let limit = 4.0 * self.perimeter();
         if self.angle(p, hint).is_none() {
-            let (arc, at) = self.wall_hit(from, p);
+            let after = if free && matches!(start, Start::Corner(_)) {
+                1e-6
+            } else {
+                -1e-9
+            };
+            let (arc, at) = self.wall_hit(from, p, after);
             points.push(at);
             return Separatrix {
                 start,
@@ -1436,13 +1496,13 @@ impl Field {
             hint = t;
             let middle = add(p, mul(d1, 0.5 * step));
             let Some((d2, _)) = self.direction_from(middle, d1, hint) else {
-                let (arc, at) = self.wall_hit(p, add(p, mul(d1, step)));
+                let (arc, at) = self.wall_hit(p, add(p, mul(d1, step)), -1e-9);
                 points.push(at);
                 break End::Wall(arc);
             };
             let next = add(p, mul(d2, step));
             if self.angle(next, hint).is_none() {
-                let (arc, at) = self.wall_hit(p, next);
+                let (arc, at) = self.wall_hit(p, next, -1e-9);
                 points.push(at);
                 break End::Wall(arc);
             }
@@ -1459,7 +1519,10 @@ impl Field {
             }
             // within a mesh size: no cell fits between the line and the
             // corner
-            if let Some(&(i, c)) = corners.iter().find(|(_, c)| norm(sub(p, *c)) < m.h) {
+            if let Some(&(i, c)) = corners
+                .iter()
+                .find(|(_, c)| norm(sub(p, *c)) < catch.corner * m.h)
+            {
                 points.push(p);
                 points.push(c);
                 break End::Wall(m.outline.arc[i]);
@@ -1472,6 +1535,12 @@ impl Field {
     /// The lines of the field from its singular points and from the
     /// corners that need one (step 4).
     pub fn separatrices(&self) -> Vec<Separatrix> {
+        self.separatrices_with(Catch::default())
+    }
+
+    /// The lines of the field, each ended at a singular point or a sharp
+    /// corner it comes as close to as `catch` says.
+    pub fn separatrices_with(&self, catch: Catch) -> Vec<Separatrix> {
         let m = &self.mesh;
         let mut lines = Vec::new();
         for (i, s) in self.singular.iter().enumerate() {
@@ -1492,7 +1561,7 @@ impl Field {
             let count = 4 - s.index;
             for k in 0..count.max(0) {
                 let phi = 4.0 / count as f64 * (c + k as f64 * FRAC_PI_2);
-                lines.push(self.trace(Start::Singular(i), s.at, unit(phi)));
+                lines.push(self.trace(Start::Singular(i), s.at, unit(phi), catch));
             }
         }
         for i in 0..m.wall {
@@ -1504,7 +1573,7 @@ impl Field {
             let open = PI - self.wall.turn[i];
             for k in 1..=count {
                 let a = self.wall.raw[i] + open * k as f64 / (count + 1) as f64;
-                lines.push(self.trace(Start::Corner(i), m.outline.point(i), unit(a)));
+                lines.push(self.trace(Start::Corner(i), m.outline.point(i), unit(a), catch));
             }
         }
         lines
@@ -1525,6 +1594,12 @@ impl Field {
     /// angle of its wall.
     pub fn quarter_turns(&self) -> &[i32] {
         &self.wall.offset
+    }
+
+    /// The quarter turns a layout takes at each wall point: +1, 0 or −1
+    /// at a corner (a sharp one or one put on the wall), 0 elsewhere.
+    pub fn corner_turns(&self) -> &[i32] {
+        &self.wall.quarter
     }
 
     /// The layout of the section (step 5).
@@ -2638,6 +2713,97 @@ mod tests {
             let off = cross(d, along).abs().asin().to_degrees();
             assert!(off < 10.0, "a line leaves {off:.0} degrees off the cross");
         }
+    }
+
+    /// Keep: a field is laid again from points that are known, with no
+    /// new start, and the points are refined from the places given. The
+    /// four points of a disc, each pushed from 0.85 radii to 0.6, come
+    /// back to 0.85. Round a round hole in a square the field comes back
+    /// as it is from its own four points; when two of the four are taken
+    /// onto the hole (the point of the hole nearest to each becomes a
+    /// corner of a quarter turn less, as for a point where five blocks
+    /// meet), the field laid again from the other two keeps those two
+    /// in the flow, in the quadrants they were in: five lines leave each
+    /// of them and two each of the corners on the hole. Points that do
+    /// not add up to what the walls call for are refused.
+    /// Breaks when: the points given are handed back as they are, not
+    /// refined; the sum of their indices is not checked against the
+    /// walls; or a corner put on a hole is not counted in what the walls
+    /// call for (two points of the four would be refused).
+    /// No other test sees it: every other field here starts from its
+    /// own start; `mesh2d::field::of` lays its field again this way, but
+    /// only its counts are tested there.
+    #[test]
+    fn a_field_is_laid_again_from_the_points_that_stay() {
+        let disc = circle([0.0, 0.0], 1.0, 96);
+        let o = Options::default();
+        let own = Field::with_holes(&disc, &[], &[], &[], &o).unwrap();
+        let pushed: Vec<Singular> = own
+            .singular
+            .iter()
+            .map(|s| Singular {
+                at: mul(s.at, 0.7),
+                index: s.index,
+            })
+            .collect();
+        let back = Field::with_points(&disc, &[], &[], &[], &pushed, &o).unwrap();
+        assert_eq!(back.singular.len(), 4);
+        for s in &back.singular {
+            assert!((norm(s.at) - 0.85).abs() < 0.005, "at {}", norm(s.at));
+        }
+
+        let outline = vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let hole = circle([0.0, 0.0], 0.35, 48);
+        let o = Options {
+            wall_points: 320,
+            ..Options::default()
+        };
+        let smooth = [Hole {
+            points: &hole,
+            ..Hole::default()
+        }];
+        let lay = |holes: &[Hole<'_>], points: &[Singular]| {
+            Field::with_points(&outline, &[0, 1, 2, 3], &[], holes, points, &o)
+        };
+        let first = Field::with_holes(&outline, &[0, 1, 2, 3], &[], &smooth, &o).unwrap();
+        assert_eq!(first.singular.len(), 4);
+        let again = lay(&smooth, &first.singular).unwrap();
+        for (a, b) in again.singular.iter().zip(&first.singular) {
+            assert!(norm(sub(a.at, b.at)) < 0.005, "{:?} for {:?}", a.at, b.at);
+        }
+        assert!(
+            lay(&smooth, &first.singular[..3]).is_err(),
+            "three points where the walls call for four"
+        );
+        // the first two onto the hole, each at the point nearest to it
+        let onto: Vec<(usize, i32)> = first.singular[..2]
+            .iter()
+            .map(|s| {
+                let v = (0..hole.len())
+                    .min_by(|&a, &b| norm(sub(hole[a], s.at)).total_cmp(&norm(sub(hole[b], s.at))))
+                    .unwrap();
+                (v, -1)
+            })
+            .collect();
+        let cornered = [Hole {
+            points: &hole,
+            corners: &[],
+            rounded: &onto,
+        }];
+        let stay = &first.singular[2..];
+        let two = lay(&cornered, stay).unwrap();
+        assert_eq!(two.singular.len(), 2);
+        for (a, b) in two.singular.iter().zip(stay) {
+            assert_eq!(a.index, -1);
+            assert_eq!(
+                (a.at[0] > 0.0, a.at[1] > 0.0),
+                (b.at[0] > 0.0, b.at[1] > 0.0),
+                "a point left its quadrant: {:?} for {:?}",
+                a.at,
+                b.at
+            );
+        }
+        assert_eq!(two.separatrices().len(), 2 * 5 + 2 * 2);
     }
 
     /// Keep: the quarter turns on the holes are those of least field

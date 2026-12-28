@@ -1238,3 +1238,311 @@ the lines are blocks with cells that can be measured.
   the lines made into four-sided patches (`Field::layout` refuses
   holes); then the blocks joined to the wall layers, the cells
   measured, and the pick.
+
+## Step 2, part 3d: places with no room for a cell are corners on the wall
+
+Requirements section 4h, PL-19 (second part), ALG-16. After part 3c
+every test outline has a field, but beside a rounding the field
+resolves its singular points still lie in the flow, closer to the wall
+than a cell: 0.13 radii off the ring of the cylinder. A layout with a
+block corner there would have a block with no room for a cell between
+the corner and the wall. This part takes such places onto the wall
+after the field is laid. No command changes, and it is still not a
+layout.
+
+### Method
+
+The freedom is that of Lyon, Campen & Kobbelt 2021 ("Quad layouts via
+constrained T-mesh quantization"): a singular point of a layout may be
+moved, also onto the boundary, where that makes the layout simpler.
+`block::propose::field_corners` does it for the section of a sweep
+with one wall loop; the rule here is for the inside of a 2D part, with
+bodies, wall layers and the cells of its mesh.
+
+`mesh2d::field::without_room` picks the points of a field that go onto
+a wall, and `mesh2d::field::of` lays the field again until none is
+left:
+
+- **Which points.** A point where five blocks meet (index −1) goes onto
+  the wall nearest to it when it is closer than one cell or closer than
+  two mesh sizes of the field. A cell is as long as the edge of the loop
+  there, as the wall layers left it (the mesh at twice the size; the
+  two cells it is split into are then as high as they are long at
+  least). Two mesh sizes is the reach within which the field cannot tell
+  a point from one on the wall (`block::propose::NEAR_WALL`); without
+  it a coarse field moves two of the cylinder's four points and leaves
+  two.
+- **Where.** The point of the loop nearest to its place on the wall
+  becomes a corner of the layout where the wall itself does not turn:
+  three blocks meet the wall there, each with a third of the half turn
+  (`Hole.rounded` and the `rounded` corners of the outline, a quarter
+  turn less). The closest points go first. A point whose corner would
+  lie within its reach of another corner of the loop, one of the part
+  or one put there for a closer point, stays in the flow.
+- **Points where three blocks meet stay in the flow.** On a wall that
+  does not turn, the one block at such a corner would have a corner of
+  a half turn: a cell with a straight angle. Where the wall turns
+  within a few cells, part 3c has made the corner already.
+- **The field is laid again from the points that stay**
+  (`block::cross_field::Field::with_points`: the same mesh, walls and
+  refinement, without the start), as often as a point is left without
+  room. A new start is not as good: on the plate with holes with 350
+  wall points, 35 of the 36 places go onto the rings at once, and a
+  start with those 35 corners on the walls no longer finds the point
+  that stays, so the field is refused. Laid again from its points, the
+  last place comes within reach and goes in a second round.
+
+### Measured on the six outlines (ALG-16)
+
+`cargo run --release -p mesh-algorithms --example mesh2d_cross_field`,
+400 wall points, against the blocks along the centre lines:
+
+| Outline | Fewest | Centre lines: nodes | blocks | time | Field: corners with lines | points in the flow | lines | time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| channel | 20 | 22 | 75 | 0.27 s | 21 | 1 | 45 | 1.1 s |
+| cylinder in a duct | 4 | 4 | 24 | 0.02 s | 4 | 0 | 8 | 3.2 s |
+| backward step | 0 | 4 | 12 | 0.06 s | 1 | 0 | 2 | 0.1 s |
+| airfoil | 2 | 11 | 18 | 0.16 s | 4 | 0 | 8 | 1.3 s |
+| plate with holes | 36 | 32 | 100 | 0.11 s | 36 | 0 | 72 | 0.7 s |
+| three-element wing | 6 | 92 | 28 | 1.1 s | 12 | 0 | 24 | 1.3 s |
+
+- **Cylinder**: four corners on the ring, two lines from each to the
+  walls of the duct, no point in the flow: the hand blocking round a
+  ring of wall layers, which is the O-grid.
+- **Plate with holes**: all 36 places are corners on the rings of the
+  holes (at once with 400 wall points, in two rounds with 350); 72
+  lines in place of 180.
+- **Channel**: the place of five blocks at the bend is a corner on the
+  inner wall; the point of three blocks stays in the flow beside the
+  last vane.
+- Step, airfoil and wing are as in part 3c.
+
+The places where the blocks of the field do not meet four at a time
+(corners with lines and points) are 22, 4, 1, 4, 36 and 12, against 22,
+4, 4, 11, 32 and 92 irregular nodes of the blocks along the centre
+lines. With 160 wall points the cylinder, the airfoil and the wing
+come out the same and the channel keeps its two points; the plate
+needs 300 or more (its field is refused with 160 and 240) and comes
+out the same with 300, 350 and 400.
+
+Outcome so far: on every outline but the plate the field now has no
+more irregular places than the centre lines, and far fewer on the
+airfoil and the wing. **The centre lines stay the layout that is
+proposed** until the lines are blocks with cells that can be measured.
+
+### What part 3d leaves open
+
+- **A point where three blocks meet close to a wall** stays in the
+  flow (the channel). It needs a rule of its own when the blocks are
+  made: moved off the wall by a cell, or its thin block joined to the
+  one beside it.
+- **The corner is a point of the loop**, up to half a cell from the
+  place the field has for it.
+- **The refinement is a Newton iteration to the nearest balance of the
+  points, not a descent.** From places pushed 5 % off, the points
+  beside a hole fall onto its wall on a coarse mesh; from 25 % off
+  they end half way to the corners of the square. A field is therefore
+  laid again only from the places it has, and the places it starts
+  from are those of its own start.
+- **The mesh of the field** is even: the plate with its narrow gaps
+  needs 300 wall points, and which roundings are tight (part 3c) still
+  follows it.
+- **The layout**, as before: lines side by side joined or ended on one
+  another, four-sided patches, blocks joined to the wall layers, the
+  cells measured, the pick.
+
+## Step 2, part 3e: the lines of the field close into four-sided patches
+
+Requirements section 4h, PL-19 (second part), ALG-16. After part 3d
+the field of every test outline has its corners and points and the
+lines that leave them, but the lines are no layout: traced to the wall,
+every line crosses every line of the other direction it meets, and
+where two corners almost face each other two lines run side by side.
+The faces between them are far more than a blocking needs, and many
+are thinner than a cell. This part makes the lines and the walls one
+graph whose faces have four corners (`mesh2d::patches`). No command
+changes, and the patches have no cells yet: counts that fit round
+every patch, the blocks on the wall layers and the measurement cell
+by cell against the centre lines are the next parts.
+
+### Method
+
+Two rules, both from the literature on quad layouts, and a graph.
+
+1. **A line that passes a corner or a singular point within half a
+   cell ends there** (`Options::reach`). Between it and the line that
+   leaves that place the other way, a block would have no room for a
+   cell; the line stands for that one, which is left out. This is the
+   freedom of Lyon, Campen & Kobbelt 2021: two singular places of a
+   layout that almost face each other may be put face to face, which
+   their T-mesh has as an edge of length zero. A cell is that of the
+   mesh the blocks are laid in (twice the size asked, from the size
+   field of the part), and the reach is never less than the two mesh
+   sizes within which the field cannot tell two places apart
+   (`block::propose::NEAR_WALL`). Three conditions keep the rule from
+   joining what does not belong together:
+   - the place is no further off the line than a third of the way the
+     line has come (`Options::bend`): the line is bent to its new end
+     over its whole length, by 18° at most;
+   - the place has a line that runs back beside the passing line all
+     the way to where that one starts, never further from it than twice
+     the reach. A line that only starts beside it and then turns away
+     (round a singular point between the two) is no partner: on the
+     channel that mistake left two faces without four corners;
+   - where several lines pass places, the closest pass goes first, and
+     a line that already stands for another is not left out for a
+     third.
+2. **A line stops where it meets a line that was there first**, all
+   lines growing from their places at the same speed: the motorcycle
+   graph of Eppstein, Goodrich, Kim & Tamstorf 2008, which Campen,
+   Bommes & Kobbelt 2015 use as the T-mesh of a field. The line that
+   was there first runs on. A line that stands for two (rule 1) grows
+   from both its ends; where it would be the later one, both lines run
+   on and cross, since each of its two halves stops there from its own
+   side.
+
+What is left is a planar graph: the singular points, the corners of
+the walls, the ends of lines on walls, the nodes where a line stopped
+and the crossings; its edges are the pieces of the lines and of the
+walls between them. The faces are walked with the section on the left;
+the faces beyond the outline and inside the bodies are left out. A
+face has a corner at every node on its way round but one kind: the
+node where another line stopped on the far side of the line the face
+runs along (a T: that node lies on a side of the face). A face of four
+corners is a **patch**. In a field every face without a singular
+point inside has four corners, so every face of a field traced without
+fault is a patch; a face that is none is listed, not hidden
+(`Patches::odd`).
+
+The lines are traced without the catching the trace of the section
+layout has (`cross_field::Catch`, part of `Field::separatrices_with`):
+that trace ends a line at any sharp corner it comes within one mesh
+size of and at a singular point within two, which is rule 1 without
+its conditions, and it ended a line whose first step left the section
+at its own corner. With it the channel had six faces that are no
+patches. The section layout of the sweeps keeps its catching
+(`Field::separatrices` is unchanged).
+
+Refused in words: a field without a line (a ring: one block would go
+all the way round), a line that does not end, a loop that no line or
+only one line reaches (the patch round it would have that line on two
+of its sides, the C-grid, which is not built), a body that no line
+links to the rest.
+
+Sources (papers only, no code read): D. Eppstein, M. T. Goodrich,
+E. Kim, R. Tamstorf, "Motorcycle graphs: canonical quad mesh
+partitioning", Computer Graphics Forum 27(5), 2008; M. Campen,
+D. Bommes, L. Kobbelt, "Quantized global parametrization", ACM Trans.
+Graph. 34(6), 2015; M. Lyon, M. Campen, L. Kobbelt, "Quad layouts via
+constrained T-mesh quantization", Computer Graphics Forum 40(2), 2021;
+and for the classical side, the partition by all lines traced to the
+wall: N. Kowalski, F. Ledoux, P. Frey, "A PDE based approach to
+multidomain partitioning and quadrilateral meshing", Proc. 21st
+International Meshing Roundtable, 2012; H. J. Fogg, C. G. Armstrong,
+T. T. Robinson, "Automatic generation of multiblock decompositions of
+surfaces", Int. J. Numer. Meth. Engng 101(13), 2015; R. Viertel,
+B. Osting, M. Staten, "Coarse quad layouts through robust
+simplification of cross field separatrix partitions", 2019 (arXiv
+1905.09097), who make that partition coarser afterwards.
+
+### Measured against the classical layout (ALG-16)
+
+The classical layout from a cross field is the partition by all its
+lines, each traced until it ends on a wall or at a singular point
+(Kowalski, Ledoux & Frey 2012 and Fogg, Armstrong & Robinson 2015 block
+a section that way; Viertel, Osting & Staten 2019 make it coarser
+afterwards). `patches::Options { stop: false, bend: 0.0, .. }` gives
+it, and each rule alone can be switched on.
+`cargo run --release -p mesh-algorithms --example mesh2d_cross_field`,
+400 wall points; faces, with those thinner than half a cell of the
+mesh there in brackets:
+
+| Outline | All lines to the wall | Rule 1 alone (a line ends at a place it passes) | Rule 2 alone (a line stops on the first) | Both rules |
+|---|---:|---:|---:|---:|
+| channel | 117 (44) | 98 (24) | 40 (0) | 40 (0) |
+| cylinder in a duct | 8 (0) | 8 (0) | 8 (0) | 8 (0) |
+| backward step | 3 (0) | 3 (0) | 3 (0) | 3 (0) |
+| airfoil | 8 (2) | 8 (2) | 8 (2) | 8 (2) |
+| plate with holes | 124 (43) | 75 (7) | 64 (4) | 56 (0) |
+| three-element wing | 23 (11) | 14 (8) | 10 (4) | 10 (4) |
+
+With all lines to the wall every face of the five first outlines has
+four corners, as the theory says, but more than a third of the faces
+of the channel and the plate are slivers. Stopping a line on the first
+one it meets takes them away where lines of the two directions cross
+(the channel); ending a line at a place it passes takes them away
+where two lines run side by side (between the holes of the plate).
+The plate needs both.
+
+What the two rules give, with the blocks along the centre lines beside
+it (inside the wall layers, from part 3d):
+
+| Outline | Centre lines: blocks | irregular nodes | Lines of the field | kept | ended at a place | stopped on a line | Patches | Faces that are none | Nodes on sides | Thin patches | Least corner | Widest corner | Time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| channel | 75 | 22 | 45 | 43 | 2 | 12 | 40 | 0 | 12 | 0 | 62° | 160° | 7 ms |
+| cylinder in a duct | 24 | 4 | 8 | 8 | 0 | 0 | 8 | 0 | 0 | 0 | 64° | 90° | 1 ms |
+| backward step | 12 | 4 | 2 | 2 | 0 | 0 | 3 | 0 | 0 | 0 | 90° | 90° | 1 ms |
+| airfoil | 18 | 11 | 8 | 8 | 0 | 0 | 8 | 0 | 0 | 2 | 85° | 90° | 2 ms |
+| plate with holes | 100 | 32 | 72 | 64 | 8 | 16 | 56 | 0 | 16 | 0 | 54° | 115° | 6 ms |
+| three-element wing | 28 | 92 | 24 | 23 | 1 | 3 | 8 | 2 | 3 | 4 | 81° | 100° | 6 ms |
+
+- **Five of the six outlines close into patches** that cover the
+  section exactly once (the areas of the patches add up to the area
+  inside the loops within 1e-9, every piece of a line has a patch on
+  either side). The patches are about half as many as the blocks along
+  the centre lines: 40 against 75 on the channel, 8 against 24 round
+  the cylinder, 3 against 12 on the step, 8 against 18 round the
+  airfoil, 56 against 100 on the plate.
+- **Cylinder**: the blocking drawn by hand: four patches on the ring,
+  four in the corners of the duct, no node on a side.
+- **Channel**: the lines from the ends of the vanes stop on one
+  another, 12 nodes on sides. Two lines are ended at the point where
+  three blocks meet, beside the last vane; its three patches then have
+  corners of 73°, 127° and 160° there in place of three of 120°. The
+  point keeps the place the field gave it; the cells will show whether
+  the smoothing of the nodes evens that out.
+- **Plate**: corners of 54° to 60° are those of three patches at a
+  corner put on the ring of a hole (a third of a half turn each).
+- **Airfoil**: the two thin patches are the strip behind the trailing
+  edge, as wide as the blunt end of its wall layers.
+- **Wing**: not a layout. The mesh of the field is even, a mesh size
+  is a tenth of the chord with 400 wall points, and the gaps between
+  the elements are narrower: lines end across a gap after one step and
+  two faces are left without four corners.
+
+Outcome: the two rules are kept, and the partition by all lines is not
+built as a layout (the switch stays for the benchmark). **The centre
+lines stay the layout that is proposed** until the patches have cells
+that can be measured.
+
+### What part 3e leaves open
+
+- **Counts of cells that fit round every patch**: a whole number of
+  cells on every edge, the same on the two sides of a patch that face
+  each other, with the nodes on the sides (the quantization of the
+  T-mesh, Campen 2015 and Lyon 2021). A strip thinner than a cell that
+  no rule took away, as behind the airfoil, gets one row of flat cells
+  or no row at all, which joins its two lines.
+- **The patches lie on the walls of the field**, where a rounding the
+  field does not resolve is a polygon corner and a small body a box.
+  As blocks they have to go back onto the loops the wall layers left,
+  and be joined to the layers with what the centre-line blocks use.
+- **The place of a point that lines were ended at** is the field's;
+  with two lines bent to it the corners there are uneven (the channel).
+- **A point where three blocks meet close to a wall** (part 3d) has
+  three patches now; whether the one at the wall has room for cells
+  is measured with the cells.
+- **The wing** needs a field mesh that is finer in the gaps than in
+  the far field; so does the rule for tight roundings (part 3c).
+- **The line a line is ended for** must run back beside it within
+  twice the reach all the way; where two lines run side by side for
+  long and further apart, both stay and the strip between them is a
+  row of patches.
+- **Not tested by a part**: the refusal of a body no line links to
+  the rest (tested on a graph made by hand), and of a loop that no
+  line or a single line reaches. By the index of the field a loop gets
+  lines from its own corners or from the points beside it, so no part
+  was found that has such a loop.
+- The measurement cell by cell against the centre lines, the pick
+  (`mesh2d.layout`, `alternatives` in `blocks.json`, the picture), the
+  guide and a recipe: the next parts.

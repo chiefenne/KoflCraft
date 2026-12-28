@@ -1,23 +1,36 @@
 //! The cross field as a second layout of the inside of a 2D part,
 //! measured against the blocks along the centre lines (PL-19, ALG-16;
-//! research/mesher-2d.md, step 2 part 3b).
+//! research/mesher-2d.md, step 2 parts 3b to 3e).
 //!
 //! Both get the same region: what the wall layers leave, at twice the
 //! size, with its corners (`block_quads::inside`). The field
 //! (`mesh2d::field::of`) takes every rounding it does not resolve as
-//! corners on the wall and gives the singular points a layout along it
-//! would have in the flow: the inner nodes where three or five blocks
-//! meet. Measured on the six test outlines: the fewest such nodes any quad
+//! corners on the wall, puts a place where five blocks meet onto the
+//! wall where a cell has no room between, and gives the singular points
+//! a layout along it would have in the flow: the inner nodes where three
+//! or five blocks meet. Measured on the six test outlines: the fewest such nodes any quad
 //! mesh has, the nodes and the blocks of the centre-line layout with the
 //! time of its whole mesh, and of the field the corners that send lines,
 //! the singular points with how many lie within three of its mesh sizes
 //! of a wall, the lines and its time. A field is refused when the points
 //! its start finds do not add up to what the corners and holes call for.
 //!
+//! A second table has what the lines of each field come to as patches
+//! (`mesh2d::patches`): the lines the field gave and those kept, the
+//! lines that ended at a corner or a point they passed within half a
+//! cell and those that stopped on a line that was there first, the
+//! patches of four corners and the faces that are none, the nodes on
+//! the sides of patches, the patches thinner than half a cell of the
+//! mesh there, and the least and the widest corner of a patch. A third
+//! table has the classical layout it is measured against, the
+//! partition by all lines traced to the wall, and each of the two rules
+//! alone: the faces, those that are no patches and the thin ones.
+//!
 //! Run: `cargo run --release -p mesh-algorithms --example mesh2d_cross_field [-- DIR] [points N]`
-//! The table goes to stdout; with DIR, a picture of every field there
-//! (`OUTLINE-field.svg`). `points N` sets the wall points of the field's
-//! triangulation (400).
+//! The tables go to stdout; with DIR, three pictures of every outline
+//! there (`OUTLINE-field.svg`, `OUTLINE-patches.svg` and, with all
+//! lines traced to the wall, `OUTLINE-all-lines.svg`). `points N` sets
+//! the wall points of the field's triangulation (400).
 //!
 //! `... --example mesh2d_cross_field -- theory` measures where the field
 //! puts the four points round a round hole in a wide square, against the
@@ -27,10 +40,29 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use mesh_algorithms::block::cross_field::{End, Field, Hole, Options, Start};
+use mesh_algorithms::mesh2d::patches::{self, Patches};
 use mesh_algorithms::mesh2d::{P2, block_quads, field};
 
 #[path = "../../../test-fixtures/outlines2d.rs"]
 mod outlines;
+
+/// The patches thinner than half a cell of the mesh at their middle.
+fn thin(found: &Patches, cell: &dyn Fn(P2) -> f64) -> usize {
+    found
+        .patches
+        .iter()
+        .filter(|patch| {
+            let c = found.corners(patch);
+            let middle = c.iter().fold([0.0, 0.0], |m, &n| {
+                [
+                    m[0] + 0.25 * found.nodes[n].at[0],
+                    m[1] + 0.25 * found.nodes[n].at[1],
+                ]
+            });
+            found.width(patch) < 0.5 * cell(middle)
+        })
+        .count()
+}
 
 /// The walls, the singular points and the lines that leave them.
 fn picture(field: &Field) -> String {
@@ -179,6 +211,8 @@ fn main() {
         "| Outline | Loops | Fewest | Centre lines: nodes | blocks | time | Field: corners with lines | points | within 3 mesh sizes of a wall | lines (open) | time |"
     );
     println!("|---|---:|---:|---:|---:|---:|---:|---|---:|---|---:|");
+    let mut patch_rows: Vec<String> = Vec::new();
+    let mut rule_rows: Vec<String> = Vec::new();
     for (name, outline, options) in outlines::cases() {
         let start = Instant::now();
         let blocks = block_quads::mesh(&outline, &options);
@@ -193,7 +227,7 @@ fn main() {
             ),
             Err(e) => format!("| refused: {} | |", e.message),
         };
-        let inside = match block_quads::inside(&outline, &options) {
+        let (inside, size) = match block_quads::inside_with_size(&outline, &options) {
             Ok(inside) => inside,
             Err(e) => {
                 println!("| {name} | | {centre} | | no inside: {} | | | |", e.message);
@@ -245,5 +279,85 @@ fn main() {
                 eprintln!("{file}: {e}");
             }
         }
+        if let Ok(f) = &made {
+            let start = Instant::now();
+            let row = match Patches::of(f, &|p| size.at(p), &patches::Options::default()) {
+                Ok(found) => {
+                    let thin = thin(&found, &|p| size.at(p));
+                    let (least, widest) = found
+                        .patches
+                        .iter()
+                        .flat_map(|patch| found.angles(patch, 2.0 * f.mesh_size()))
+                        .fold((f64::INFINITY, 0.0_f64), |(lo, hi), a| {
+                            (lo.min(a), hi.max(a))
+                        });
+                    if let Some(dir) = &dir {
+                        let file = format!("{dir}/{}-patches.svg", name.replace(' ', "-"));
+                        if let Err(e) = std::fs::write(&file, found.svg(1220.0)) {
+                            eprintln!("{file}: {e}");
+                        }
+                    }
+                    format!(
+                        "{} | {} | {} | {} | {} | {} | {} | {thin} | {:.0}° | {:.0}° | {:.0} ms",
+                        found.traced,
+                        found.lines,
+                        found.joined,
+                        found.stopped,
+                        found.patches.len(),
+                        found.odd.len(),
+                        found.tees(),
+                        least.to_degrees(),
+                        widest.to_degrees(),
+                        1e3 * start.elapsed().as_secs_f64()
+                    )
+                }
+                Err(e) => format!("refused: {e}"),
+            };
+            patch_rows.push(format!("| {name} | {row} |"));
+            // the classical layout and each rule alone
+            let mut row = format!("| {name} |");
+            for (bend, stop) in [(0.0, false), (0.0, true), (1.0 / 3.0, false)] {
+                let o = patches::Options {
+                    bend,
+                    stop,
+                    ..patches::Options::default()
+                };
+                let _ = match Patches::of(f, &|p| size.at(p), &o) {
+                    Ok(found) => {
+                        if let (Some(dir), false, false) = (&dir, bend > 0.0, stop) {
+                            let file = format!("{dir}/{}-all-lines.svg", name.replace(' ', "-"));
+                            if let Err(e) = std::fs::write(&file, found.svg(1220.0)) {
+                                eprintln!("{file}: {e}");
+                            }
+                        }
+                        write!(
+                            row,
+                            " {} | {} | {} |",
+                            found.patches.len() + found.odd.len(),
+                            found.odd.len(),
+                            thin(&found, &|p| size.at(p))
+                        )
+                    }
+                    Err(_) => write!(row, " refused | | |"),
+                };
+            }
+            rule_rows.push(row);
+        }
+    }
+    println!();
+    println!(
+        "| Outline | Lines of the field | kept | ended at a place they passed | stopped on a line | Patches | Faces that are none | Nodes on sides | Patches thinner than half a cell | Least corner | Widest corner | Time |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for row in patch_rows {
+        println!("{row}");
+    }
+    println!();
+    println!(
+        "| Outline | All lines to the wall: faces | none | thin | A line stops on the first only: faces | none | thin | A line ends at a place it passes only: faces | none | thin |"
+    );
+    println!("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|");
+    for row in rule_rows {
+        println!("{row}");
     }
 }

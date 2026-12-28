@@ -1412,6 +1412,20 @@ fn generate_run(
         None => (surface, patches),
     };
     lap("opening slab fields");
+    // the shortened wall was remeshed from the STL already and is remeshed
+    // again: what it is to enclose makes up for what the first one misses,
+    // or the two add up and only the finished mesh is found to miss too much
+    let shortened_aim = slab_setup
+        .as_ref()
+        .filter(|s| step.is_none() && !s.slabs.is_empty())
+        .map(|s| {
+            let cuts: Vec<usize> = s.slabs.iter().map(|x| x.potential.patch).collect();
+            measured(&surface, &patches).making_up(
+                &full_aim,
+                &measured(&s.wall, &s.wall_patches),
+                &cuts,
+            )
+        });
     // a wall without layers must be planar in each piece; only the cut of
     // an opening slab (inside the domain) may curve
     let cut_ids: Vec<usize> = slab_setup
@@ -1496,6 +1510,7 @@ fn generate_run(
                 swept: &swept_solids,
                 planned: &swept_plan,
             }),
+            shortened_aim,
         )?;
         lap("scaffold");
         let deviation = match &step {
@@ -2376,6 +2391,7 @@ fn opening_slabs(
         None,
         None,
         step,
+        None,
     )?;
     let tags: Vec<usize> = scaffold.boundary.iter().map(|&(_, t)| t).collect();
     let (wall, wall_patches) = duct::opening_slab::boundary_surface(
@@ -2384,11 +2400,8 @@ fn opening_slabs(
         &["walls".to_string()],
     )
     .map_err(|e| invalid(&format!("opening slab: {e}")))?;
-    let mut field = FieldScaffold::new(scaffold.points, scaffold.tetrahedra, &scaffold.boundary)
+    let field = FieldScaffold::new(scaffold.points, scaffold.tetrahedra, &scaffold.boundary)
         .map_err(|e| invalid(&format!("opening slab field: {e}")))?;
-    if step.is_some() {
-        field = field.stopping_crawls();
-    }
     let mut slabs = Vec::new();
     if openings.len() >= 2 {
         for &id in &openings {
@@ -2555,6 +2568,7 @@ pub(crate) fn mesh_surface(
         &spec,
         steps.iter().sum(),
         &[],
+        None,
         None,
         None,
         None,
@@ -3307,8 +3321,17 @@ pub fn cell_count(
     } else {
         plan.first_thickness * (plan.growth.powi(layers as i32) - 1.) / (plan.growth - 1.)
     };
-    let (scaffold, _, hex, _) =
-        load_scaffold(&surface, &patches, config, height, &[], None, None, None)?;
+    let (scaffold, _, hex, _) = load_scaffold(
+        &surface,
+        &patches,
+        config,
+        height,
+        &[],
+        None,
+        None,
+        None,
+        None,
+    )?;
     let walls = scaffold
         .boundary
         .iter()
@@ -3420,6 +3443,17 @@ impl WallMeasures {
             *out.areas.entry(duct::patch_index(tag)).or_insert(0.0) += area;
         }
         Ok(out)
+    }
+
+    /// These, plus what `wall` misses of `source`. The patches `moved` keep
+    /// their area.
+    fn making_up(mut self, source: &Self, wall: &Self, moved: &[usize]) -> Self {
+        self.volume += source.volume - wall.volume;
+        for (patch, a) in (self.areas.iter_mut()).filter(|x| !moved.contains(x.0)) {
+            let of = |m: &Self| m.areas.get(patch).copied().unwrap_or(0.0);
+            *a += of(source) - of(wall);
+        }
+        self
     }
 
     /// The largest relative difference of the volume and a patch area of
@@ -3575,6 +3609,7 @@ fn load_scaffold(
     )>,
     stored: Option<&crate::features::StoredMarks>,
     step: Option<ExactWall<'_>>,
+    whole: Option<WallMeasures>,
 ) -> Result<
     (
         duct::Scaffold,
@@ -3842,7 +3877,7 @@ fn load_scaffold(
     // what the wall is to enclose: the exact faces where they are the source
     let aim = match step {
         Some(x) if x.moved.is_empty() => x.exact.clone(),
-        _ => WallMeasures::of(source_v, source_t, source_group),
+        _ => whole.unwrap_or_else(|| WallMeasures::of(source_v, source_t, source_group)),
     };
     // the volume mesh is checked again, and its walls come out a little
     // different: the exact faces leave it that room
