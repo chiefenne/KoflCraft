@@ -47,7 +47,7 @@ the same input now give the same file.
 ### Export
 
 - **The Gmsh file of a mesh from an STL is right again.** Since STL files are read in millimetres (1.1.0), `mesh.msh` (`--gmsh`) of a polyhedral mesh mixed both units: its nodes were in metres, the points added inside the cells still in millimetres. FoehnCraft and other readers refused it or saw cells turned inside out. All points are in metres now. The mesh for FoehnCraft (`foehncraft.vtkhdf`) was never affected; with `--units m` the Gmsh file was not either.
-- **OpenFOAM export checked by OpenFOAM.** The acceptance run has OpenFOAM's own `checkMesh` read the `polyMesh` of every box fixture (`cargo m1 --require-openfoam`): each must end with `Mesh OK` and show the points, faces, cells, patches and volume of KoflCraft's summary. The export is still offered for box meshes only.
+- **OpenFOAM export checked by OpenFOAM.** The acceptance run has OpenFOAM's own `checkMesh` read the `polyMesh` of every box fixture (`cargo m1 --require-openfoam`): each must end with `Mesh OK`, or object to nothing but skewed faces (one small face of the roughest box, 4.4 where the limit is 4), and show the points, faces, cells, patches and volume of KoflCraft's summary. The export is still offered for box meshes only.
 
 ### Docs
 
