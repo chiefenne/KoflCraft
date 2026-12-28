@@ -14,10 +14,10 @@
 //! stay as the layers left them and the triangles join them node to node.
 
 use std::cmp::{Ordering, Reverse};
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use super::layers::Layered;
-use super::size::{SizeField, inside_polygon};
+use super::size::SizeField;
 use super::{CellKind, Mesh2, Options, P2, Refusal, add, cross, dist, dot, left, scale, sub, unit};
 use crate::planar::{CORNERS, Cdt, NONE, Refused, circumcircle, orient};
 
@@ -301,68 +301,120 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
         ..
     } = layered;
     let mut kinds = vec![CellKind::Layer; cells.len()];
-    let mut min = [f64::INFINITY; 2];
-    let mut max = [f64::NEG_INFINITY; 2];
-    for ring in &core {
-        for &v in ring {
-            for k in 0..2 {
-                min[k] = min[k].min(nodes[v][k]);
-                max[k] = max[k].max(nodes[v][k]);
-            }
-        }
-    }
     if core.iter().all(|r| r.len() < 3) {
         return Err(Refusal::new(
             "nothing is left to fill inside the layers",
             None,
         ));
     }
+    let mut front = Vec::new();
+    for ring in &core {
+        let n = ring.len();
+        for i in 0..n {
+            front.push([ring[i], ring[(i + 1) % n]]);
+        }
+    }
+    let first_free = nodes.len();
+    for triangle in triangles(&mut nodes, &front, field, options)? {
+        cells.push(triangle.to_vec());
+        kinds.push(CellKind::Fill);
+    }
+    Ok(Mesh2 {
+        nodes,
+        cells,
+        kinds,
+        boundary,
+        free_from: first_free,
+        squeezed,
+        corners,
+    })
+}
+
+/// Whether p lies inside the edges of closed loops (even-odd rule).
+fn inside_edges(edges: &[[P2; 2]], p: P2) -> bool {
+    let mut inside = false;
+    for [a, b] in edges {
+        if (a[1] > p[1]) != (b[1] > p[1]) {
+            let x = a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+            if x > p[0] {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+/// Fill what the edges of `front` enclose with triangles of the sizes of
+/// `field`: the edges are kept as edges of the triangles, the new nodes
+/// are added to `nodes`. The edges form closed loops, each node the start
+/// of an edge; a point is inside when it lies within an odd number of
+/// them.
+pub(crate) fn triangles(
+    nodes: &mut Vec<P2>,
+    front: &[[usize; 2]],
+    field: &SizeField,
+    options: &Options,
+) -> Result<Vec<[usize; 3]>, Refusal> {
+    let mut min = [f64::INFINITY; 2];
+    let mut max = [f64::NEG_INFINITY; 2];
+    for edge in front {
+        for &v in edge {
+            for k in 0..2 {
+                min[k] = min[k].min(nodes[v][k]);
+                max[k] = max[k].max(nodes[v][k]);
+            }
+        }
+    }
+    if front.len() < 3 {
+        return Err(Refusal::new("nothing is left to fill", None));
+    }
     let mut cdt = Cdt::new(min, max);
     // the node of the mesh at each vertex of the triangulation
     let mut node_of: Vec<usize> = vec![NONE; CORNERS];
-    let mut vertex_of: Vec<Vec<usize>> = Vec::new();
-    for ring in &core {
-        let mut ids = Vec::with_capacity(ring.len());
-        for &v in ring {
-            let id = match cdt.insert(nodes[v]) {
-                Ok(id) => {
-                    node_of.push(v);
-                    id
-                }
-                Err(Refused::Duplicate(id)) => {
-                    return Err(Refusal::new(
-                        "two nodes of the boundary of the inside fall on one point: the layers of two walls touch there",
-                        Some(cdt.points[id]),
-                    ));
-                }
-                Err(_) => {
-                    return Err(Refusal::new(
-                        "a node of the boundary could not be placed",
-                        Some(nodes[v]),
-                    ));
-                }
-            };
-            ids.push(id);
+    let mut vertex_of: HashMap<usize, usize> = HashMap::new();
+    for &[v, _] in front {
+        if vertex_of.contains_key(&v) {
+            continue;
         }
-        vertex_of.push(ids);
+        let id = match cdt.insert(nodes[v]) {
+            Ok(id) => {
+                node_of.push(v);
+                id
+            }
+            Err(Refused::Duplicate(id)) => {
+                return Err(Refusal::new(
+                    "two nodes of the boundary of the inside fall on one point: the layers of two walls touch there",
+                    Some(cdt.points[id]),
+                ));
+            }
+            Err(_) => {
+                return Err(Refusal::new(
+                    "a node of the boundary could not be placed",
+                    Some(nodes[v]),
+                ));
+            }
+        };
+        vertex_of.insert(v, id);
     }
-    for ids in &vertex_of {
-        let n = ids.len();
-        for i in 0..n {
-            cdt.constrain(ids[i], ids[(i + 1) % n]).map_err(|e| {
-                Refusal::new(
-                    format!("the boundary of the inside could not be kept as edges of the triangles ({e})"),
-                    Some(cdt.points[ids[i]]),
-                )
-            })?;
-        }
+    for &[a, b] in front {
+        let (Some(&from), Some(&to)) = (vertex_of.get(&a), vertex_of.get(&b)) else {
+            return Err(Refusal::new(
+                "the boundary of the inside is not closed",
+                Some(nodes[b]),
+            ));
+        };
+        cdt.constrain(from, to).map_err(|e| {
+            Refusal::new(
+                format!(
+                    "the boundary of the inside could not be kept as edges of the triangles ({e})"
+                ),
+                Some(cdt.points[from]),
+            )
+        })?;
     }
     cdt.make_delaunay();
     let regions = cdt.label_regions();
-    let polygons: Vec<Vec<P2>> = core
-        .iter()
-        .map(|r| r.iter().map(|&v| nodes[v]).collect())
-        .collect();
+    let edges: Vec<[P2; 2]> = front.iter().map(|e| e.map(|v| nodes[v])).collect();
     let mut inside = vec![false; regions];
     let mut seen = vec![false; regions];
     for t in 0..cdt.tris.len() {
@@ -374,12 +426,7 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
         let [a, b, c] = cdt.tris[t].map(|v| cdt.points[v]);
         let centre = scale(add(add(a, b), c), 1.0 / 3.0);
         // in the material: inside an odd number of the loops
-        inside[r] = polygons
-            .iter()
-            .filter(|p| inside_polygon(p, centre))
-            .count()
-            % 2
-            == 1;
+        inside[r] = inside_edges(&edges, centre);
     }
     let free_from = cdt.points.len();
     let mut fill = Fill {
@@ -403,11 +450,11 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
     }
     let cdt = &fill.cdt;
     node_of.resize(cdt.points.len(), NONE);
-    let first_free = nodes.len();
     for v in free_from..cdt.points.len() {
         node_of[v] = nodes.len();
         nodes.push(cdt.points[v]);
     }
+    let mut out = Vec::new();
     for (t, corners) in cdt.tris.iter().enumerate() {
         if fill.is_inside(t) {
             let tri = corners.map(|v| node_of[v]);
@@ -417,17 +464,100 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
                     None,
                 ));
             }
-            cells.push(tri.to_vec());
-            kinds.push(CellKind::Fill);
+            out.push(tri);
         }
     }
-    Ok(Mesh2 {
-        nodes,
-        cells,
-        kinds,
-        boundary,
-        free_from: first_free,
-        squeezed,
-        corners,
-    })
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::Placement;
+    use super::super::size::{SizeOptions, inside_polygon};
+    use super::*;
+
+    /// Keep: what closed chains of edges enclose is filled with triangles
+    /// that keep every edge (PL-17: the place where a block fails is
+    /// filled between the blocks that stay): an L and a square beside it,
+    /// their edges given in no order, are covered exactly; every given
+    /// edge is the side of one triangle that lies on its left, every other
+    /// side has a triangle on either side, and the nodes that were there
+    /// stay, the new ones come after them. A fill that took the hull of
+    /// its nodes for the inside (the notch of the L, the gap between the
+    /// two) or that numbered its nodes anew breaks it; the fill of a whole
+    /// inside is given its rings in order and has no notch between two
+    /// chains.
+    #[test]
+    fn what_chains_of_edges_enclose_is_filled_and_the_edges_kept() {
+        // two nodes that are not part of the chains, then the L (2 x 2
+        // less its upper right square) and the square, counter-clockwise
+        let l = [
+            [0.0, 0.0],
+            [1.0, 0.0],
+            [2.0, 0.0],
+            [2.0, 1.0],
+            [1.0, 1.0],
+            [1.0, 2.0],
+            [0.0, 2.0],
+            [0.0, 1.0],
+        ];
+        let square = [[4.0, 0.0], [5.0, 0.0], [5.0, 1.0], [4.0, 1.0]];
+        let mut nodes: Vec<P2> = vec![[-3.0, 7.0], [9.0, -2.0]];
+        nodes.extend(l);
+        nodes.extend(square);
+        let given = nodes.clone();
+        let mut front: Vec<[usize; 2]> = Vec::new();
+        for k in 0..8 {
+            // the edges of the two chains in turn
+            front.push([2 + k, 2 + (k + 1) % 8]);
+            if k < 4 {
+                front.push([10 + k, 10 + (k + 1) % 4]);
+            }
+        }
+        let options = Options {
+            size: SizeOptions {
+                max: 1.0,
+                min: 0.1,
+                per_circle: 32.0,
+                across_gap: 8.0,
+                growth: 1.2,
+                zones: Vec::new(),
+            },
+            layers: Vec::new(),
+            fan_above: 1.0,
+            smoothing: 3,
+            placement: Placement::Frontal,
+        };
+        let triangles =
+            triangles(&mut nodes, &front, &SizeField::uniform(1.0), &options).expect("a fill");
+        assert_eq!(&nodes[..given.len()], &given[..]);
+        let mut sides: HashMap<(usize, usize), usize> = HashMap::new();
+        let mut area = 0.0;
+        for t in &triangles {
+            let [a, b, c] = t.map(|v| nodes[v]);
+            let twice = cross(sub(b, a), sub(c, a));
+            assert!(twice > 0.0, "{t:?} is not counter-clockwise");
+            area += 0.5 * twice;
+            let centre = [(a[0] + b[0] + c[0]) / 3.0, (a[1] + b[1] + c[1]) / 3.0];
+            assert!(
+                inside_polygon(&l, centre) || inside_polygon(&square, centre),
+                "a triangle at {centre:?}"
+            );
+            for k in 0..3 {
+                *sides.entry((t[k], t[(k + 1) % 3])).or_insert(0) += 1;
+            }
+        }
+        assert!((area - 4.0).abs() < 1e-9, "area {area}");
+        for &[a, b] in &front {
+            assert_eq!(sides.get(&(a, b)), Some(&1), "edge {a} to {b}");
+            assert_eq!(sides.get(&(b, a)), None, "edge {a} to {b}");
+        }
+        for (&(a, b), &count) in &sides {
+            assert_eq!(count, 1, "side {a} to {b}");
+            assert!(
+                front.contains(&[a, b]) || sides.contains_key(&(b, a)),
+                "side {a} to {b} has no triangle across"
+            );
+        }
+    }
 }

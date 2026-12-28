@@ -9,9 +9,33 @@ const COLOURS: [&str; 8] = [
     "#1f2933", "#d9480f", "#1971c2", "#2f9e44", "#9c36b5", "#e8590c", "#0c8599", "#c2255c",
 ];
 
+/// The tint of the cells that are set apart, and what the picture says
+/// of them.
+const APART: &str = "#ffd8a8";
+
 /// The mesh, at most `width` pixels wide. `names` label the boundaries;
 /// `window` cuts out a part (min, max).
 pub fn svg(mesh: &Mesh2, names: &[String], width: f64, window: Option<(P2, P2)>) -> String {
+    svg_with(mesh, names, width, window, &[], "")
+}
+
+/// [`svg`] with the cells numbered in `apart` in a tint of their own and
+/// `label` beside the names as what they are: the free quads in a mesh of
+/// blocks (PL-17).
+pub fn svg_with(
+    mesh: &Mesh2,
+    names: &[String],
+    width: f64,
+    window: Option<(P2, P2)>,
+    apart: &[usize],
+    label: &str,
+) -> String {
+    let mut set_apart = vec![false; mesh.cells.len()];
+    for &cell in apart {
+        if let Some(mark) = set_apart.get_mut(cell) {
+            *mark = true;
+        }
+    }
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
     for p in &mesh.nodes {
@@ -26,7 +50,8 @@ pub fn svg(mesh: &Mesh2, names: &[String], width: f64, window: Option<(P2, P2)>)
     }
     let span = [(max[0] - min[0]).max(1e-300), (max[1] - min[1]).max(1e-300)];
     let s = (width - 20.0) / span[0];
-    let height = span[1] * s + 20.0 + 18.0 * names.len().div_ceil(3) as f64 + 6.0;
+    let entries = names.len() + usize::from(!apart.is_empty());
+    let height = span[1] * s + 20.0 + 18.0 * entries.div_ceil(3) as f64 + 6.0;
     let at = |p: P2| (10.0 + (p[0] - min[0]) * s, 10.0 + (max[1] - p[1]) * s);
     let mut out = String::new();
     let _ = writeln!(
@@ -35,13 +60,21 @@ pub fn svg(mesh: &Mesh2, names: &[String], width: f64, window: Option<(P2, P2)>)
     );
     let _ = writeln!(out, r#"<rect width="100%" height="100%" fill="white"/>"#);
     let seen = |p: P2| p[0] >= min[0] && p[0] <= max[0] && p[1] >= min[1] && p[1] <= max[1];
-    for (kind, fill) in [(CellKind::Fill, "#f1f3f5"), (CellKind::Layer, "#d0ebff")] {
+    for (kind, fill, tinted) in [
+        (CellKind::Fill, "#f1f3f5", false),
+        (CellKind::Layer, "#d0ebff", false),
+        (CellKind::Fill, APART, true),
+    ] {
+        if tinted && apart.is_empty() {
+            continue;
+        }
         let _ = write!(
             out,
             r##"<path fill="{fill}" stroke="#495057" stroke-width="0.35" stroke-linejoin="round" d=""##
         );
-        for (cell, k) in mesh.cells.iter().zip(&mesh.kinds) {
-            if *k != kind || !cell.iter().any(|&v| seen(mesh.nodes[v])) {
+        for ((cell, k), &mark) in mesh.cells.iter().zip(&mesh.kinds).zip(&set_apart) {
+            if (*k != kind && !mark) || mark != tinted || !cell.iter().any(|&v| seen(mesh.nodes[v]))
+            {
                 continue;
             }
             for (i, &v) in cell.iter().enumerate() {
@@ -85,6 +118,18 @@ pub fn svg(mesh: &Mesh2, names: &[String], width: f64, window: Option<(P2, P2)>)
             y - 6.0,
             x + 28.0,
             name.replace('&', "&amp;").replace('<', "&lt;")
+        );
+    }
+    if !apart.is_empty() {
+        let (column, row) = (names.len() % 3, names.len() / 3);
+        let x = 10.0 + column as f64 * (width - 20.0) / 3.0;
+        let y = span[1] * s + 28.0 + 18.0 * row as f64;
+        let _ = writeln!(
+            out,
+            r##"<rect x="{x:.0}" y="{:.0}" width="22" height="10" fill="{APART}" stroke="#495057" stroke-width="0.35"/><text x="{:.0}" y="{y:.0}" font-family="sans-serif" font-size="12" fill="#1f2933">{}</text>"##,
+            y - 9.0,
+            x + 28.0,
+            escaped(label)
         );
     }
     out.push_str("</svg>\n");

@@ -29,15 +29,36 @@ pub const MESH2D_ALGORITHM: &str = "mesh2d_layers_frontal_delaunay_v1";
 pub const MESH2D_QUADS_ALGORITHM: &str = "mesh2d_layers_free_quads_v1";
 /// The same for quads only, the inside in blocks along its centre lines.
 pub const MESH2D_BLOCK_QUADS_ALGORITHM: &str = "mesh2d_layers_centre_line_blocks_v1";
+/// The same for quads only, the inside in blocks with free quads in the
+/// places where the blocks fail.
+pub const MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM: &str =
+    "mesh2d_layers_centre_line_blocks_free_quads_v1";
+
+/// What the picture and the report call the free quads in a mesh of
+/// blocks.
+const FREE_IN_BLOCKS: &str = "free quads where the blocks fail";
 
 /// The name of the method a mesh was made with: `made` is what the quads
 /// were made of, none for a mesh of triangles.
 pub fn algorithm(made: Option<&quads::Report>) -> &'static str {
     match made {
         None => MESH2D_ALGORITHM,
+        Some(made) if made.blocks.is_some() && !made.regions.is_empty() => {
+            MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM
+        }
         Some(made) if made.blocks.is_some() => MESH2D_BLOCK_QUADS_ALGORITHM,
         Some(_) => MESH2D_QUADS_ALGORITHM,
     }
+}
+
+/// The cells of the free quads in a mesh of blocks.
+fn free_in_blocks(made: Option<&quads::Report>) -> Vec<usize> {
+    made.map_or_else(Vec::new, |m| {
+        m.regions
+            .iter()
+            .flat_map(|r| r.cells.iter().copied())
+            .collect()
+    })
 }
 
 /// Smoothing passes over the triangles; more change nothing.
@@ -355,6 +376,26 @@ pub fn report(
             "the inside has free quads, not blocks: {why}. The blocks were tried first (mesh2d.quads = \"free\" asks for free quads at once)"
         ));
     }
+    if let Some(m) = made
+        && let Some(first) = m.regions.first()
+    {
+        let share: f64 = m.regions.iter().map(|r| r.share).sum();
+        notes.push(format!(
+            "the inside is meshed in blocks but for {} with free quads, {:.1} % of the area (see quads.free_quads and the tinted cells in mesh.svg): {}{}",
+            if m.regions.len() == 1 {
+                "1 place".to_owned()
+            } else {
+                format!("{} places", m.regions.len())
+            },
+            100.0 * share,
+            first.why,
+            if m.regions.len() == 1 {
+                ""
+            } else {
+                ", the largest of them"
+            }
+        ));
+    }
     if let Some(blocks) = made.and_then(|m| m.blocks.as_ref())
         && !blocks.flagged.is_empty()
     {
@@ -367,7 +408,11 @@ pub fn report(
     }
     let quads = made.map(|m| {
         json!({
-            "method": if m.blocks.is_some() { "blocks" } else { "free quads" },
+            "method": match (&m.blocks, m.regions.is_empty()) {
+                (Some(_), true) => "blocks",
+                (Some(_), false) => "blocks and free quads",
+                (None, _) => "free quads",
+            },
             "blocks": m.blocks.as_ref().map(|b| json!({
                 "count": b.blocks,
                 "stretches": {
@@ -379,6 +424,25 @@ pub fn report(
                     "at": f.at,
                     "least_scaled_jacobian": f.least,
                     "cells": f.cells,
+                })).collect::<Vec<_>>(),
+            })),
+            "free_quads": (!m.regions.is_empty()).then(|| json!({
+                "share_of_area": m.regions.iter().map(|r| r.share).sum::<f64>(),
+                "cells": m.regions.iter().map(|r| r.cells.len()).sum::<usize>(),
+                "regions": m.regions.iter().map(|r| json!({
+                    "why": r.why.message,
+                    "at": r.why.at,
+                    "also": r.also.iter().map(|w| json!({
+                        "why": w.message,
+                        "at": w.at,
+                    })).collect::<Vec<_>>(),
+                    "stretches_taken_out": r.stretches,
+                    "cells": r.cells.len(),
+                    "area": r.area,
+                    "share_of_area": r.share,
+                    "least_scaled_jacobian": r.least,
+                    "from": r.min,
+                    "to": r.max,
                 })).collect::<Vec<_>>(),
             })),
             "backup": m.backup.as_ref().map(|why| json!({
@@ -502,7 +566,14 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
         solid.scale(section.units.metres());
     }
     let names: Vec<String> = section.boundaries.iter().map(|b| b.name.clone()).collect();
-    let picture = mesh_algorithms::mesh2d::svg::svg(&flat, &names, 1600.0, None);
+    let picture = mesh_algorithms::mesh2d::svg::svg_with(
+        &flat,
+        &names,
+        1600.0,
+        None,
+        &free_in_blocks(made.as_ref()),
+        FREE_IN_BLOCKS,
+    );
     let fail = crate::handoff::stream_error;
     let serial = |e: serde_json::Error| EngineError::new(ErrorCode::SerializationFailed, e);
     let json_report = serde_json::to_vec_pretty(&report).map_err(serial)?;

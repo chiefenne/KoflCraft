@@ -929,6 +929,139 @@ fn the_report_names_the_quads_that_were_really_made() {
     assert!(serde_json::from_str::<MeshSettings>(r#"{"mesh2d": {"quads": "tiles"}}"#).is_err());
 }
 
+/// A slot of 3 x 1 that ends in a half circle, 0.2 thick, as triangles.
+fn slot_with_a_rounded_end() -> Section {
+    let mut polygon = vec![[0.0, 0.0], [3.0, 0.0]];
+    for k in 1..48 {
+        let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * k as f64 / 48.0;
+        polygon.push([3.0 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]);
+    }
+    polygon.extend([[3.0, 1.0], [0.0, 1.0]]);
+    let (points, triangles) = pushed(&polygon, &AXES, [0.0; 3], 0.2, 1.0);
+    section_of(&stl(&points, &triangles), Units::Metres)
+}
+
+/// Keep: a mesh of blocks with free quads in a place says so everywhere
+/// it speaks of the method (PL-17: the report names the places and the
+/// share of the area). The rounded end of a slot has no blocks: the
+/// report calls the method "blocks and free quads" under a name of its
+/// own for the evidence, lists the place under `quads.free_quads` with
+/// the reason, where it is, its cells and its share of the area, says it
+/// in a note, and the picture has these cells in a tint with a line that
+/// says what they are; the channel, all in blocks, has none of this. A
+/// report that called this mesh "blocks" would pass free quads off as
+/// blocks, and a list that was left out would leave the engineer looking
+/// for them in the picture; the tests of the core see the regions but
+/// never the report, the note or the picture.
+#[test]
+fn the_report_names_the_places_with_free_quads_in_a_block_mesh() {
+    let quads = settings(r#"{"mesh2d": {"cells": "quads"}}"#);
+    let section = slot_with_a_rounded_end();
+    let p = plan(&section, &quads, Some(Level::Coarse)).unwrap();
+    let (m, q, made) = build::mesh_reported(&section, &p).unwrap();
+    let made = made.expect("what the quads were made of");
+    assert_eq!((q.triangles, q.quads), (0, m.cells.len()));
+    assert!(made.blocks.is_some() && made.backup.is_none(), "{made:?}");
+    assert_eq!(made.regions.len(), 1, "{:?}", made.regions);
+    assert_eq!(
+        build::algorithm(Some(&made)),
+        build::MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM
+    );
+    let report = build::report(&section, &p, &m, &q, m.cells.len(), Some(&made));
+    assert_eq!(
+        report["algorithm"],
+        build::MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM
+    );
+    assert_eq!(report["quads"]["method"], "blocks and free quads");
+    assert!(report["quads"]["backup"].is_null());
+    assert!(report["quads"]["blocks"]["count"].as_u64().unwrap() >= 3);
+    let free = &report["quads"]["free_quads"];
+    let regions = free["regions"].as_array().expect("the places");
+    assert_eq!(regions.len(), 1);
+    let end = &regions[0];
+    assert!(
+        end["why"].as_str().unwrap().contains("rounded end"),
+        "{end}"
+    );
+    let at = [
+        end["at"][0].as_f64().unwrap(),
+        end["at"][1].as_f64().unwrap(),
+    ];
+    assert!(dist(at, [3.0, 0.5]) < 0.05, "{at:?}");
+    assert!(end["from"][0].as_f64().unwrap() > 2.8, "{end}");
+    assert!(end["to"][0].as_f64().unwrap() <= 3.5 + 1e-9, "{end}");
+    let cells = end["cells"].as_u64().unwrap();
+    assert_eq!(cells as usize, made.regions[0].cells.len());
+    assert_eq!(free["cells"], cells);
+    let share = end["share_of_area"].as_f64().unwrap();
+    assert!(share > 0.02 && share < 0.15, "{share}");
+    assert_eq!(free["share_of_area"], share);
+    let area = end["area"].as_f64().unwrap();
+    assert!((area - share * q.area).abs() < 1e-9 * q.area);
+    assert!(
+        end["least_scaled_jacobian"].as_f64().unwrap() >= 0.4,
+        "{end}"
+    );
+    assert_eq!(end["stretches_taken_out"], 0);
+    assert_eq!(end["also"], serde_json::json!([]));
+    let notes: Vec<&str> = report["notes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|n| n.as_str())
+        .filter(|n| n.contains("free quads"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("1 place")
+            && notes[0].contains("rounded end")
+            && notes[0].contains("quads.free_quads"),
+        "{notes:?}"
+    );
+
+    // written: the picture has the free quads in a tint of their own
+    let dir = std::env::temp_dir().join(format!("kofl-2d-free-quads-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let written = build::generate(
+        &section,
+        &p,
+        &build::Output {
+            handoff: mesh_engine::handoff::HandoffFormat::Vtu,
+            paraview: false,
+            gmsh: false,
+            dir: &mesh_engine::MeshDirectory::open(&dir).unwrap(),
+            name: std::ffi::OsStr::new("slot"),
+        },
+    )
+    .unwrap();
+    assert_eq!(written.report["quads"]["method"], "blocks and free quads");
+    let picture = std::fs::read_to_string(dir.join("slot/mesh.svg")).unwrap();
+    let evidence = std::fs::read_to_string(dir.join("slot/mesh-evidence.json")).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(picture.contains("free quads where the blocks fail"));
+    // the cells and the entry that says what the tint is
+    assert_eq!(picture.matches(r##"fill="#ffd8a8""##).count(), 2);
+    assert!(evidence.contains(build::MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM));
+
+    // all in blocks: no list, no note, no tint
+    let section = channel();
+    let p = plan(&section, &quads, Some(Level::Coarse)).unwrap();
+    let (m, q, made) = build::mesh_reported(&section, &p).unwrap();
+    let made = made.unwrap();
+    assert!(made.regions.is_empty());
+    let report = build::report(&section, &p, &m, &q, m.cells.len(), Some(&made));
+    assert_eq!(report["quads"]["method"], "blocks");
+    assert!(report["quads"]["free_quads"].is_null());
+    assert!(
+        !report["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n.as_str().unwrap().contains("free quads"))
+    );
+}
+
 /// Keep: the names can be changed by hand and the section stays whole
 /// (PL-07, PL-08, PL-25): rename, another role, moving, join, split by
 /// connected stretches and picking one edge each leave every edge in

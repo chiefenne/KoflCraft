@@ -93,9 +93,10 @@ mesh2d.extrude says otherwise). The answer says so; `--dimension 3d`
 meshes the part in 3D, `--dimension 2d` the section of a thicker part.
 `--cells quads` makes quads only in a 2D part: quad layers at the walls
 and blocks along the centre lines of the rest, hexahedra over the
-thickness; free quads where the blocks cannot be made, and the report
-says why (the key mesh2d.quads set to free in the settings asks for
-free quads at once).
+thickness. A place where a block fails gets free quads between the
+blocks that stay; the report lists these places with the reason and
+mesh.svg shows them in orange (the key mesh2d.quads set to free in the
+settings asks for free quads everywhere).
 The names of the boundaries are proposed (inlet, outlet, walls, vane_1
 ...); `kofl section propose` writes them as a section file with a
 picture to look at first, `kofl section set` renames them, sets roles

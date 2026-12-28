@@ -22,19 +22,30 @@
 //!
 //! The split leaves quads only, whatever the blocks and the fans are made
 //! of: a quad gives four, the triangle at the tip of a fan three. Every
-//! cell of the result is measured. When the blocks cannot be made, cannot
-//! be joined or leave a cell below the limit of [`quality::KEPT`], the
-//! mesh of free quads is returned and the report says why and where.
+//! cell of the result is measured.
+//!
+//! The blocks are tried stretch by stretch of the centre lines (PL-17,
+//! PL-21). Blocks that are laid with folded cells are untangled first
+//! ([`relax::untangle`]) and stay when they come out good. A stretch that
+//! cannot be built, cannot be joined to the layers or leaves a cell
+//! below the limit of [`quality::KEPT`] is taken out, and what the blocks
+//! leave open is filled with free quads: triangles at twice the size,
+//! joined in pairs and split with all other cells, so they meet the
+//! blocks and the layers node to node. The report lists these places
+//! with the reason, the cells and the share of the area
+//! ([`Report::regions`]). Only when no block can be kept is the mesh of
+//! free quads returned for the whole inside ([`Report::backup`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
-use super::blocks::{Grid, Kind, Layout};
+use super::blocks::{Grid, Kind, Layout, Left};
 use super::centreline::{Axis, Marks, Options as AxisOptions};
 use super::layers::{Layered, Piece, Strip};
-use super::quads::{self, Blocks, Flagged, Paired, Pairing, Report};
+use super::quads::{self, Blocks, Flagged, Pairing, Region, Report};
+use super::size::SizeField;
 use super::{
     BoundaryEdge, CellKind, Loop, Mesh2, Options, Outline, P2, Refusal, add, cross, dist, dot,
-    norm, outline, quality, relax, scale, sub,
+    fill, norm, outline, quality, relax, scale, sub,
 };
 
 /// A wall node of the blocks this close to a node they must have, in
@@ -198,6 +209,8 @@ struct Column {
     /// The wall nodes of the blocks between its top and the top of the
     /// next column, when the two are neighbours in a fan.
     extra: Vec<usize>,
+    /// The wall node it stands under.
+    wall: usize,
 }
 
 /// The mesh at twice the size: the layers with their columns under the
@@ -211,6 +224,29 @@ struct Joined {
     /// The stretch of the blocks each cell belongs to, none for a cell of
     /// the layers.
     stretch: Vec<Option<usize>>,
+    /// For every cell of the layers: the wall nodes its two columns stand
+    /// under.
+    under: Vec<[usize; 2]>,
+}
+
+/// Why the layers and the blocks cannot be joined, and the wall nodes of
+/// the blocks where: the stretches that have them are the ones to take
+/// out. Without a node the blocks are not to blame.
+struct Failure {
+    why: Refusal,
+    nodes: Vec<usize>,
+    /// The stretch of a cell of the blocks that is to blame itself.
+    stretch: Option<usize>,
+}
+
+impl Failure {
+    fn at(message: &str, at: Option<P2>, nodes: &[usize]) -> Self {
+        Self {
+            why: Refusal::new(message, at),
+            nodes: nodes.to_vec(),
+            stretch: None,
+        }
+    }
 }
 
 /// The parameter where the piece of wall between two columns ends on the
@@ -297,14 +333,16 @@ fn piece_between(
 /// Join the layers and the blocks of the inside, node to node.
 ///
 /// `grid` is on the loops `layered.core`; `size` is the size the blocks
-/// were made with.
+/// were made with. The blocks need not cover the inside: where no block
+/// lies on a piece of a loop, the nodes of the loop stay as the layer
+/// builder set them, each with its column.
 fn join(
     layered: &Layered,
     core: &Core,
     loops: &[Loop],
     grid: &Grid,
     size: &dyn Fn(P2) -> f64,
-) -> Result<Joined, Refusal> {
+) -> Result<Joined, Failure> {
     let rings: Vec<Vec<P2>> = layered
         .core
         .iter()
@@ -333,7 +371,7 @@ fn join(
 
     // every wall node of the blocks on its segment
     let mut places: Vec<Place> = Vec::with_capacity(grid.free_from);
-    for &p in &grid.nodes[..grid.free_from] {
+    for (w, &p) in grid.nodes[..grid.free_from].iter().enumerate() {
         let mut best: Option<(f64, Place)> = None;
         'rings: for (r, ring) in rings.iter().enumerate() {
             let n = ring.len();
@@ -363,12 +401,13 @@ fn join(
             }
         }
         let Some((d, mut place)) = best else {
-            return Err(Refusal::new("the inside has no boundary", Some(p)));
+            return Err(Failure::at("the inside has no boundary", Some(p), &[]));
         };
         if d > 1e-7 * scale_of {
-            return Err(Refusal::new(
+            return Err(Failure::at(
                 "a wall node of the blocks is not on the boundary of the inside",
                 Some(p),
+                &[w],
             ));
         }
         let n = rings[place.ring].len();
@@ -386,14 +425,63 @@ fn join(
         a[place.at] + place.share * (a[place.at + 1] - a[place.at])
     };
 
-    // the nodes the blocks must have: one there, or one close by that is
-    // moved there
+    // The pieces of the loops that a block lies on: from one wall node of
+    // a block to the next. The nodes of a loop within such a piece give
+    // way to the nodes of the blocks; all others stay.
+    let mut sides: HashMap<(usize, usize), usize> = HashMap::new();
+    for cell in &grid.cells {
+        for k in 0..4 {
+            sides.insert((cell[k], cell[(k + 1) % 4]), 0);
+        }
+    }
+    // per loop and node: the two wall nodes of the piece it lies within
+    let mut within: Vec<Vec<Option<[usize; 2]>>> =
+        rings.iter().map(|ring| vec![None; ring.len()]).collect();
+    for cell in &grid.cells {
+        for k in 0..4 {
+            let (a, b) = (cell[k], cell[(k + 1) % 4]);
+            if a >= grid.free_from || b >= grid.free_from || sides.contains_key(&(b, a)) {
+                continue;
+            }
+            let (from, to) = (places[a], places[b]);
+            let r = from.ring;
+            let n = rings[r].len();
+            let total = along[r][n];
+            let ahead = (position(&to) - position(&from)).rem_euclid(total);
+            if to.ring != r || ahead > 0.5 * total {
+                return Err(Failure::at(
+                    "a side of a block does not follow the boundary of the inside",
+                    Some(grid.nodes[a]),
+                    &[a, b],
+                ));
+            }
+            // the nodes after `from` and before `to`
+            let end = if to.share > 0.0 {
+                (to.at + 1) % n
+            } else {
+                to.at
+            };
+            let mut i = (from.at + 1) % n;
+            let mut steps = 0;
+            while i != end && steps < n {
+                within[r][i] = Some([a, b]);
+                i = (i + 1) % n;
+                steps += 1;
+            }
+        }
+    }
+
+    // the nodes the blocks must have where they lie on the loop: one
+    // there, or one close by that is moved there
     for r in 0..rings.len() {
         let total = along[r][rings[r].len()];
         for i in 0..rings[r].len() {
             if !(core.marks.sharp[r][i] || core.marks.pinned[r][i]) {
                 continue;
             }
+            let Some(piece) = within[r][i] else {
+                continue;
+            };
             let here = along[r][i];
             let mut nearest: Option<(f64, usize)> = None;
             for (w, place) in places.iter().enumerate() {
@@ -413,14 +501,65 @@ fn join(
                         at: i,
                         share: 0.0,
                     };
+                    within[r][i] = None;
                 }
                 _ => {
-                    return Err(Refusal::new(
+                    return Err(Failure::at(
                         "the blocks have no node where the wall layers need one",
                         Some(rings[r][i]),
+                        &piece,
                     ));
                 }
             }
+        }
+    }
+
+    // Every other node of a loop that no block lies over stays: the wall
+    // node of a block close by is moved onto it, or it is a wall node of
+    // its own (numbered after those of the blocks).
+    for r in 0..rings.len() {
+        let n = rings[r].len();
+        let total = along[r][n];
+        let mut taken = vec![false; n];
+        for place in places.iter().filter(|p| p.ring == r && p.share == 0.0) {
+            taken[place.at] = true;
+        }
+        // the wall nodes of the blocks on this loop, in its order
+        let mut on_ring: Vec<usize> = (0..grid.free_from)
+            .filter(|&w| places[w].ring == r)
+            .collect();
+        on_ring.sort_by(|&a, &b| position(&places[a]).total_cmp(&position(&places[b])));
+        for i in 0..n {
+            if within[r][i].is_some() || taken[i] {
+                continue;
+            }
+            let here = along[r][i];
+            let after = on_ring.partition_point(|&w| position(&places[w]) < here);
+            let mut nearest: Option<(f64, usize)> = None;
+            if !on_ring.is_empty() {
+                for k in [after + on_ring.len() - 1, after] {
+                    let w = on_ring[k % on_ring.len()];
+                    if places[w].share == 0.0 {
+                        // on a node of the loop already
+                        continue;
+                    }
+                    let d = (position(&places[w]) - here).abs();
+                    let d = d.min(total - d);
+                    if nearest.is_none_or(|(least, _)| d < least) {
+                        nearest = Some((d, w));
+                    }
+                }
+            }
+            let stays = Place {
+                ring: r,
+                at: i,
+                share: 0.0,
+            };
+            match nearest {
+                Some((d, w)) if d <= SNAP * size(rings[r][i]) => places[w] = stays,
+                _ => places.push(stays),
+            }
+            taken[i] = true;
         }
     }
 
@@ -438,9 +577,10 @@ fn join(
         for pair in of_ring.windows(2) {
             let (a, b) = (places[pair[0]], places[pair[1]]);
             if a.at == b.at && a.share == b.share {
-                return Err(Refusal::new(
+                return Err(Failure::at(
                     "two wall nodes of the blocks lie on one point",
-                    Some(grid.nodes[pair[0]]),
+                    Some(rings[a.ring][a.at]),
+                    pair,
                 ));
             }
         }
@@ -449,12 +589,14 @@ fn join(
     let mut nodes: Vec<P2> = Vec::new();
     let mut growth: Vec<f64> = Vec::new();
     let mut cells: Vec<Vec<usize>> = Vec::new();
+    let mut under: Vec<[usize; 2]> = Vec::new();
     // the cells of a fan with nodes of the blocks on their tops
     let mut caps: Vec<Vec<usize>> = Vec::new();
+    let mut under_caps: Vec<[usize; 2]> = Vec::new();
     let mut boundary: Vec<BoundaryEdge> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
-    // the new number of each wall node of the blocks
-    let mut number: Vec<Option<usize>> = vec![None; grid.free_from];
+    // the new number of each wall node
+    let mut number: Vec<Option<usize>> = vec![None; places.len()];
     // the new number of a node of the layer builder that is kept
     let mut kept: HashMap<usize, usize> = HashMap::new();
     let edge_of: HashMap<(usize, usize), usize> = layered
@@ -487,14 +629,16 @@ fn join(
         });
         let n = strip.columns.len();
         let l = &loops[strip.loop_index];
+        let all: Vec<usize> = wanted.iter().map(|x| x.2).collect();
         let refuse = |at: usize| {
-            Err(Refusal::new(
+            Err(Failure::at(
                 "the blocks have too few nodes on the top of a wall's layers",
                 strip
                     .columns
                     .get(at)
                     .and_then(|c| c.last())
                     .map(|&v| layered.nodes[v]),
+                &all,
             ))
         };
         if n < 2 || wanted.len() < if strip.closed { 3 } else { 2 } {
@@ -589,6 +733,7 @@ fn join(
                 t,
                 boundary: foot.boundary,
                 extra: Vec::new(),
+                wall: w,
             });
         }
         let pairs = if strip.closed {
@@ -598,6 +743,7 @@ fn join(
         };
         for c in 0..pairs {
             let (this, next) = (&columns[c], &columns[(c + 1) % columns.len()]);
+            let both = [this.wall, next.wall];
             let shared = this.nodes[0] == next.nodes[0];
             let top = this.nodes.len() - 2;
             for k in 0..=top {
@@ -619,14 +765,17 @@ fn join(
                             caps.push(vec![b, c, *n]);
                         }
                         _ => {
-                            return Err(Refusal::new(
+                            return Err(Failure::at(
                                 "the blocks put more nodes on a piece of a fan than its cells can take",
                                 Some(nodes[d]),
+                                &both,
                             ));
                         }
                     }
+                    under_caps.resize(caps.len(), both);
                 } else if shared && k == 0 {
                     cells.push(vec![this.nodes[0], next.nodes[1], this.nodes[1]]);
+                    under.push(both);
                 } else {
                     cells.push(vec![
                         this.nodes[k],
@@ -634,6 +783,7 @@ fn join(
                         next.nodes[k + 1],
                         this.nodes[k + 1],
                     ]);
+                    under.push(both);
                 }
             }
             if !shared {
@@ -641,13 +791,20 @@ fn join(
                     nodes: [this.nodes[0], next.nodes[0]],
                     boundary: this.boundary,
                 });
-                pieces.push(piece_between(
-                    l,
-                    strip.loop_index,
-                    this.boundary,
-                    (this.edge, this.t),
-                    (next.edge, next.t),
-                )?);
+                pieces.push(
+                    piece_between(
+                        l,
+                        strip.loop_index,
+                        this.boundary,
+                        (this.edge, this.t),
+                        (next.edge, next.t),
+                    )
+                    .map_err(|why| Failure {
+                        why,
+                        nodes: both.to_vec(),
+                        stretch: None,
+                    })?,
+                );
             }
         }
         // the columns that run along an edge without layers are on it
@@ -677,6 +834,7 @@ fn join(
 
     let layer_cells = cells.len();
     cells.append(&mut caps);
+    under.append(&mut under_caps);
 
     // the edges without layers, from one wall node to the next
     for (r, of_ring) in order.iter().enumerate() {
@@ -712,9 +870,10 @@ fn join(
                     Segment::Top { .. } => false,
                 };
                 if !same {
-                    return Err(Refusal::new(
+                    return Err(Failure::at(
                         "the blocks have no node at an end of an edge without layers",
                         Some(rings[r][i]),
+                        &[w, v],
                     ));
                 }
                 if i == last {
@@ -762,13 +921,14 @@ fn join(
         *kind = CellKind::Fill;
     }
     let mut new_of = Vec::with_capacity(grid.nodes.len());
-    for (w, id) in number.iter().enumerate() {
+    for (w, id) in number[..grid.free_from].iter().enumerate() {
         match id {
             Some(id) => new_of.push(*id),
             None => {
-                return Err(Refusal::new(
+                return Err(Failure::at(
                     "a wall node of the blocks has no place on the wall layers",
                     Some(grid.nodes[w]),
+                    &[w],
                 ));
             }
         }
@@ -793,13 +953,16 @@ fn join(
         corners: layered.corners.clone(),
     };
     // nothing folded before the split
-    for cell in &mesh.cells {
+    for (ci, cell) in mesh.cells.iter().enumerate() {
         let points: Vec<P2> = cell.iter().map(|&v| mesh.nodes[v]).collect();
         if quality::scaled_jacobian(&points) <= 0.0 {
-            return Err(Refusal::new(
+            let mut failure = Failure::at(
                 "a cell is folded where the wall layers and the blocks are joined",
                 Some(quality::centroid(&points).1),
-            ));
+                under.get(ci).map_or(&[], |both| both.as_slice()),
+            );
+            failure.stretch = stretch[ci];
+            return Err(failure);
         }
     }
     Ok(Joined {
@@ -807,6 +970,7 @@ fn join(
         growth,
         pieces,
         stretch,
+        under,
     })
 }
 
@@ -836,97 +1000,580 @@ fn laid(layered: &Layered, core: &Core, size: &dyn Fn(P2) -> f64) -> Result<Layo
     Ok(Layout::of(axis, size))
 }
 
+/// What is done with blocks that are laid with folded cells (measured
+/// against each other in research/mesher-2d.md, ALG-16).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Folded {
+    /// The blocks are untangled first ([`relax::untangle`]). A stretch
+    /// that stays folded is taken out and gets free quads, and so does a
+    /// stretch that was laid folded and has a cell below
+    /// [`quality::GOOD`] in the finished mesh: blocks that do not fit
+    /// their place stay only when they come out good.
+    #[default]
+    UntangleToGood,
+    /// As [`Folded::UntangleToGood`], but an untangled stretch stays like
+    /// any other, with its cells above [`quality::KEPT`].
+    Untangle,
+    /// No untangling: the stretches with a folded cell are taken out and
+    /// get free quads.
+    FreeQuads,
+}
+
+/// Descent steps of the untangling at most.
+const UNTANGLE: usize = 2000;
+
+/// The edges round what the cells of a mesh leave open, each with the
+/// opening on its left.
+fn open_edges(mesh: &Mesh2) -> Vec<[usize; 2]> {
+    let mut sides: HashSet<(usize, usize)> = HashSet::new();
+    for cell in &mesh.cells {
+        let n = cell.len();
+        for k in 0..n {
+            sides.insert((cell[k], cell[(k + 1) % n]));
+        }
+    }
+    let outline: HashSet<(usize, usize)> = mesh
+        .boundary
+        .iter()
+        .map(|e| (e.nodes[0], e.nodes[1]))
+        .collect();
+    let mut open = Vec::new();
+    // an edge of the outline without a cell on it
+    for e in &mesh.boundary {
+        if !sides.contains(&(e.nodes[0], e.nodes[1])) {
+            open.push(e.nodes);
+        }
+    }
+    // a side of a cell without a cell across it
+    for cell in &mesh.cells {
+        let n = cell.len();
+        for k in 0..n {
+            let (a, b) = (cell[k], cell[(k + 1) % n]);
+            if !sides.contains(&(b, a)) && !outline.contains(&(a, b)) {
+                open.push([b, a]);
+            }
+        }
+    }
+    open
+}
+
+/// The triangles in groups that hang together across their sides: the
+/// group of each, and the number of groups.
+fn groups(triangles: &[[usize; 3]]) -> (Vec<usize>, usize) {
+    let mut across: HashMap<(usize, usize), usize> = HashMap::new();
+    for (t, triangle) in triangles.iter().enumerate() {
+        for k in 0..3 {
+            across.insert((triangle[k], triangle[(k + 1) % 3]), t);
+        }
+    }
+    const NONE: usize = usize::MAX;
+    let mut group = vec![NONE; triangles.len()];
+    let mut count = 0;
+    for start in 0..triangles.len() {
+        if group[start] != NONE {
+            continue;
+        }
+        group[start] = count;
+        let mut stack = vec![start];
+        while let Some(t) = stack.pop() {
+            for k in 0..3 {
+                let (a, b) = (triangles[t][k], triangles[t][(k + 1) % 3]);
+                if let Some(&other) = across.get(&(b, a))
+                    && group[other] == NONE
+                {
+                    group[other] = count;
+                    stack.push(other);
+                }
+            }
+        }
+        count += 1;
+    }
+    (group, count)
+}
+
+/// What a cell of the finished mesh was made from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Origin {
+    Layer,
+    /// A cell of a fan with a node of the blocks on its top: the cell of
+    /// the mesh at twice the size.
+    Cap(usize),
+    /// A cell of the blocks of a stretch.
+    Block(usize),
+    /// A free quad of a region.
+    Free(usize),
+}
+
+/// The mesh of the asked size from the joined layers and blocks.
+struct Finished {
+    mesh: Mesh2,
+    smoothing: relax::Relaxed,
+    pairs: usize,
+    singles: usize,
+    /// Per cell of the mesh.
+    origin: Vec<Origin>,
+    /// The triangles that filled what the blocks left open, at twice the
+    /// size, each with its region.
+    filled: Vec<([P2; 3], usize)>,
+    regions: usize,
+}
+
+/// Fill what the cells of a mesh leave open with triangles of the sizes
+/// of the edges round it (the nodes of those edges stay): the region of
+/// each triangle added, and the number of regions. An opening that the
+/// triangles do not close is refused: its edges cross, so the cells round
+/// it are not where they belong.
+fn fill_open(mesh: &mut Mesh2, coarse: &Options) -> Result<(Vec<usize>, usize), Refusal> {
+    let open = open_edges(mesh);
+    if open.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    // the triangles follow the edges they start from
+    let mut order: Vec<usize> = Vec::new();
+    let mut lengths: HashMap<usize, (f64, f64)> = HashMap::new();
+    for &[a, b] in &open {
+        let l = dist(mesh.nodes[a], mesh.nodes[b]);
+        for v in [a, b] {
+            let entry = lengths.entry(v).or_insert_with(|| {
+                order.push(v);
+                (0.0, 0.0)
+            });
+            entry.0 += l;
+            entry.1 += 1.0;
+        }
+    }
+    let front: Vec<(P2, f64)> = order
+        .iter()
+        .map(|v| (mesh.nodes[*v], lengths[v].0 / lengths[v].1))
+        .collect();
+    let field = SizeField::inside(&front, &coarse.size);
+    let triangles = fill::triangles(&mut mesh.nodes, &open, &field, coarse)?;
+    let (region_of, regions) = groups(&triangles);
+    for triangle in &triangles {
+        mesh.cells.push(triangle.to_vec());
+        mesh.kinds.push(CellKind::Fill);
+    }
+    // every side has its neighbour now
+    if let Some(&[a, _]) = open_edges(mesh).first() {
+        return Err(Refusal::new(
+            "what the blocks leave open could not be filled with free quads",
+            Some(mesh.nodes[a]),
+        ));
+    }
+    Ok((region_of, regions))
+}
+
+/// Fill what the blocks leave open with triangles, join those in pairs,
+/// split every cell once and smooth.
+fn finish(joined: &Joined, coarse: &Options, loops: &[Loop]) -> Result<Finished, Refusal> {
+    let mut mesh = joined.mesh.clone();
+    let made = mesh.cells.len();
+    let (region_of, regions) = fill_open(&mut mesh, coarse)?;
+    let filled: Vec<([P2; 3], usize)> = mesh.cells[made..]
+        .iter()
+        .zip(&region_of)
+        .map(|(cell, &region)| ([0, 1, 2].map(|k| mesh.nodes[cell[k]]), region))
+        .collect();
+    let paired = quads::pair(&mesh, Pairing::Rows, made);
+    let mut fine = quads::split(&mesh, &paired, &joined.growth, &joined.pieces, loops);
+    let smoothing = relax::relax(&mut fine.nodes, &fine.cells, fine.free_from, quads::STEPS);
+    // every cell: a quad gave four, a triangle three, in the order of the
+    // cells at twice the size
+    let mut origin = Vec::with_capacity(fine.cells.len());
+    for (cell, &source) in paired.cells.iter().zip(&paired.source) {
+        let of = if source >= made {
+            Origin::Free(region_of[source - made])
+        } else if let Some(stretch) = joined.stretch[source] {
+            Origin::Block(stretch)
+        } else if mesh.kinds[source] == CellKind::Layer {
+            Origin::Layer
+        } else {
+            Origin::Cap(source)
+        };
+        for _ in 0..cell.len() {
+            origin.push(of);
+        }
+    }
+    Ok(Finished {
+        mesh: fine,
+        smoothing,
+        pairs: paired.pairs,
+        singles: paired.singles,
+        origin,
+        filled,
+        regions,
+    })
+}
+
+/// How far a point is from a triangle, 0 inside it.
+fn off_triangle(p: P2, t: &[P2; 3]) -> f64 {
+    let side = |a: P2, b: P2| cross(sub(b, a), sub(p, a));
+    let s = [side(t[0], t[1]), side(t[1], t[2]), side(t[2], t[0])];
+    if s.iter().all(|&x| x >= 0.0) || s.iter().all(|&x| x <= 0.0) {
+        return 0.0;
+    }
+    (0..3)
+        .map(|k| super::curve::segment_distance(p, t[k], t[(k + 1) % 3]))
+        .fold(f64::INFINITY, f64::min)
+}
+
+/// The stretches taken out of the blocks, and why.
+struct Taken {
+    out: Vec<bool>,
+    left: Vec<Left>,
+}
+
+impl Taken {
+    fn take(&mut self, stretch: usize, why: Refusal) {
+        if !std::mem::replace(&mut self.out[stretch], true) {
+            self.left.push(Left {
+                stretch: Some(stretch),
+                why,
+            });
+        }
+    }
+}
+
+/// The stretches with a folded cell at these places of the nodes, each
+/// with the centre of its first.
+fn folded_stretches(grid: &Grid, nodes: &[P2]) -> Vec<(usize, P2)> {
+    let mut found: Vec<(usize, P2)> = Vec::new();
+    for (cell, &of) in grid.cells.iter().zip(&grid.stretch) {
+        let q = cell.map(|v| nodes[v]);
+        if quality::scaled_jacobian(&q) <= 0.0 && !found.iter().any(|f| f.0 == of) {
+            let centre = scale(add(add(q[0], q[1]), add(q[2], q[3])), 0.25);
+            found.push((of, centre));
+        }
+    }
+    found
+}
+
 /// The mesh from blocks, or why there is none.
-fn blocked(outline: &Outline, options: &Options) -> Result<(Mesh2, Report), Refusal> {
+///
+/// The blocks are tried stretch by stretch. A stretch that cannot be
+/// built, cannot be joined to the wall layers or leaves a cell below the
+/// limit is taken out, and what the blocks leave open is filled with free
+/// quads: triangles at twice the size, joined in pairs, split with all
+/// other cells. The mesh is measured again after every stretch taken out.
+fn blocked(
+    outline: &Outline,
+    options: &Options,
+    folded: Folded,
+) -> Result<(Mesh2, Report), Refusal> {
     let prepared = outline::prepare(outline)?;
     let (coarse, firsts, layers) = quads::twice(options);
     let (layered, inside) = super::rings(&prepared, &coarse, &firsts, 2.0, quads::FAN)?;
     let core = core(&layered, &prepared.loops)?;
     let size = |p: P2| inside.at(p);
     let layout = laid(&layered, &core, &size)?;
-    let grid = layout.grid(&size)?;
-    let joined = join(&layered, &core, &prepared.loops, &grid, &size)?;
-    let paired = Paired {
-        cells: joined.mesh.cells.clone(),
-        kinds: joined.mesh.kinds.clone(),
-        pairs: 0,
-        singles: 0,
+    let (mut grid, left) = layout.grid_where_possible(&size);
+    let mut taken = Taken {
+        out: vec![false; layout.stretches.len()],
+        left,
     };
-    let mut mesh = quads::split(
-        &joined.mesh,
-        &paired,
-        &joined.growth,
-        &joined.pieces,
-        &prepared.loops,
-    );
-    let smoothing = relax::relax(&mut mesh.nodes, &mesh.cells, mesh.free_from, quads::STEPS);
-
-    // every cell: a quad gave four, a triangle three, in the order of the
-    // cells at twice the size
-    let mut stretch_of = Vec::with_capacity(mesh.cells.len());
-    for (cell, of) in joined.mesh.cells.iter().zip(&joined.stretch) {
-        for _ in 0..cell.len() {
-            stretch_of.push(*of);
+    for at in &taken.left {
+        if let Some(stretch) = at.stretch {
+            taken.out[stretch] = true;
         }
     }
-    let mut worst: HashMap<usize, Flagged> = HashMap::new();
-    for ((cell, kind), of) in mesh.cells.iter().zip(&mesh.kinds).zip(&stretch_of) {
-        let points: Vec<P2> = cell.iter().map(|&v| mesh.nodes[v]).collect();
-        let q = quality::scaled_jacobian(&points);
-        let at = quality::centroid(&points).1;
-        if *kind == CellKind::Layer {
-            if q <= 0.0 {
-                return Err(Refusal::new(
-                    "a cell of the wall layers is folded",
-                    Some(at),
-                ));
-            }
-            continue;
+    let no_blocks = |taken: &Taken| {
+        taken.left.first().map_or_else(
+            || Refusal::new("the inside has no blocks", None),
+            |first| first.why.clone(),
+        )
+    };
+    let mut flagged: Vec<Flagged>;
+    // the stretches that were laid folded and are in order by untangling
+    let mut untangled: HashSet<usize> = HashSet::new();
+    let finished = loop {
+        if grid.cells.is_empty() {
+            return Err(no_blocks(&taken));
         }
-        if q < quality::KEPT {
-            return Err(Refusal::new(
+        // cells that the blocks are laid with folded
+        let raw = folded_stretches(&grid, &grid.nodes);
+        if !raw.is_empty() {
+            let mut drop = raw.clone();
+            if folded != Folded::FreeQuads {
+                let cells: Vec<Vec<usize>> = grid.cells.iter().map(|c| c.to_vec()).collect();
+                // The nodes on the boundary stay, and so do the nodes
+                // round a place without blocks: nothing lies there yet
+                // that would keep the blocks from spreading into it.
+                let mut sides: HashSet<(usize, usize)> = HashSet::new();
+                for cell in &grid.cells {
+                    for k in 0..4 {
+                        sides.insert((cell[k], cell[(k + 1) % 4]));
+                    }
+                }
+                let mut held: Vec<bool> =
+                    (0..grid.nodes.len()).map(|v| v < grid.free_from).collect();
+                for &(a, b) in &sides {
+                    if !sides.contains(&(b, a)) {
+                        held[a] = true;
+                        held[b] = true;
+                    }
+                }
+                let (moved, _) = relax::untangle(&grid.nodes, &cells, &held, UNTANGLE);
+                let still = folded_stretches(&grid, &moved);
+                if still.is_empty() {
+                    grid.nodes = moved;
+                    untangled.extend(drop.drain(..).map(|d| d.0));
+                } else {
+                    // the stretches that were folded and stay so; when
+                    // those are in order now, the ones they pulled over
+                    drop.retain(|d| still.iter().any(|s| s.0 == d.0));
+                    if drop.is_empty() {
+                        drop = still;
+                    }
+                }
+            }
+            if !drop.is_empty() {
+                for (stretch, at) in drop {
+                    taken.take(
+                        stretch,
+                        Refusal::new("a cell of the blocks is folded as they are laid", Some(at)),
+                    );
+                }
+                grid.without(&taken.out);
+                continue;
+            }
+        }
+        let joined = match join(&layered, &core, &prepared.loops, &grid, &size) {
+            Ok(joined) => joined,
+            Err(failure) => {
+                let mut stretches: Vec<usize> = failure.stretch.into_iter().collect();
+                for (cell, &of) in grid.cells.iter().zip(&grid.stretch) {
+                    if cell.iter().any(|v| failure.nodes.contains(v)) && !stretches.contains(&of) {
+                        stretches.push(of);
+                    }
+                }
+                if stretches.is_empty() {
+                    return Err(failure.why);
+                }
+                for stretch in stretches {
+                    taken.take(stretch, failure.why.clone());
+                }
+                grid.without(&taken.out);
+                continue;
+            }
+        };
+        let finished = finish(&joined, &coarse, &prepared.loops)?;
+        // every cell of the blocks is measured; the free quads are what
+        // is left when a block fails, and are reported as they are
+        let mut failing: Vec<(usize, f64, P2)> = Vec::new();
+        let mut worst: HashMap<usize, Flagged> = HashMap::new();
+        for (cell, of) in finished.mesh.cells.iter().zip(&finished.origin) {
+            let points: Vec<P2> = cell.iter().map(|&v| finished.mesh.nodes[v]).collect();
+            let q = quality::scaled_jacobian(&points);
+            let at = quality::centroid(&points).1;
+            let stretches: Vec<usize> = match *of {
+                Origin::Layer => {
+                    if q <= 0.0 {
+                        return Err(Refusal::new(
+                            "a cell of the wall layers is folded",
+                            Some(at),
+                        ));
+                    }
+                    continue;
+                }
+                Origin::Free(_) => continue,
+                Origin::Block(stretch) => vec![stretch],
+                Origin::Cap(source) => {
+                    // the stretches that put a node on the top of the fan
+                    let nodes = joined.under[source];
+                    let mut stretches = Vec::new();
+                    for (block, &stretch) in grid.cells.iter().zip(&grid.stretch) {
+                        if block.iter().any(|v| nodes.contains(v)) && !stretches.contains(&stretch)
+                        {
+                            stretches.push(stretch);
+                        }
+                    }
+                    stretches
+                }
+            };
+            let limit = match *of {
+                Origin::Block(stretch)
+                    if folded == Folded::UntangleToGood && untangled.contains(&stretch) =>
+                {
+                    quality::GOOD
+                }
+                _ => quality::KEPT,
+            };
+            if q < limit {
+                if stretches.is_empty() {
+                    return Err(Refusal::new(
+                        format!(
+                            "a cell of a fan has a scaled Jacobian of {q:.2}, below the limit of {}",
+                            quality::KEPT
+                        ),
+                        Some(at),
+                    ));
+                }
+                for stretch in stretches {
+                    match failing.iter_mut().find(|f| f.0 == stretch) {
+                        Some(f) if q < f.1 => (f.1, f.2) = (q, at),
+                        Some(_) => {}
+                        None => failing.push((stretch, q, at)),
+                    }
+                }
+            } else if q < quality::GOOD {
+                // a cell of a fan counts with the stretches of no number
+                let key = match *of {
+                    Origin::Block(stretch) => stretch,
+                    _ => usize::MAX,
+                };
+                let entry = worst.entry(key).or_insert(Flagged {
+                    at,
+                    least: q,
+                    cells: 0,
+                });
+                entry.cells += 1;
+                if q < entry.least {
+                    entry.least = q;
+                    entry.at = at;
+                }
+            }
+        }
+        if failing.is_empty() {
+            flagged = worst.into_values().collect();
+            break finished;
+        }
+        for (stretch, q, at) in failing {
+            let why = if q <= 0.0 {
+                "a cell of the blocks is folded".to_string()
+            } else if q >= quality::KEPT {
+                format!(
+                    "a cell of the blocks that were laid folded has a scaled Jacobian of {q:.2} after untangling, below the good limit of {}",
+                    quality::GOOD
+                )
+            } else {
                 format!(
                     "a cell of the blocks has a scaled Jacobian of {q:.2}, below the limit of {}",
                     quality::KEPT
-                ),
-                Some(at),
-            ));
+                )
+            };
+            taken.take(stretch, Refusal::new(why, Some(at)));
         }
-        if q < quality::GOOD {
-            // a cell of a fan counts with the stretches of no number
-            let entry = worst.entry(of.unwrap_or(usize::MAX)).or_insert(Flagged {
-                at,
-                least: q,
-                cells: 0,
-            });
-            entry.cells += 1;
-            if q < entry.least {
-                entry.least = q;
-                entry.at = at;
-            }
-        }
-    }
-    let mut flagged: Vec<Flagged> = worst.into_values().collect();
+        grid.without(&taken.out);
+    };
     flagged.sort_by(|a, b| {
         a.least
             .partial_cmp(&b.least)
             .unwrap_or(std::cmp::Ordering::Equal)
     });
-    let count = |f: &dyn Fn(&Kind) -> bool| layout.stretches.iter().filter(|s| f(&s.kind)).count();
+
+    // the regions of free quads: what they are, and why the blocks were
+    // given up there
+    let mesh = finished.mesh;
+    let mut regions: Vec<Region> = (0..finished.regions)
+        .map(|_| Region {
+            why: Refusal::new("no block covers this place", None),
+            also: Vec::new(),
+            stretches: 0,
+            cells: Vec::new(),
+            area: 0.0,
+            share: 0.0,
+            least: f64::INFINITY,
+            min: [f64::INFINITY; 2],
+            max: [f64::NEG_INFINITY; 2],
+        })
+        .collect();
+    let mut centre = vec![[0.0, 0.0]; regions.len()];
+    let mut total = 0.0;
+    for (ci, (cell, of)) in mesh.cells.iter().zip(&finished.origin).enumerate() {
+        let points: Vec<P2> = cell.iter().map(|&v| mesh.nodes[v]).collect();
+        let (area, at) = quality::centroid(&points);
+        total += area;
+        let Origin::Free(r) = *of else {
+            continue;
+        };
+        let region = &mut regions[r];
+        region.cells.push(ci);
+        region.area += area;
+        region.least = region.least.min(quality::scaled_jacobian(&points));
+        centre[r] = add(centre[r], scale(at, area));
+        for p in points {
+            for k in 0..2 {
+                region.min[k] = region.min[k].min(p[k]);
+                region.max[k] = region.max[k].max(p[k]);
+            }
+        }
+    }
+    for (region, centre) in regions.iter_mut().zip(&centre) {
+        region.share = if total > 0.0 {
+            region.area / total
+        } else {
+            0.0
+        };
+        if region.area > 0.0 {
+            region.why.at = Some(scale(*centre, 1.0 / region.area));
+        }
+    }
+    let mut explained = vec![false; regions.len()];
+    for at in &taken.left {
+        // a point of the place without blocks: on the centre line of the
+        // stretch, or where the reason points
+        let point = match at.stretch {
+            Some(index) => {
+                let stretch = &layout.stretches[index];
+                let stations = &layout.axis.branches[stretch.branch].stations;
+                Some(stations[(stretch.from + stretch.to) / 2].centre)
+            }
+            None => at.why.at,
+        };
+        let Some(point) = point else {
+            continue;
+        };
+        let nearest = finished
+            .filled
+            .iter()
+            .map(|(triangle, region)| (off_triangle(point, triangle), *region))
+            .min_by(|a, b| a.0.total_cmp(&b.0));
+        let Some((_, r)) = nearest else {
+            continue;
+        };
+        if at.stretch.is_some() {
+            regions[r].stretches += 1;
+        }
+        if !std::mem::replace(&mut explained[r], true) {
+            regions[r].why = at.why.clone();
+        } else if regions[r].why.message != at.why.message
+            && !regions[r].also.iter().any(|w| w.message == at.why.message)
+        {
+            regions[r].also.push(at.why.clone());
+        }
+    }
+    regions.retain(|r| !r.cells.is_empty());
+    regions.sort_by(|a, b| b.area.total_cmp(&a.area));
+
+    let kept = |f: &dyn Fn(&Kind) -> bool| {
+        layout
+            .stretches
+            .iter()
+            .enumerate()
+            .filter(|(i, s)| !taken.out[*i] && f(&s.kind))
+            .count()
+    };
     let report = Report {
-        pairs: 0,
-        singles: 0,
+        pairs: finished.pairs,
+        singles: finished.singles,
         irregular: quads::irregular(&mesh),
         least_irregular: quads::least_irregular(&prepared),
         layers,
-        smoothing,
+        smoothing: finished.smoothing,
         blocks: Some(Blocks {
-            blocks: layout.blocks(),
-            along: count(&|k| matches!(k, Kind::Along)),
-            across: count(&|k| matches!(k, Kind::Across { .. })),
-            stems: count(&|k| matches!(k, Kind::Stem { .. })),
+            blocks: layout
+                .stretches
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| !taken.out[*i])
+                .map(|(_, s)| Layout::blocks_of(s))
+                .sum(),
+            along: kept(&|k| matches!(k, Kind::Along)),
+            across: kept(&|k| matches!(k, Kind::Across { .. })),
+            stems: kept(&|k| matches!(k, Kind::Stem { .. })),
             flagged,
         }),
+        regions,
         backup: None,
     };
     Ok((mesh, report))
@@ -934,11 +1581,22 @@ fn blocked(outline: &Outline, options: &Options) -> Result<(Mesh2, Report), Refu
 
 /// Mesh an outline with quads only: quad layers at the boundaries that
 /// have a layer specification, and the rest in blocks along its centre
-/// lines. Where the blocks cannot be made or leave a cell below the limit
-/// the rest gets free quads instead ([`quads::mesh`]) and
-/// `Report::backup` says why.
+/// lines. Where a block cannot be made or leaves a cell below the limit,
+/// that place gets free quads and `Report::regions` says why and where.
+/// When no block can be made at all, the whole inside gets free quads
+/// ([`quads::mesh`]) and `Report::backup` says why.
 pub fn mesh(outline: &Outline, options: &Options) -> Result<(Mesh2, Report), Refusal> {
-    match blocked(outline, options) {
+    mesh_with(outline, options, Folded::default())
+}
+
+/// [`mesh`] with the blocks that are laid folded dealt with as `folded`
+/// says.
+pub fn mesh_with(
+    outline: &Outline,
+    options: &Options,
+    folded: Folded,
+) -> Result<(Mesh2, Report), Refusal> {
+    match blocked(outline, options, folded) {
         Ok(done) => Ok(done),
         Err(why) => {
             let (mesh, mut report) = quads::mesh_with(outline, options, Pairing::Rows)?;
@@ -948,8 +1606,156 @@ pub fn mesh(outline: &Outline, options: &Options) -> Result<(Mesh2, Report), Ref
     }
 }
 
-/// [`mesh`] without the backup: the mesh from blocks, or why there is
-/// none.
+/// [`mesh`] without the backup for the whole inside: the mesh from
+/// blocks, with free quads where a block fails, or why there is none.
 pub fn mesh_from_blocks(outline: &Outline, options: &Options) -> Result<(Mesh2, Report), Refusal> {
-    blocked(outline, options)
+    blocked(outline, options, Folded::default())
+}
+
+/// [`mesh_from_blocks`] with the blocks that are laid folded dealt with
+/// as `folded` says.
+pub fn mesh_from_blocks_with(
+    outline: &Outline,
+    options: &Options,
+    folded: Folded,
+) -> Result<(Mesh2, Report), Refusal> {
+    blocked(outline, options, folded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::size::SizeOptions;
+    use super::super::{BoundaryEdge, Placement};
+    use super::*;
+
+    /// A grid of unit squares, `columns` by `rows`, without the cells
+    /// named in `out` (column, row): the outline edges all round, also
+    /// where a cell is missing.
+    fn grid_without(columns: usize, rows: usize, out: &[(usize, usize)]) -> Mesh2 {
+        let at = |i: usize, j: usize| j * (columns + 1) + i;
+        let mut mesh = Mesh2::default();
+        for j in 0..=rows {
+            for i in 0..=columns {
+                mesh.nodes.push([i as f64, j as f64]);
+            }
+        }
+        for j in 0..rows {
+            for i in 0..columns {
+                if !out.contains(&(i, j)) {
+                    mesh.cells
+                        .push(vec![at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)]);
+                    mesh.kinds.push(CellKind::Fill);
+                }
+            }
+        }
+        let mut edge = |a: usize, b: usize| {
+            mesh.boundary.push(BoundaryEdge {
+                nodes: [a, b],
+                boundary: 0,
+            });
+        };
+        for i in 0..columns {
+            edge(at(i, 0), at(i + 1, 0));
+            edge(at(i + 1, rows), at(i, rows));
+        }
+        for j in 0..rows {
+            edge(at(columns, j), at(columns, j + 1));
+            edge(at(0, j + 1), at(0, j));
+        }
+        mesh.free_from = mesh.nodes.len();
+        mesh
+    }
+
+    fn coarse() -> Options {
+        Options {
+            size: SizeOptions {
+                max: 1.0,
+                min: 0.1,
+                per_circle: 32.0,
+                across_gap: 8.0,
+                growth: 1.2,
+                zones: Vec::new(),
+            },
+            layers: Vec::new(),
+            fan_above: 1.0,
+            smoothing: 3,
+            placement: Placement::Frontal,
+        }
+    }
+
+    fn area_of(mesh: &Mesh2, cells: &[Vec<usize>]) -> f64 {
+        cells
+            .iter()
+            .map(|cell| {
+                let points: Vec<P2> = cell.iter().map(|&v| mesh.nodes[v]).collect();
+                quality::centroid(&points).0
+            })
+            .sum()
+    }
+
+    /// Keep: what the blocks leave open is found from the cells alone and
+    /// filled place by place (PL-17): a grid of squares with a hole of
+    /// four cells inside, a hole of one cell, and a cell missing at a
+    /// corner of the outline gets triangles in exactly these three
+    /// places, in three regions, and is one covering of the rectangle
+    /// again; the cells that were there and their nodes stay. An opening
+    /// that was looked for only between cells (not at the outline), or
+    /// regions counted over all triangles as one, breaks it; the wing has
+    /// its openings inside and its two regions far apart.
+    #[test]
+    fn what_the_cells_leave_open_is_filled_place_by_place() {
+        let out = [(2, 1), (3, 1), (2, 2), (3, 2), (6, 2), (0, 0)];
+        let mut mesh = grid_without(8, 4, &out);
+        let before = mesh.clone();
+        // each opening has its edges with the opening on their left
+        let open = open_edges(&mesh);
+        assert_eq!(open.len(), 8 + 4 + 4);
+        let (region_of, regions) = fill_open(&mut mesh, &coarse()).expect("filled");
+        assert_eq!(regions, 3);
+        assert!(open_edges(&mesh).is_empty());
+        let made = before.cells.len();
+        assert_eq!(&mesh.cells[..made], &before.cells[..]);
+        assert_eq!(&mesh.nodes[..before.nodes.len()], &before.nodes[..]);
+        assert_eq!(region_of.len(), mesh.cells.len() - made);
+        assert!((area_of(&mesh, &mesh.cells) - 32.0).abs() < 1e-9);
+        // the area of each region is the area of its opening
+        let mut areas = vec![0.0; regions];
+        for (cell, &region) in mesh.cells[made..].iter().zip(&region_of) {
+            assert_eq!(cell.len(), 3);
+            areas[region] += area_of(&mesh, std::slice::from_ref(cell));
+        }
+        areas.sort_by(f64::total_cmp);
+        for (area, exact) in areas.iter().zip([1.0, 1.0, 4.0]) {
+            assert!((area - exact).abs() < 1e-9, "{areas:?}");
+        }
+        // nothing open, nothing filled
+        let mut whole = grid_without(3, 2, &[]);
+        assert!(open_edges(&whole).is_empty());
+        assert_eq!(fill_open(&mut whole, &coarse()).unwrap(), (Vec::new(), 0));
+        assert_eq!(whole.cells.len(), 6);
+    }
+
+    /// Keep: an opening that the triangles do not close is refused with
+    /// its place (AG-08: no mesh with a hole is handed on as a mesh). Two
+    /// nodes on the rim of a hole of two cells change places, as when
+    /// blocks are pulled into a place that has none: the edges round the
+    /// hole cross, the fill covers only what lies within an odd number of
+    /// them, and sides are left without a neighbour. Without the check
+    /// the mesh goes on to the split with these sides open; this was seen
+    /// on the wing while the untangling moved the rim, and the test of
+    /// the outlines has no such case any more.
+    #[test]
+    fn an_opening_whose_edges_cross_is_refused() {
+        let mut mesh = grid_without(6, 3, &[(2, 1), (3, 1)]);
+        // the two upper corners of the hole change places
+        let at = |i: usize, j: usize| j * 7 + i;
+        mesh.nodes.swap(at(2, 2), at(4, 2));
+        let refused = fill_open(&mut mesh, &coarse()).expect_err("the edges cross");
+        assert!(refused.message.contains("could not be filled"), "{refused}");
+        let place = refused.at.expect("the place");
+        assert!(
+            (1.0..=5.0).contains(&place[0]) && (0.0..=3.0).contains(&place[1]),
+            "{place:?}"
+        );
+    }
 }

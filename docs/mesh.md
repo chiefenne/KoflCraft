@@ -1206,7 +1206,7 @@ y of a zone are the coordinates in the plane of the section.
 | `mesh2d.y_plus` | the first height from a y+: `target` (for every wall without its own), `speed` in m/s, and `fluid` (`air` or `water` at 20 °C) or `density` and `viscosity`; `length` is the run of the flow along the wall | not used |
 | `mesh2d.zones` | zones with their own cell size: `box` (`min`, `max`), `circle` (`centre`, `radius`), `line` (`from`, `to`, `width`), `wake` (`behind` a boundary, along `direction`, default +x, for `length`; `width` defaults to 1.5 times the body); each with `size` | none |
 | `mesh2d.cells` | `triangles` (with quad layers at the walls) or `quads` (quads only, [below](#quads-only)); `--cells` | `triangles` |
-| `mesh2d.quads` | with `cells: quads`, how the inside is made: `blocks` (along its centre lines, free quads where they cannot be made) or `free` (free quads at once) | `blocks` |
+| `mesh2d.quads` | with `cells: quads`, how the inside is made: `blocks` (along its centre lines, free quads only in the places where a block fails) or `free` (free quads at once) | `blocks` |
 | `mesh2d.cells_per_circle` | cells on a full circle: the size at a curved wall | 24, 34, 48 by level |
 | `mesh2d.cells_across_gap` | cells across a gap between two walls, beside their layers | 4, 6, 8 by level |
 | `mesh2d.growth` | the factor from one cell to the next, away from small cells | 1.2 |
@@ -1277,14 +1277,24 @@ folding a cell.
   cell of the blocks between 0.2 and 0.4 is flagged: `quads.blocks.flagged`
   lists the place, the least value and the count for each stretch of
   blocks, and a note says so.
-- **Free quads are the backup.** Where the blocks cannot be made, or a cell
-  is folded or below 0.2, the part is meshed with free quads instead: the
-  mesh is built at twice the size, its triangles are joined in pairs along
-  the rows they lie in, and every cell is split once, which leaves quads
-  only on any outline. The report then names `free quads` as the method and
-  gives the reason and the place (`quads.backup` and a note), and the answer
-  of the command repeats the reason. The backup is taken for the whole
-  part, not only for the region that failed.
+- **Free quads only where a block fails.** The blocks are tried stretch by
+  stretch along the centre lines. Blocks that are laid with folded cells
+  (a gap thinner than the cells) are untangled first and stay when every
+  cell of them comes out good. A stretch that cannot be built, cannot be
+  joined to the wall layers, or leaves a cell that is folded or below 0.2
+  is taken out, and its place is filled with free quads between the blocks
+  that stay: triangles at twice the size, joined in pairs, and split once
+  with all other cells, so the mesh is quads only and one piece. The
+  report then names `blocks and free quads` as the method and lists every
+  such place under `quads.free_quads`: why the blocks were given up there
+  and where, its cells, its area, its share of the area of the section and
+  its least scaled Jacobian. A note and the answer of the command say the
+  same in a line, and `mesh.svg` shows these cells in orange.
+- **Free quads for the whole part** are the last resort, when no block is
+  left or the blocks cannot be joined to the layers at all (layers that end
+  with their side open to the inside): the report names `free quads` as the
+  method and gives the reason and the place (`quads.backup` and a note),
+  and the answer of the command repeats the reason.
 - **Free quads on request.** `"mesh2d": { "cells": "quads", "quads": "free" }`
   skips the blocks. `settings.json` of a run holds the key (`blocks` by
   default), so changing one word and running `kofl mesh` again with
@@ -1330,7 +1340,7 @@ part:
 | `section` | plane, thickness, loops, where the outline came from (`recognised` for an STL), and every boundary with name, role, `moving`, length and its layers |
 | `sizes` | the largest and smallest cell and what they were taken from (`basis`) |
 | `cells` | `triangles` or `quads`, as asked |
-| `quads` | of a mesh of quads only: the `method` that made the inside (`blocks` or `free quads`); `blocks` with their `count`, the `stretches` of centre line they lie along and the `flagged` stretches (place, least scaled Jacobian, cells); `backup` with `why` and `at` when the blocks were tried and free quads were taken; the pairs of triangles joined and the triangles left single before the split (free quads), `irregular_nodes` (inner nodes with three, five or another number of cells, their `total`, and the `fewest_possible` for this section) and what the smoothing did; `null` otherwise |
+| `quads` | of a mesh of quads only: the `method` that made the inside (`blocks`, `blocks and free quads` or `free quads`); `blocks` with their `count`, the `stretches` of centre line they lie along and the `flagged` stretches (place, least scaled Jacobian, cells); `free_quads` when some places of a block mesh have free quads: their `share_of_area`, their `cells`, and the `regions`, the largest first, each with `why` and `at` (the first reason found there; further ones under `also`), the box it lies in (`from`, `to`), its `cells`, `area`, `share_of_area`, `least_scaled_jacobian` and the `stretches_taken_out`; `backup` with `why` and `at` when the blocks were tried and the whole inside got free quads; the pairs of triangles joined and the triangles left single before the split (free quads), `irregular_nodes` (inner nodes with three, five or another number of cells, their `total`, and the `fewest_possible` for this section) and what the smoothing did; `null` otherwise |
 | `mesh` | cells, triangles and quads in the section, the area meshed, the cells of the pushed mesh |
 | `extrude` | layers over the thickness, the sides, the thickness |
 | `quality.gate` | `passed`, `passed with flagged cells` or `poor cells` |
@@ -1347,19 +1357,23 @@ place. An outline that does not close, or that crosses itself, is refused
 with the place as well.
 
 `mesh.svg` shows the mesh with the layer cells tinted and every boundary
-in its colour; MurmelCraft opens `foehncraft.vtkhdf`.
+in its colour; in a mesh of blocks the free quads of the places where a
+block failed are orange, with a line below the picture that says so.
+MurmelCraft opens `foehncraft.vtkhdf`.
 
 ### Limits of this step
 
 - The blocks of a mesh of quads are laid by the tool alone: the proposal
   to look at, a second layout to pick and the editing are not built yet
-  (requirements PL-19, PL-22, PL-23). Where the blocks fail, the whole part
-  gets free quads, not only the region that failed (PL-17), and a blocking
-  is not refined and tried again (PL-21). Parts that get free quads today:
-  bodies so close that the blocks between them are thinner than a cell at
-  twice the size (a wing with a slat), layers that end with their side open
-  to the inside (a plate on a symmetry line), and features of the outline
-  smaller than one cell.
+  (requirements PL-19, PL-22, PL-23). Places that get free quads today: a
+  rounded end of a region (the closed end of a slot), blocks between bodies
+  so close that they are thinner than a cell at twice the size and do not
+  come out good when untangled (above the slat of a wing), and a place the
+  layout leaves without a block (under the main element of that wing). The
+  whole part gets free quads where layers end with their side open to the
+  inside (a plate on a symmetry line). A blocking that fails is not laid a
+  second time with finer centre lines (PL-21): measured, that leaves the
+  same places failing, and untangling is what is tried instead.
   Moving bodies (move, turn, reshape with the mesh following) and the
   combined mode are later steps (PL-16, PL-25 to PL-33).
 - A mesh of quads only takes an even count of layers; an odd count gets
