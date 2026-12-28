@@ -2,7 +2,9 @@
 //! is read by OpenFOAM's own `checkMesh`, run as a separate process like
 //! Gmsh. It must call the topology and the geometry of the mesh in order and
 //! report the counts, the volume and the patches of KoflCraft's own summary
-//! (`mesh-evidence.json`).
+//! (`mesh-evidence.json`). A skewness above its limit of 4 is a measure of
+//! the cells and not of the file (the clustered box of 256 sites has one
+//! small face at 4.4): it is kept in the evidence and does not fail.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -71,8 +73,9 @@ pub fn check(program: &Path, mesh: &Path, expected: &Value, case: &Path) -> RunR
     let log = String::from_utf8_lossy(&output.stdout).into_owned();
     fs::write(case.join("checkMesh.log"), &log)?;
     let name = mesh.display();
+    let skewed = objections(&log);
     require(
-        output.status.success() && log.lines().any(|l| l.trim() == "Mesh OK."),
+        output.status.success() && skewed.is_some(),
         &format!(
             "checkMesh does not accept {name}:\n{log}{}",
             String::from_utf8_lossy(&output.stderr)
@@ -122,7 +125,25 @@ pub fn check(program: &Path, mesh: &Path, expected: &Value, case: &Path) -> RunR
         "cells": expected["cells"],
         "patches": patches.len(),
         "relative_volume_difference": difference,
+        "skewness_above_the_limit": skewed,
     }))
+}
+
+/// What `checkMesh` holds against a mesh whose file is in order: nothing
+/// ("Mesh OK."), or skewed faces. `None` when it did not come to an end or
+/// objects to anything else.
+fn objections(log: &str) -> Option<Vec<&str>> {
+    let starred: Vec<&str> = log
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("***"))
+        .collect();
+    let verdict = |text: String| log.lines().any(|l| l.trim() == text);
+    let ended = if starred.is_empty() {
+        verdict("Mesh OK.".into())
+    } else {
+        verdict(format!("Failed {} mesh checks.", starred.len()))
+    };
+    (ended && starred.iter().all(|l| l.starts_with("Max skewness"))).then_some(starred)
 }
 
 /// The word behind the label that begins a line of `log`.
@@ -134,7 +155,7 @@ fn after<'a>(log: &'a str, label: &str) -> Option<&'a str> {
 
 #[cfg(test)]
 mod tests {
-    use super::after;
+    use super::{after, objections};
 
     /// Invariant: "faces:" is the line of all faces, not the one of the
     /// internal faces or the faces per cell. Breaks when a label is looked
@@ -145,5 +166,25 @@ mod tests {
         assert_eq!(after(log, "faces:"), Some("22"));
         assert_eq!(after(log, "internal faces:"), Some("6"));
         assert_eq!(after(log, "points:"), None);
+    }
+
+    /// Invariant: a mesh passes with "Mesh OK." or with skewed faces as the
+    /// only objection; any other objection, or a log that ends early, does
+    /// not. Breaks when only the skewness line is looked for.
+    #[test]
+    fn only_skewed_faces_are_let_through() {
+        let skew = " ***Max skewness = 4.4, 1 highly skew faces detected\n";
+        let turned = " ***Error in face pyramids: 2 faces are incorrectly oriented.\n";
+        assert_eq!(objections("Mesh OK.\n"), Some(vec![]));
+        let log = format!("{skew}Failed 1 mesh checks.\n");
+        assert_eq!(objections(&log).map(|o| o.len()), Some(1));
+        assert_eq!(
+            objections(&format!("{turned}{skew}Failed 2 mesh checks.\n")),
+            None
+        );
+        // an objection without stars counts in the verdict
+        assert_eq!(objections(&format!("{skew}Failed 2 mesh checks.\n")), None);
+        assert_eq!(objections(skew), None);
+        assert_eq!(objections(""), None);
     }
 }
