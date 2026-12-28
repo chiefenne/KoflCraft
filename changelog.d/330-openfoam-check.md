@@ -1,1 +1,0 @@
-- **OpenFOAM export checked by OpenFOAM.** The acceptance run has OpenFOAM's own `checkMesh` read the `polyMesh` of every box fixture (`cargo m1 --require-openfoam`): each must end with `Mesh OK` and show the points, faces, cells, patches and volume of KoflCraft's summary. The export is still offered for box meshes only.
