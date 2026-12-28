@@ -158,6 +158,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 ### The unit of an STL: millimetres by default, the mesh in metres
 
 - `an_stl_is_in_millimetres_and_its_mesh_in_metres` in [crates/mesh-cli/tests/units.rs](../crates/mesh-cli/tests/units.rs)
+- `every_node_of_the_gmsh_file_is_in_metres` in [crates/mesh-cli/tests/units.rs](../crates/mesh-cli/tests/units.rs)
 - `a_step_file_keeps_its_own_unit` in [crates/mesh-cli/tests/units.rs](../crates/mesh-cli/tests/units.rs)
 - `proposed_blocks_say_the_unit_of_their_stl` in [crates/mesh-cli/tests/units.rs](../crates/mesh-cli/tests/units.rs)
 - `a_surface_file_says_its_length_unit` in [crates/mesh-io/tests/surface_file_1_1.rs](../crates/mesh-io/tests/surface_file_1_1.rs)
