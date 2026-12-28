@@ -53,7 +53,7 @@ pub const FAN: Fan = Fan {
 const JOIN: f64 = 0.45;
 
 /// Descent steps of the smoothing at most.
-const STEPS: usize = 300;
+pub(crate) const STEPS: usize = 300;
 
 /// A chain of pairs between two single triangles is looked for among
 /// this many triangles at most.
@@ -96,6 +96,35 @@ pub struct Report {
     /// The boundaries with an odd count of layers.
     pub layers: Vec<LayerChange>,
     pub smoothing: Relaxed,
+    /// The blocks of the inside, when it was meshed in blocks
+    /// ([`super::block_quads`]).
+    pub blocks: Option<Blocks>,
+    /// Why the inside has free quads though blocks were asked for.
+    pub backup: Option<Refusal>,
+}
+
+/// The blocks the inside was meshed in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Blocks {
+    pub blocks: usize,
+    /// The stretches of the centre lines by their pattern.
+    pub along: usize,
+    pub across: usize,
+    pub stems: usize,
+    /// The stretches with cells between the two limits of the scaled
+    /// Jacobian ([`super::quality::KEPT`] and [`super::quality::GOOD`]),
+    /// the poorest first.
+    pub flagged: Vec<Flagged>,
+}
+
+/// A stretch of blocks with cells that are kept but not good.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flagged {
+    /// The centre of its poorest cell.
+    pub at: P2,
+    pub least: f64,
+    /// How many of its cells are below the good limit.
+    pub cells: usize,
 }
 
 /// The growth that gives `count` layers the thickness of `spec` from the
@@ -137,7 +166,7 @@ fn two_at_a_time(spec: LayerSpec) -> (LayerSpec, LayerSpec) {
 
 /// The options of the mesh at twice the size, the first heights asked by
 /// boundary, and the layers that changed.
-fn twice(options: &Options) -> (Options, Vec<Option<f64>>, Vec<LayerChange>) {
+pub(crate) fn twice(options: &Options) -> (Options, Vec<Option<f64>>, Vec<LayerChange>) {
     let mut coarse = options.clone();
     coarse.size.max *= 2.0;
     coarse.size.min *= 2.0;
@@ -242,11 +271,11 @@ pub enum Pairing {
 }
 
 /// The cells of a mesh with its triangles of the inside joined in pairs.
-struct Paired {
-    cells: Vec<Vec<usize>>,
-    kinds: Vec<CellKind>,
-    pairs: usize,
-    singles: usize,
+pub(crate) struct Paired {
+    pub cells: Vec<Vec<usize>>,
+    pub kinds: Vec<CellKind>,
+    pub pairs: usize,
+    pub singles: usize,
 }
 
 /// Join the triangles of the inside in pairs.
@@ -526,7 +555,13 @@ impl Nodes<'_> {
 ///
 /// `mesh` is the mesh at twice the size with the cells of `paired`;
 /// `pieces` and `growth` are those of its layers.
-fn split(mesh: &Mesh2, paired: &Paired, growth: &[f64], pieces: &[Piece], loops: &[Loop]) -> Mesh2 {
+pub(crate) fn split(
+    mesh: &Mesh2,
+    paired: &Paired,
+    growth: &[f64],
+    pieces: &[Piece],
+    loops: &[Loop],
+) -> Mesh2 {
     let mut nodes = Nodes {
         points: mesh.nodes.clone(),
         held: (0..mesh.nodes.len()).map(|v| v < mesh.free_from).collect(),
@@ -732,6 +767,8 @@ pub fn mesh_with(
         least_irregular: least_irregular(&prepared),
         layers,
         smoothing,
+        blocks: None,
+        backup: None,
     };
     Ok((mesh, report))
 }

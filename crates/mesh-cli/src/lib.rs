@@ -92,7 +92,10 @@ triangles with quad layers at its walls, pushed through the thickness
 mesh2d.extrude says otherwise). The answer says so; `--dimension 3d`
 meshes the part in 3D, `--dimension 2d` the section of a thicker part.
 `--cells quads` makes quads only in a 2D part: quad layers at the walls
-and free quads in the rest, hexahedra over the thickness.
+and blocks along the centre lines of the rest, hexahedra over the
+thickness; free quads where the blocks cannot be made, and the report
+says why (the key mesh2d.quads set to free in the settings asks for
+free quads at once).
 The names of the boundaries are proposed (inlet, outlet, walls, vane_1
 ...); `kofl section propose` writes them as a section file with a
 picture to look at first, `kofl section set` renames them, sets roles

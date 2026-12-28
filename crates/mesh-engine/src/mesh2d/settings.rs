@@ -40,6 +40,19 @@ pub enum Cells {
     Quads,
 }
 
+/// `mesh2d.quads`: how the inside of a mesh of quads only is made.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Quads {
+    /// In blocks along the centre lines of the inside (PL-19); free
+    /// quads where the blocks cannot be made or miss the quality limit
+    /// (PL-17). The default.
+    #[default]
+    Blocks,
+    /// Free quads, without trying blocks.
+    Free,
+}
+
 /// The object `mesh2d` of the settings.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -47,6 +60,9 @@ pub struct Mesh2dSettings {
     /// `triangles` (the default) or `quads`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cells: Option<Cells>,
+    /// With `cells: quads`: `blocks` (the default) or `free`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quads: Option<Quads>,
     /// The layers of single boundaries, by name; they replace `layers`
     /// there. `count: 0` grows none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -186,6 +202,8 @@ pub struct ExtrudeSettings {
 pub struct Plan {
     pub level: Level,
     pub cells: Cells,
+    /// How the inside is made when the cells are quads only.
+    pub quads: Quads,
     pub size: SizeOptions,
     /// The layers of each boundary of the section.
     pub layers: Vec<Option<LayerSpec>>,
@@ -683,6 +701,7 @@ pub fn plan(
     Ok(Plan {
         level,
         cells: m.cells.unwrap_or_default(),
+        quads: m.quads.unwrap_or_default(),
         size,
         layers,
         fan_above: fan_above.to_radians(),

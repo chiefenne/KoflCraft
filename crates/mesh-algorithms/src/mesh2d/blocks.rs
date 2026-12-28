@@ -493,12 +493,12 @@ impl Layout {
             for (j, &p) in walked.iter().enumerate() {
                 let x = j as f64;
                 if x > c0.shift && x < end {
-                    push(axis.points[p], axis.sharp[p]);
+                    push(axis.points[p], axis.sharp[p] || axis.pinned[p]);
                 }
             }
             push(
                 place(axis, side, c1),
-                k + 1 < to && c1.shift == 0.0 && axis.sharp[c1.point],
+                k + 1 < to && c1.shift == 0.0 && (axis.sharp[c1.point] || axis.pinned[c1.point]),
             );
         }
         if let Some(first) = run.first_mut() {
@@ -624,13 +624,20 @@ impl Layout {
                     }
                 })
                 .collect();
-            // the walls of every stretch: their length in cells and the
-            // sharp corners inside them, each of which takes a node
-            let walls: Vec<[(f64, usize); 2]> = self
+            // The cells every wall of every stretch needs: as many as its
+            // length asks at the size there, and one more than the sharp
+            // corners inside it, each of which takes a node. A wall is
+            // never coarser than it asks; where the two walls of a
+            // stretch ask differently, the finer one decides.
+            let needs: Vec<[usize; 2]> = self
                 .stretches
                 .iter()
                 .map(|s| {
-                    [0, 1].map(|side| cells_along(&self.wall(s.branch, side, s.from, s.to), size))
+                    [0, 1].map(|side| {
+                        let (cells, corners) =
+                            cells_along(&self.wall(s.branch, side, s.from, s.to), size);
+                        (cells.round() as usize).max(corners + 1)
+                    })
                 })
                 .collect();
             // across a stretch every radius grows by a cell at least, and
@@ -659,7 +666,11 @@ impl Layout {
                             slots.root(slot_of[i][lo][side]),
                             slots.root(slot_of[i][hi][side]),
                         );
-                        let grows = stem.unwrap_or(0).max(walls[i][1 - side].1 + 1);
+                        let grows = stem.unwrap_or(0).max(if stem.is_some() {
+                            1
+                        } else {
+                            needs[i][1 - side]
+                        });
                         if n[high] < n[low] + grows {
                             if slots.fixed[high] || low == high || round == slots.parent.len() {
                                 broken = Some(i);
@@ -693,10 +704,7 @@ impl Layout {
                 }
                 match stretch.kind {
                     Kind::Along => {
-                        let [a, b] = walls[i];
-                        let cells = ((0.5 * (a.0 + b.0)).round() as usize)
-                            .max(a.1 + 1)
-                            .max(b.1 + 1);
+                        let cells = needs[i][0].max(needs[i][1]);
                         stretch.cells = [cells, cells];
                     }
                     Kind::Across { .. } | Kind::Stem { .. } => {
@@ -871,6 +879,69 @@ struct Local {
     walls: [Vec<(P2, bool)>; 2],
     /// The length of the centre line up to each station.
     along: Vec<f64>,
+}
+
+/// Where the radii that end at `nodes` of a wall start on the centre line,
+/// counted in stations: `feet` are the ends of the radii of the stations
+/// on the wall, in its order, and `nodes` lie on the wall in its order
+/// too. None when a node or a foot is not found on the wall.
+fn stations_of(wall: &[(P2, bool)], feet: &[P2], nodes: &[P2]) -> Option<Vec<f64>> {
+    let size = wall
+        .windows(2)
+        .map(|w| dist(w[0].0, w[1].0))
+        .fold(0.0, f64::max);
+    let tolerance = 1e-9 * size;
+    // how far along the wall a point is, looked for from `from` on
+    let place = |p: P2, from: usize, lengths: &[f64]| -> Option<(usize, f64)> {
+        (from..wall.len() - 1).find_map(|i| {
+            let (a, b) = (wall[i].0, wall[i + 1].0);
+            let ab = sub(b, a);
+            let l2 = dot(ab, ab);
+            let t = if l2 > 0.0 {
+                (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (dist(p, add(a, scale(ab, t))) <= tolerance)
+                .then(|| (i, lengths[i] + t * (lengths[i + 1] - lengths[i])))
+        })
+    };
+    let mut lengths = vec![0.0];
+    for w in wall.windows(2) {
+        lengths.push(lengths[lengths.len() - 1] + dist(w[0].0, w[1].0));
+    }
+    let mut at_foot = Vec::with_capacity(feet.len());
+    let mut from = 0;
+    for &foot in feet {
+        let (i, s) = place(foot, from, &lengths)?;
+        from = i;
+        at_foot.push(s);
+    }
+    let mut out = Vec::with_capacity(nodes.len());
+    let mut from = 0;
+    let mut k = 0;
+    for &node in nodes {
+        let (i, s) = place(node, from, &lengths)?;
+        from = i;
+        // the stations whose radii end before the node, and at it
+        while k + 2 < at_foot.len() && at_foot[k + 1] < s {
+            k += 1;
+        }
+        let mut last = k + 1;
+        while last + 1 < at_foot.len() && at_foot[last + 1] <= s {
+            last += 1;
+        }
+        let span = at_foot[k + 1] - at_foot[k];
+        out.push(if at_foot[k + 1] <= s {
+            // every radius from k + 1 to `last` ends at the node
+            0.5 * ((k + 1) as f64 + last as f64)
+        } else if span > 0.0 {
+            k as f64 + ((s - at_foot[k]) / span).clamp(0.0, 1.0)
+        } else {
+            k as f64
+        });
+    }
+    Some(out)
 }
 
 /// Places 0 ..= pieces along a run of pieces with these weights, `count`
@@ -1338,14 +1409,41 @@ impl Builder<'_> {
         match stretch.kind {
             Kind::Along => {
                 let cells = stretch.cells[0];
-                let centre_points = self.divide(&local.centres, cells)?;
+                let wall_points = [
+                    self.divide_wall(&local.walls[0], cells)?,
+                    self.divide_wall(&local.walls[1], cells)?,
+                ];
+                // The nodes of the centre line lie where the radii of the
+                // wall nodes on either side end, half way between the
+                // two: the lines across the stretch follow its radii.
+                let stations = [0, 1].map(|side| {
+                    stations_of(&local.walls[side], &local.feet[side], &wall_points[side])
+                });
+                let centre_points = match stations {
+                    [Some(a), Some(b)] => {
+                        let mut out = Vec::with_capacity(a.len());
+                        let mut before = 0.0f64;
+                        let last = pieces as f64;
+                        for (j, (sa, sb)) in a.iter().zip(&b).enumerate() {
+                            // in order, and room for the nodes that follow
+                            let left = (a.len() - j) as f64;
+                            let least = before + 1e-3 * (last - before) / (left + 1.0);
+                            let most = last - 1e-3 * (last - before) * left / (left + 1.0);
+                            let at = (0.5 * (sa + sb)).clamp(least, most.max(least));
+                            before = at;
+                            let k = (at.floor() as usize).min(pieces - 1);
+                            let (from, to) = (local.centres[k], local.centres[k + 1]);
+                            out.push(add(from, scale(sub(to, from), at - k as f64)));
+                        }
+                        out
+                    }
+                    _ => self.divide(&local.centres, cells)?,
+                };
                 let top_first = radius[0][0][radius[0][0].len() - 1];
                 let top_last = radius[1][0][radius[1][0].len() - 1];
                 let top = self.line(top_first, &centre_points, top_last, false);
-                for side in 0..2 {
-                    let wall_points = self.divide_wall(&local.walls[side], cells)?;
-                    let bottom =
-                        self.line(radius[0][side][0], &wall_points, radius[1][side][0], true);
+                for (side, points) in wall_points.iter().enumerate() {
+                    let bottom = self.line(radius[0][side][0], points, radius[1][side][0], true);
                     self.block(&bottom, &top, &radius[0][side], &radius[1][side])?;
                 }
             }
@@ -1701,6 +1799,7 @@ mod tests {
             previous: (0..n).map(|i| (i + n - 1) % n).collect(),
             turn: vec![0.0; n],
             sharp: vec![false; n],
+            pinned: vec![false; n],
             points,
             ..Axis::default()
         };
