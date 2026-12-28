@@ -142,7 +142,7 @@ $env:FOEHN="$HOME\Foehncraft\target\release\foehn.exe"; cargo m1 --require-gmsh 
 
 For `cargo m1 --require-openfoam` (the `polyMesh` export read by OpenFOAM)
 have `checkMesh` on `PATH`, or name it with `CHECKMESH`. On Debian and
-Ubuntu: `sudo apt-get install --no-install-recommends openfoam`. OpenFOAM is
+Ubuntu 24.04 (26.04 has no package): `sudo apt-get install --no-install-recommends openfoam`. OpenFOAM is
 a program of its own that reads the finished files; KoflCraft does not link
 to it.
 
