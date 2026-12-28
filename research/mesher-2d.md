@@ -383,3 +383,168 @@ More layers or a larger growth close the gap, as in the mixed mesh.
 - Cells at the tip of a fan have a scaled Jacobian of 0.5 to 0.71 by their
   shape.
 
+
+## Step 2, part 2a as built: blocks along the centre lines
+
+Part 2a is the blocking of PL-19 for the **inside** of a part (what its wall
+layers leave), as an algorithm with tests and a benchmark. `kofl mesh` does
+not use it yet: the join to the wall layers, the check with the free quads as
+backup and the command are part 2b. Code: `mesh2d/centreline.rs` (centre
+lines), `mesh2d/blocks.rs` (blocks, counts, grid). Clean-room: built from the
+paper of Cheny, Corman, Ledoux, Ray and Sokolov ("Planar quad meshing with
+guarantees", 2026; read in full, no code opened) and from Soni's
+interpolation as the textbooks give it. Where the method below leaves the
+paper it says so; those parts are derived here and checked by the numbers
+at the end, not proved.
+
+### Centre lines
+
+The loops of the region are divided into pieces a quarter of the local cell
+size long. The constrained Delaunay triangulation of the points
+(`planar::Cdt`) gives, inside the region, triangles whose circumcentres are
+points of the centre lines (the medial axis); two triangles with one circle
+are one point. A triangle with one neighbour is the end of a line, one with
+three a junction. Three rules tidy the lines (the paper moves boundary
+points instead; here the points stay, since the mesh is put on the true
+boundary afterwards):
+
+- an end whose points lie on its neighbour's circle within 5 % of the
+  spacing is taken into the neighbour (noise of a round wall);
+- no line runs into a convex corner that turns by less than 45°, and none
+  into a rounded end whose arc spans less than 100°: two cells meet there,
+  the cells follow the wall round it;
+- a point where the loop turns by more than 20° is a **sharp corner**: the
+  mesh has a node there.
+
+Every crossing of a line with a Delaunay edge is a **station**: a centre, the
+boundary point on the left (a) and on the right (b), the radius, and the
+**medial angle** between the two radii.
+
+### Three patterns by the medial angle
+
+A stretch is a run of stations of one kind.
+
+- **Along** (angle 135° or more, the walls nearly parallel; the paper's
+  green pattern): the centre line is a line of the mesh, with one block on
+  either side between wall and centre line.
+- **Across** (below 135°, the walls open like a wedge; the paper's red
+  pattern, and its blue one where the stretch starts in a corner): the
+  centre line is the diagonal of a block, the kite, and beside it lie two
+  blocks along the walls that are as high as the radius at the narrow end.
+- **Stem** (not in the paper): where the two radii at a junction are closer
+  together than 50°, the stretch from the junction back to where they stand
+  at 90° gets no cells of its own. This is the centre line between two
+  bodies that runs out into open space. Seen from the junction the two
+  bodies are one, the two radii to them are nearly the same line, and a kite
+  between them would have their angle as its sharpest corner. Both radii
+  are replaced by one line: the centre line back to the narrow end and the
+  radius there. The blocks of the branches on either side lie against it.
+  The node at the narrow end has three cells (the kite before it and one
+  block on either side), at 90° and twice 135°.
+
+The paper lays its patterns over every short piece of the axis and then
+quantizes a T-mesh (Campen, Bommes and Kobbelt 2015). Here they lie over
+whole stretches, which makes the counts simple.
+
+### Counts that fit by construction
+
+Let n be the number of cells on a radius, between wall and centre line.
+
+- Along a stretch n stays, on either side; the number of cells along the
+  centre line is free (the same on both sides).
+- Across a stretch, from the narrow end to the wide end, n grows by the
+  number of cells along the **other** wall: the lines that leave the other
+  wall cross the centre line and run on beside this wall. In a corner n is 0.
+- Along a stem both n grow by its number of cells.
+- Where branches meet, a radius has one n for the two branches beside it.
+
+So n is chosen per radius (one unknown for all radii an along stretch
+joins), from the number of cells of the asked sizes on it, and raised until
+every across stretch grows by one cell at least and by one more for every
+sharp corner inside the other wall. Every choice gives a mesh in which no
+line ends inside the region. A stretch whose rule cannot be met (a ring of
+across stretches) becomes an along stretch; none of the six outlines needs
+that. This replaces the general quantization; what it does not do is balance
+the sizes: the counts are lower bounds, so where one wall is fine and the
+other coarse, cells are longer than asked along the fine wall (three cells
+round the fan behind the airfoil).
+
+The cells on a radius are counted by halving the line until Simpson's rule
+and the trapezoid agree within 2 %: next to a wall, one over the size falls
+by a factor of a thousand, and a rule on three points counts 1,500 cells
+where there are 37 (first size 0.0005, growing by 0.2 per unit of length,
+on a radius 4.5 long).
+
+### The grid
+
+- **Feet.** The centre lines come from points, so a radius steps from point
+  to point while its centre moves steadily. The foot is put between the
+  points: where the centre lies between the two lines of equal distance to
+  the neighbour points, as a share of half an edge either way. It depends on
+  the centre and the point alone, so all branches at a junction agree, and
+  on a straight wall it is the true foot. On a sharp corner the foot stays,
+  as the true radius does; the kind of the blocks changes once at most while
+  it stays, since two cuts would leave a block with a side of no length.
+- **Sides.** The nodes on a radius follow the sizes (the same count as
+  above). Every other side, a wall, the centre line or the edge of a kite,
+  is divided by its own length over the sizes; a wall gets a node on every
+  sharp corner inside it.
+- **Insides.** Transfinite interpolation with the shares of the nodes along
+  the sides as parameters (Soni 1985), not their numbers: with radii graded
+  by a thousand, numbers fold the cells next to the wall.
+- **Smoothing.** `mesh2d::relax`, the fold-free corner energy of the block
+  smoother, boundary nodes held.
+
+A rounded end with an arc of 100° or more (the paper's purple pattern) is
+not built and is refused; none of the six outlines has one after the rules
+above.
+
+### Benchmark against free quads (ALG-16)
+
+`cargo run --release -p mesh-algorithms --example mesh2d_centre_lines`.
+Candidate: the blocks, on the inside of each outline. Classical side: the
+free quads of part 1, which are the whole mesh with its wall layers, so the
+cell counts are not comparable and the irregular nodes of the free quads
+include those of the fans (a few per sharp tip).
+
+| Outline | Stretches along / across / stems | Blocks | Cells | Least scaled Jacobian, raw and smoothed | Mean | Irregular nodes (3 / 5 / 6 cells) | Fewest | Free quads: least | Free quads: irregular |
+|---|---|---|---|---|---|---|---|---|---|
+| channel | 14 / 20 / 6 | 80 | 2,783 | 0.154, 0.580 | 0.972 | 24 (2 / 22 / 0) | 20 | 0.591 | 203 |
+| cylinder in a duct | 4 / 8 / 0 | 24 | 547 | 0.782, 0.887 | 0.993 | 4 (0 / 4 / 0) | 4 | 0.642 | 33 |
+| backward step | 2 / 6 / 0 | 12 | 900 | 0.419, 0.748 | 0.980 | 1 (0 / 1 / 0) | 1 | 0.628 | 57 |
+| airfoil | 4 / 6 / 0 | 18 | 2,202 | 0.692, 0.772 | 0.987 | 4 (0 / 4 / 0) | 4 | 0.540 | 166 |
+| plate with holes | 28 / 26 / 0 | 126 | 2,948 | 0.536, 0.637 | 0.982 | 32 (0 / 28 / 4) | 36 | 0.578 | 197 |
+| three-element wing | 10 / 10 / 4 | 42 | 4,041 | 0.449, 0.540 | 0.952 | 12 (0 / 12 / 0) | 12 | 0.540 | 280 |
+
+Centre lines take 13 to 280 ms, the smoothing 6 to 200 ms. "Fewest" counts a
+node with six cells twice, which is why the plate lies below it: where three
+along stretches meet between three holes, six cells of 60° share a node.
+
+**Outcome.** The blocks are kept as the proposal for the inside: no cell
+below the limit of 0.4 on any of the six outlines, a mean of 0.95 to 0.99
+(free quads 0.95 to 0.98), and the irregular nodes at the fewest possible on
+four, within two pairs of it on the channel, against 6 to 57 times as many.
+The worst cell is better on four outlines and within 0.02 on two (channel
+0.580 against 0.591, wing 0.540 against 0.540). The free quads
+stay as the backup of PL-17.
+
+What each rule is worth, from the runs while it was built: with feet on the
+points, 25 cells of the channel had a side of no length; with numbers as
+parameters and three-point counts, 123 cells behind the airfoil were folded;
+without stems, 492 cells of the wing were collapsed in thin kites between
+its elements, and the fans round the vane tails of the channel took 600
+more cells.
+
+### What part 2a leaves open
+
+- The join to the wall layers, the cell-by-cell check with free quads where
+  a block misses the limit, and `kofl mesh` (part 2b); the cross field as
+  rival, the proposal and the editing (PL-19, PL-22, PL-23).
+- No proof of the geometry: the paper proves that a blocking exists and
+  conjectures that its cells do not fold under refinement; the stem and the
+  counts by lower bounds are outside even that. Every grid is measured.
+- Counts are not balanced against the sizes asked (above).
+- A rounded end, a branch that lies wholly in the sector of one sharp
+  corner, and two stems that share a radius are refused.
+- A wall that is a curve is followed by the polygon of the layer tops; with
+  no layers the nodes would have to be put on the curve itself.
