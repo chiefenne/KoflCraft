@@ -155,6 +155,42 @@ fn the_nodes_of_a_boundary_lie_on_its_curves_in_a_block_mesh() {
     }
 }
 
+/// Keep: a wall is as fine in a block mesh as its sizes ask (PL-13, the
+/// cells on a circle and the smallest cell are rules for the wall): every
+/// boundary with layers has at least 85 % of the cells that the free
+/// quads give it, which are sized from the same field. A block has the
+/// same count of cells on its two walls, so one of them gives way: where
+/// the finer wall does not decide (the mean of the two, say), the airfoil
+/// is left with 59 % of its cells and a vane of the channel with 76 %,
+/// in a mesh that passes every quality limit with fewer cells.
+#[test]
+fn a_wall_is_as_fine_in_a_block_mesh_as_its_sizes_ask() {
+    for (name, outline, options) in cases() {
+        if NOT_YET.contains(&name) {
+            continue;
+        }
+        let (m, _) = block_quads::mesh_from_blocks(&outline, &options)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        let (free, _) = quads::mesh(&outline, &options).unwrap();
+        let on = |mesh: &Mesh2, boundary: usize| {
+            mesh.boundary
+                .iter()
+                .filter(|e| e.boundary == boundary)
+                .count()
+        };
+        for (boundary, layers) in options.layers.iter().enumerate() {
+            if layers.is_none() {
+                continue;
+            }
+            let (blocks, asked) = (on(&m, boundary), on(&free, boundary));
+            assert!(
+                100 * blocks >= 85 * asked,
+                "{name}: boundary {boundary} has {blocks} cells in blocks, {asked} with free quads"
+            );
+        }
+    }
+}
+
 /// The layer nodes round the cylinder of the duct, counted by the layer
 /// height they stand at.
 fn rings_round_the_cylinder(m: &Mesh2, built: LayerSpec) -> Vec<usize> {

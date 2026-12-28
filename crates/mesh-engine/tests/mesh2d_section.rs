@@ -774,16 +774,18 @@ fn the_channel_mesh_is_good_at_every_level() {
     }
 }
 
-/// Keep: asked for quads (`mesh2d.cells`, PL-17), the channel is meshed
-/// with quads only at every level, from the STEP file as from the STL:
-/// no triangle, no folded cell, no cell below the good limit, hexahedra
-/// only when pushed through the thickness, and the report names the
-/// method, counts the nodes where not four cells meet against the fewest
-/// possible, and says what became of an odd count of layers. A plan that
-/// dropped the key and meshed triangles, an extrude that kept a prism, or
-/// a report that passed the built layers off as the asked ones breaks it;
-/// the tests of the core never see the settings, the names or the
-/// extrude.
+/// Keep: asked for quads (`mesh2d.cells`, PL-17 to PL-20), the channel
+/// is meshed with quads only at every level, from the STEP file as from
+/// the STL, in blocks along its centre lines: no triangle, no folded
+/// cell, no cell below the good limit, hexahedra only when pushed through
+/// the thickness, and the report names the method, counts the blocks and
+/// the nodes where not four cells meet (a few more than the fewest
+/// possible, where free quads leave some hundreds), and says what became
+/// of an odd count of layers. A plan that dropped the key and meshed
+/// triangles, a build that went back to free quads without a word, an
+/// extrude that kept a prism, or a report that passed the built layers
+/// off as the asked ones breaks it; the tests of the core never see the
+/// settings, the names, the arcs of a STEP file or the extrude.
 #[test]
 fn the_channel_is_meshed_with_quads_only_when_asked() {
     let quads = settings(r#"{"mesh2d": {"cells": "quads"}}"#);
@@ -803,7 +805,8 @@ fn the_channel_is_meshed_with_quads_only_when_asked() {
             // five vanes in a channel with four square corners at its
             // open ends: 4 (1 - 5) - 4 = -20
             assert_eq!(made.least_irregular, 20);
-            assert!(made.irregular.total() >= 20);
+            assert!((20..=30).contains(&made.irregular.total()), "{made:?}");
+            assert!(made.backup.is_none(), "{:?}", made.backup);
             let solid = build::extrude(&section, &p, &m).unwrap();
             assert_eq!(solid.cell_count(), m.cells.len());
             assert_eq!(solid.inverted_faces(), 0);
@@ -812,9 +815,12 @@ fn the_channel_is_meshed_with_quads_only_when_asked() {
             let thickness = section.thickness.unwrap();
             assert!((volume - q.area * thickness).abs() < 1e-9 * volume);
             let report = build::report(&section, &p, &m, &q, solid.cell_count(), Some(&made));
-            assert_eq!(report["algorithm"], build::MESH2D_QUADS_ALGORITHM);
+            assert_eq!(report["algorithm"], build::MESH2D_BLOCK_QUADS_ALGORITHM);
             assert_eq!(report["cells"], "quads");
-            assert_eq!(report["quads"]["method"], "free quads");
+            assert_eq!(report["quads"]["method"], "blocks");
+            assert!(report["quads"]["blocks"]["count"].as_u64().unwrap() >= 50);
+            assert_eq!(report["quads"]["blocks"]["flagged"], serde_json::json!([]));
+            assert!(report["quads"]["backup"].is_null());
             assert_eq!(report["quads"]["irregular_nodes"]["fewest_possible"], 20);
             assert_eq!(report["mesh"]["triangles"], 0);
             assert_eq!(report["quality"]["gate"], "passed");
@@ -859,6 +865,68 @@ fn the_channel_is_meshed_with_quads_only_when_asked() {
     assert!(report["quads"].is_null());
     // and a word that is no kind of cell is refused when the settings are read
     assert!(serde_json::from_str::<MeshSettings>(r#"{"mesh2d": {"cells": "squares"}}"#).is_err());
+}
+
+/// Keep: the report of a mesh of quads says how its inside was really
+/// made (PL-17: free quads are the backup, and the report says where).
+/// Asked for free quads (`mesh2d.quads`), the channel gets them without
+/// the blocks being tried, under the name of that method. Where the
+/// blocks were tried and not kept, the report still names the free quads
+/// as the method, with the reason and the place under `quads.backup` and
+/// in a note that names the key. A report that took the method from the
+/// settings would call a backup mesh a block mesh, and the evidence file
+/// beside it would name a method that did not make the mesh; the tests of
+/// the core see the reason but never the report.
+#[test]
+fn the_report_names_the_quads_that_were_really_made() {
+    let section = channel();
+    let free = settings(r#"{"mesh2d": {"cells": "quads", "quads": "free"}}"#);
+    let p = plan(&section, &free, Some(Level::Coarse)).unwrap();
+    let (m, q, made) = build::mesh_reported(&section, &p).unwrap();
+    let mut made = made.expect("what the quads were made of");
+    assert!(made.blocks.is_none() && made.backup.is_none());
+    assert!(made.irregular.total() > 100, "{:?}", made.irregular);
+    assert_eq!(build::algorithm(Some(&made)), build::MESH2D_QUADS_ALGORITHM);
+    let report = build::report(&section, &p, &m, &q, m.cells.len(), Some(&made));
+    assert_eq!(report["algorithm"], build::MESH2D_QUADS_ALGORITHM);
+    assert_eq!(report["quads"]["method"], "free quads");
+    assert!(report["quads"]["blocks"].is_null() && report["quads"]["backup"].is_null());
+    let about_blocks = |report: &serde_json::Value| -> Vec<String> {
+        report["notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|n| n.as_str())
+            .filter(|n| n.contains("blocks"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert!(about_blocks(&report).is_empty());
+
+    // the same mesh as the backup of blocks that were not kept
+    made.backup = Some(mesh_algorithms::mesh2d::Refusal {
+        message: "a cell of the blocks has a scaled Jacobian of 0.1".to_owned(),
+        at: Some([0.25, -0.5]),
+    });
+    assert_eq!(build::algorithm(Some(&made)), build::MESH2D_QUADS_ALGORITHM);
+    let report = build::report(&section, &p, &m, &q, m.cells.len(), Some(&made));
+    assert_eq!(report["algorithm"], build::MESH2D_QUADS_ALGORITHM);
+    assert_eq!(report["quads"]["method"], "free quads");
+    assert_eq!(
+        report["quads"]["backup"],
+        serde_json::json!({
+            "why": "a cell of the blocks has a scaled Jacobian of 0.1",
+            "at": [0.25, -0.5],
+        })
+    );
+    let notes = about_blocks(&report);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(
+        notes[0].contains("scaled Jacobian of 0.1") && notes[0].contains("mesh2d.quads"),
+        "{notes:?}"
+    );
+    // a word that is no way to make quads is refused when the settings are read
+    assert!(serde_json::from_str::<MeshSettings>(r#"{"mesh2d": {"quads": "tiles"}}"#).is_err());
 }
 
 /// Keep: the names can be changed by hand and the section stays whole

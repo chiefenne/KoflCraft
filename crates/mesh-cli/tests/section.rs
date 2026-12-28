@@ -405,13 +405,18 @@ fn a_flat_part_without_thickness_is_meshed_one_cell_thick() {
 }
 
 /// Keep: `--cells quads` is the one switch for quads only (PL-17): the
-/// command meshes the channel with quad layers and free quads, says so in
-/// its answer with the count of nodes where not four cells meet, writes
-/// hexahedra only, and writes the choice into settings.json so that the
-/// same settings give the same mesh again. On a part that is meshed in 3D
-/// the switch is refused by name instead of being dropped. A front end
-/// that forgot to pass the flag on meshes triangles without a word; the
-/// engine tests set the key in the settings and never run the command.
+/// command meshes the channel with quad layers and blocks, says so in its
+/// answer with the count of the blocks and of the nodes where not four
+/// cells meet, writes hexahedra only, names the method that made the mesh
+/// in the evidence file, and writes the choice into settings.json (with
+/// the key that asks for free quads instead) so that the same settings
+/// give the same mesh again; with that key set to free the same command
+/// gives free quads and says so. On a part that is meshed in 3D the
+/// switch is refused by name instead of being dropped. A front end that
+/// forgot to pass the flag on meshes triangles without a word, and one
+/// that took the name of the method from the settings would sign a mesh
+/// of free quads as a block mesh; the engine tests set the keys in the
+/// settings and never run the command.
 #[test]
 fn quads_only_are_asked_for_with_one_switch() {
     let dir = fresh("quads");
@@ -428,21 +433,54 @@ fn quads_only_are_asked_for_with_one_switch() {
     );
     let next = r["next"].as_str().unwrap();
     assert!(
-        next.contains("free quads") && next.contains("not four cells"),
+        next.contains("blocks") && next.contains("not four cells") && next.contains("mesh2d.quads"),
         "{next}"
     );
     let report = read(dir.join("out/report.json"));
     assert_eq!(report["cells"], "quads");
     assert_eq!(report["mesh"]["triangles"], 0);
-    assert_eq!(report["quads"]["method"], "free quads");
+    assert_eq!(report["quads"]["method"], "blocks");
     assert_eq!(report["quality"]["gate"], "passed");
     let evidence = read(dir.join("out/mesh-evidence.json")).to_string();
     assert!(
-        evidence.contains("mesh2d_layers_free_quads_v1"),
+        evidence.contains("mesh2d_layers_centre_line_blocks_v1"),
         "{evidence}"
     );
     let settings = read(dir.join("out/settings.json"));
     assert_eq!(settings["mesh2d"]["cells"], "quads");
+    assert_eq!(settings["mesh2d"]["quads"], "blocks");
+    // the key set to free: free quads, named as such in answer and evidence
+    std::fs::write(
+        dir.join("free.json"),
+        r#"{"mesh2d": {"cells": "quads", "quads": "free"}}"#,
+    )
+    .unwrap();
+    let (ok, free) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "free",
+            "--settings",
+            "free.json",
+        ],
+    );
+    assert!(ok, "{free}");
+    let next = free["next"].as_str().unwrap();
+    assert!(
+        next.contains("free quads") && !next.contains("tried"),
+        "{next}"
+    );
+    assert_eq!(
+        read(dir.join("free/report.json"))["quads"]["method"],
+        "free quads"
+    );
+    let evidence = read(dir.join("free/mesh-evidence.json")).to_string();
+    assert!(
+        evidence.contains("mesh2d_layers_free_quads_v1")
+            && !evidence.contains("mesh2d_layers_centre_line_blocks_v1"),
+        "{evidence}"
+    );
     let (ok, again) = kofl(
         &dir,
         &[
