@@ -1238,3 +1238,115 @@ the lines are blocks with cells that can be measured.
   the lines made into four-sided patches (`Field::layout` refuses
   holes); then the blocks joined to the wall layers, the cells
   measured, and the pick.
+
+## Step 2, part 3d: places with no room for a cell are corners on the wall
+
+Requirements section 4h, PL-19 (second part), ALG-16. After part 3c
+every test outline has a field, but beside a rounding the field
+resolves its singular points still lie in the flow, closer to the wall
+than a cell: 0.13 radii off the ring of the cylinder. A layout with a
+block corner there would have a block with no room for a cell between
+the corner and the wall. This part takes such places onto the wall
+after the field is laid. No command changes, and it is still not a
+layout.
+
+### Method
+
+The freedom is that of Lyon, Campen & Kobbelt 2021 ("Quad layouts via
+constrained T-mesh quantization"): a singular point of a layout may be
+moved, also onto the boundary, where that makes the layout simpler.
+`block::propose::field_corners` does it for the section of a sweep
+with one wall loop; the rule here is for the inside of a 2D part, with
+bodies, wall layers and the cells of its mesh.
+
+`mesh2d::field::without_room` picks the points of a field that go onto
+a wall, and `mesh2d::field::of` lays the field again until none is
+left:
+
+- **Which points.** A point where five blocks meet (index −1) goes onto
+  the wall nearest to it when it is closer than one cell or closer than
+  two mesh sizes of the field. A cell is as long as the edge of the loop
+  there, as the wall layers left it (the mesh at twice the size; the
+  two cells it is split into are then as high as they are long at
+  least). Two mesh sizes is the reach within which the field cannot tell
+  a point from one on the wall (`block::propose::NEAR_WALL`); without
+  it a coarse field moves two of the cylinder's four points and leaves
+  two.
+- **Where.** The point of the loop nearest to its place on the wall
+  becomes a corner of the layout where the wall itself does not turn:
+  three blocks meet the wall there, each with a third of the half turn
+  (`Hole.rounded` and the `rounded` corners of the outline, a quarter
+  turn less). The closest points go first. A point whose corner would
+  lie within its reach of another corner of the loop, one of the part
+  or one put there for a closer point, stays in the flow.
+- **Points where three blocks meet stay in the flow.** On a wall that
+  does not turn, the one block at such a corner would have a corner of
+  a half turn: a cell with a straight angle. Where the wall turns
+  within a few cells, part 3c has made the corner already.
+- **The field is laid again from the points that stay**
+  (`block::cross_field::Field::with_points`: the same mesh, walls and
+  refinement, without the start), as often as a point is left without
+  room. A new start is not as good: on the plate with holes with 350
+  wall points, 35 of the 36 places go onto the rings at once, and a
+  start with those 35 corners on the walls no longer finds the point
+  that stays, so the field is refused. Laid again from its points, the
+  last place comes within reach and goes in a second round.
+
+### Measured on the six outlines (ALG-16)
+
+`cargo run --release -p mesh-algorithms --example mesh2d_cross_field`,
+400 wall points, against the blocks along the centre lines:
+
+| Outline | Fewest | Centre lines: nodes | blocks | time | Field: corners with lines | points in the flow | lines | time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| channel | 20 | 22 | 75 | 0.27 s | 21 | 1 | 45 | 1.1 s |
+| cylinder in a duct | 4 | 4 | 24 | 0.02 s | 4 | 0 | 8 | 3.2 s |
+| backward step | 0 | 4 | 12 | 0.06 s | 1 | 0 | 2 | 0.1 s |
+| airfoil | 2 | 11 | 18 | 0.16 s | 4 | 0 | 8 | 1.3 s |
+| plate with holes | 36 | 32 | 100 | 0.11 s | 36 | 0 | 72 | 0.7 s |
+| three-element wing | 6 | 92 | 28 | 1.1 s | 12 | 0 | 24 | 1.3 s |
+
+- **Cylinder**: four corners on the ring, two lines from each to the
+  walls of the duct, no point in the flow: the hand blocking round a
+  ring of wall layers, which is the O-grid.
+- **Plate with holes**: all 36 places are corners on the rings of the
+  holes (at once with 400 wall points, in two rounds with 350); 72
+  lines in place of 180.
+- **Channel**: the place of five blocks at the bend is a corner on the
+  inner wall; the point of three blocks stays in the flow beside the
+  last vane.
+- Step, airfoil and wing are as in part 3c.
+
+The places where the blocks of the field do not meet four at a time
+(corners with lines and points) are 22, 4, 1, 4, 36 and 12, against 22,
+4, 4, 11, 32 and 92 irregular nodes of the blocks along the centre
+lines. With 160 wall points the cylinder, the airfoil and the wing
+come out the same and the channel keeps its two points; the plate
+needs 300 or more (its field is refused with 160 and 240) and comes
+out the same with 300, 350 and 400.
+
+Outcome so far: on every outline but the plate the field now has no
+more irregular places than the centre lines, and far fewer on the
+airfoil and the wing. **The centre lines stay the layout that is
+proposed** until the lines are blocks with cells that can be measured.
+
+### What part 3d leaves open
+
+- **A point where three blocks meet close to a wall** stays in the
+  flow (the channel). It needs a rule of its own when the blocks are
+  made: moved off the wall by a cell, or its thin block joined to the
+  one beside it.
+- **The corner is a point of the loop**, up to half a cell from the
+  place the field has for it.
+- **The refinement is a Newton iteration to the nearest balance of the
+  points, not a descent.** From places pushed 5 % off, the points
+  beside a hole fall onto its wall on a coarse mesh; from 25 % off
+  they end half way to the corners of the square. A field is therefore
+  laid again only from the places it has, and the places it starts
+  from are those of its own start.
+- **The mesh of the field** is even: the plate with its narrow gaps
+  needs 300 wall points, and which roundings are tight (part 3c) still
+  follows it.
+- **The layout**, as before: lines side by side joined or ended on one
+  another, four-sided patches, blocks joined to the wall layers, the
+  cells measured, the pick.

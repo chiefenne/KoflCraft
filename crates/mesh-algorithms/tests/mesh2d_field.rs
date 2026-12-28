@@ -17,22 +17,30 @@ fn options() -> Options {
     }
 }
 
-fn distance(a: P2, b: P2) -> f64 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2)).sqrt()
+/// The wall points of a field that are corners put there for a point
+/// where five blocks meet.
+fn corners_on_walls(field: &Field) -> Vec<usize> {
+    let o = field.outline();
+    (0..o.points.len())
+        .filter(|&i| o.rounded[i] == Some(-1))
+        .collect()
 }
 
 /// Keeps: the inside of a part gets one field for all its loops, the
-/// outline and every body in the flow, and that field has four singular
-/// points of index −1 for each round body (4 (1 − bodies) less the four
-/// corners of the outline). Round the cylinder in the duct each of them
-/// is off the ring of the body by less than a third of the ring's
-/// radius, where the theory has them (0.13 radii off the ring of a body
-/// in a wide section); between the holes of the plate, which lie close
-/// together, they are shared out unevenly and only counted.
-/// Breaks when: `field::of` leaves the bodies out (no point is called
-/// for and none is found), leaves the corners of the outline out (four
-/// more points are called for), takes another loop than the largest for
-/// the outline (the mesh of the field cannot be made), or when
+/// outline and every body in the flow, and that field calls for four
+/// places where five blocks meet for each round body (4 (1 − bodies)
+/// less the four corners of the outline). A cell has no room between
+/// such a place and the ring of the body (the theory has it 0.13 radii
+/// off the ring of a body in a wide section), so it is a corner on the
+/// ring: the cylinder in the duct has no point in the flow and four
+/// corners on its ring, one in every quarter of it, within 25° of the
+/// diagonal. On the plate the places are shared out unevenly between
+/// the holes, which lie close together, and are only counted.
+/// Breaks when: `field::of` leaves the bodies out (no place is called
+/// for), leaves the corners of the outline out (four more are called
+/// for), takes another loop than the largest for the outline (the mesh
+/// of the field cannot be made), leaves the points beside the ring in
+/// the flow or puts their corners on the outline, or when
 /// `block_quads::inside` hands on other loops than the rings of the wall
 /// layers leave.
 /// No other test sees it: the tests of the field itself give it its
@@ -50,26 +58,100 @@ fn the_inside_of_a_part_gets_one_field_for_its_outline_and_its_bodies() {
         assert_eq!(bodies, outline.loops.len() - 1, "{name}: a loop per body");
         let field = field::of(&inside, &options()).expect("the field");
         assert_eq!(field.holes(), bodies, "{name}");
-        assert_eq!(field.singular.len(), 4 * bodies, "{name}");
+        let on_walls = corners_on_walls(&field);
         assert!(field.singular.iter().all(|s| s.index == -1), "{name}");
+        assert_eq!(field.singular.len() + on_walls.len(), 4 * bodies, "{name}");
         if bodies > 1 {
             continue;
         }
+        assert!(field.singular.is_empty(), "{name}: {:?}", field.singular);
         // the ring of the body, as the field has it
-        let ring = field.outline().lap(1);
+        let o = field.outline();
+        let ring = o.lap(1);
         let n = ring.len() as f64;
         let centre = ring
             .iter()
             .fold([0.0, 0.0], |c, p| [c[0] + p[0] / n, c[1] + p[1] / n]);
-        let radius = ring.iter().map(|&p| distance(p, centre)).sum::<f64>() / n;
-        for s in &field.singular {
-            let off = (distance(s.at, centre) - radius) / radius;
-            assert!(
-                off > 0.0 && off < 1.0 / 3.0,
-                "{name}: a point {off:.3} radii off the ring of the body"
-            );
+        let mut quarters = Vec::new();
+        for &i in &on_walls {
+            assert_eq!(o.loop_of(i), 1, "{name}: a corner on the outline");
+            let p = o.points[i];
+            let angle = (p[1] - centre[1]).atan2(p[0] - centre[0]).to_degrees();
+            let off = (angle.rem_euclid(90.0) - 45.0).abs();
+            assert!(off < 25.0, "{name}: a corner {off:.0}° off the diagonal");
+            quarters.push(angle.rem_euclid(360.0).div_euclid(90.0) as usize);
         }
+        quarters.sort_unstable();
+        assert_eq!(quarters, vec![0, 1, 2, 3], "{name}");
     }
+}
+
+/// Keeps: whether the places beside a round body are corners on its
+/// ring is decided by the cells there. Round a body of radius 1 in a
+/// square of 4 the field has its four points a tenth to a third of the
+/// radius off the ring. Where the ring is cut in 16 edges (cells of
+/// 0.39) no cell has room between, and the four are corners on the
+/// ring, with two lines each; where it is cut in 96 (cells of 0.065)
+/// they stay in the flow, with five lines each.
+/// Breaks when: the points are taken onto the wall whatever the cells
+/// are, or never; the length of a cell is taken from the outline (4
+/// here) or from the mesh of the field.
+/// No other test sees it: the test outlines are each meshed at one
+/// size.
+#[test]
+fn the_cells_at_a_ring_decide_whether_its_points_are_corners_on_it() {
+    let section = vec![[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]];
+    let fine = Options {
+        wall_points: 480,
+        ..Options::default()
+    };
+    for (pieces, in_the_flow) in [(16, 0), (96, 4)] {
+        // clockwise, the section on its left
+        let ring: Vec<P2> = (0..pieces)
+            .map(|k| {
+                let a = -std::f64::consts::TAU * k as f64 / pieces as f64;
+                [a.cos(), a.sin()]
+            })
+            .collect();
+        let inside = Inside {
+            loops: vec![section.clone(), ring],
+            sharp: vec![vec![true; 4], vec![false; pieces]],
+        };
+        let field = field::of(&inside, &fine).expect("the field");
+        assert_eq!(field.singular.len(), in_the_flow, "{pieces} edges");
+        let on_ring = corners_on_walls(&field);
+        assert!(on_ring.iter().all(|&i| field.outline().loop_of(i) == 1));
+        assert_eq!(on_ring.len(), 4 - in_the_flow, "{pieces} edges");
+        let lines = 5 * in_the_flow + 2 * on_ring.len();
+        assert_eq!(field.separatrices().len(), lines, "{pieces} edges");
+    }
+}
+
+/// Keeps: the field is laid again from the points that stay, and as
+/// often as a point is left without room. On the plate with holes with
+/// 350 wall points 35 of the 36 places where five blocks meet go onto
+/// the rings at once; the last one comes within reach only in the field
+/// laid again, and goes in a second round.
+/// Breaks when: the field is laid again once only (one point stays in
+/// the flow), or from a new start with the 35 corners on its walls (the
+/// start no longer finds the point that stays, and the field is
+/// refused).
+/// No other test sees it: with 400 wall points all 36 go at once, and a
+/// new start finds the same field.
+#[test]
+fn the_field_is_laid_again_from_its_points_until_none_is_left_without_room() {
+    let (_, outline, mesh_options) = cases()
+        .into_iter()
+        .find(|case| case.0 == "plate with holes")
+        .expect("the plate with holes");
+    let inside = block_quads::inside(&outline, &mesh_options).expect("the inside");
+    let coarser = Options {
+        wall_points: 350,
+        ..Options::default()
+    };
+    let field = field::of(&inside, &coarser).expect("the field");
+    assert!(field.singular.is_empty(), "{:?}", field.singular);
+    assert_eq!(corners_on_walls(&field).len(), 36);
 }
 
 /// Keeps: the corners of a body are corners of its field, and the loops
@@ -104,8 +186,11 @@ fn the_corners_of_a_body_are_corners_of_its_field() {
 /// blocks); eight lines from four corners on the ring of the airfoil
 /// (the H-grid); the same for each element of the wing, whose slat and
 /// flap are smaller than the mesh of the field; four corners on each
-/// vane of the channel, with one point of five blocks and one of three
-/// left at its bend. Every line ends on a wall or at a point.
+/// vane of the channel, with one point of three blocks left at its
+/// bend. The places where five blocks meet beside the cylinder, the
+/// holes of the plate and the bend of the channel have no room for a
+/// cell and are corners on the walls, so only that one point is left in
+/// the flow of all six. Every line ends on a wall or at a point.
 /// Breaks when: `field::of` hands the loops on as they are (four of the
 /// six are refused: `without_its_corners_the_field_of_the_step_is_refused`),
 /// a stretch gets a corner too few or too many (the points no longer add
@@ -116,11 +201,11 @@ fn the_corners_of_a_body_are_corners_of_its_field() {
 #[test]
 fn every_test_outline_gets_a_field_with_corners_at_its_tight_roundings() {
     let expected = [
-        ("channel", 2, 48),
-        ("cylinder in a duct", 4, 20),
+        ("channel", 1, 45),
+        ("cylinder in a duct", 0, 8),
         ("backward step", 0, 2),
         ("airfoil", 0, 8),
-        ("plate with holes", 36, 180),
+        ("plate with holes", 0, 72),
         ("three-element wing", 0, 24),
     ];
     for (name, outline, mesh_options) in cases() {
@@ -140,7 +225,7 @@ fn every_test_outline_gets_a_field_with_corners_at_its_tight_roundings() {
         if name == "channel" {
             let mut index: Vec<i32> = field.singular.iter().map(|s| s.index).collect();
             index.sort_unstable();
-            assert_eq!(index, vec![-1, 1], "{name}");
+            assert_eq!(index, vec![1], "{name}");
         }
     }
 }
