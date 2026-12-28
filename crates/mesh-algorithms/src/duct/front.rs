@@ -19,6 +19,19 @@ pub(super) struct Front {
     pub yield_to: Vec<Vec<usize>>,
 }
 
+/// Which rims give way where the layers do not fit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Rims {
+    /// None: the rim of a cap keeps its whole stack (the cut of a sweep
+    /// fill, whose layer rows are placed before this mesh exists).
+    Fixed,
+    /// The rim of a cap gives way with the wall beside it (see [`squeeze`]).
+    Caps,
+    /// The rim of a patch without layers (a symmetry plane) gives way too,
+    /// and the points of the patch follow it (see [`Planes`]).
+    CapsAndPlanes,
+}
+
 /// Largest distance of a port vertex from the port plane, relative to the
 /// longest extent: a few f32 roundings of the coordinates.
 pub(crate) const PORT_RELATIVE_TOLERANCE: f64 = 1e-6;
@@ -129,10 +142,8 @@ pub(super) fn still_pieces(
 /// vertex) names the vertex copies of a cracked zero-thickness shell
 /// (SHL-01): a copy and its original lie at one place and move as one
 /// vertex, with the wall normals of both sides. `passive` names the patch
-/// tags of sides on pieces that never move (see [`still_pieces`]). With
-/// `fixed_rims` the rim of a cap keeps its whole stack (the cut of a sweep
-/// fill, whose layer rows are placed before this mesh exists); without,
-/// a rim gives way with the wall beside it (see [`squeeze`]).
+/// tags of sides on pieces that never move (see [`still_pieces`]). `giving`
+/// names the rims that give way with the wall beside them.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
     surface: &ClosedSurface,
@@ -143,7 +154,7 @@ pub(super) fn advance(
     limit: Option<&[f64]>,
     twins: &[usize],
     passive: &[usize],
-    fixed_rims: bool,
+    giving: Rims,
 ) -> Result<Front, String> {
     let original = surface.vertices();
     if !twins.is_empty() && twins.len() != original.len() {
@@ -411,24 +422,25 @@ pub(super) fn advance(
         for v in 0..original.len() {
             direction[v] = direction[canon(v)];
         }
+        let spread = (giving == Rims::CapsAndPlanes).then(|| direction.clone());
         free_edges_keep_their_line(surface, patches, &on_wall, &mut direction)?;
-        for &(v, _, _) in &slip_lines {
+        if spread.is_some_and(|s| s != direction) {
+            return Err("the free edge of a shell keeps the full height of the layers".into());
+        }
+    }
+    let planes = Planes {
+        lines: slip_lines,
+        pieces: slip_inner,
+    };
+    if !steps.is_empty() && giving != Rims::CapsAndPlanes {
+        for &(v, _, _) in &planes.lines {
             points[v] = original[v] + direction[v] * total;
         }
-        for piece in &slip_inner {
+        for piece in &planes.pieces {
             for &v in &piece.inner {
                 points[v] = original[v] + direction[v] * total;
             }
-            let moved = |v: usize| original[v] + direction[v] * total;
-            let folds: Vec<&[usize; 3]> = piece
-                .faces
-                .iter()
-                .filter(|t| {
-                    let [a, b, c] = t.map(moved);
-                    let [p, q, r] = t.map(|v| original[v]);
-                    (b - a).cross(c - a).dot((q - p).cross(r - p)) <= 0.0
-                })
-                .collect();
+            let folds = piece.folds(original, |v| original[v] + direction[v] * total);
             if let Some(t) = folds.first() {
                 let at = original[t[0]];
                 return Err(format!(
@@ -459,16 +471,22 @@ pub(super) fn advance(
         &triangles,
         &still,
         &contact,
-        &direction,
+        &mut direction,
+        &planes,
         &on_wall,
         &port_vertex,
         &slip_rim,
         &slide,
         steps,
         limit,
-        fixed_rims,
+        giving,
     )?;
     unify_min(&mut scale);
+    if giving == Rims::CapsAndPlanes {
+        for v in planes.points() {
+            points[v] = original[v] + direction[v] * total;
+        }
+    }
     // a point inside a cap moves by its share of the cap's similarity
     for v in 0..original.len() {
         if port_vertex[v] && !on_wall[v] {
@@ -539,6 +557,13 @@ pub(super) fn advance(
             }
         }
         inner = next;
+    }
+    if giving == Rims::CapsAndPlanes {
+        // a point of a plane has the share of its rim: a caller that wants
+        // less there asks the rim for less
+        for (v, rim) in planes.nearest_rims(&on_wall) {
+            scale[v] = rim.iter().map(|&u| scale[u]).fold(1.0, f64::min);
+        }
     }
     let free = |v: usize| on_wall[v] && !port_vertex[v] && !slip_rim[v];
     let mut yield_to: Vec<Vec<usize>> = (0..original.len())
@@ -789,7 +814,82 @@ struct SlipPatch {
     faces: Vec<[usize; 3]>,
 }
 
+/// The patches without layers as the layers move them.
+struct Planes {
+    /// The vertices on the lines where two of them meet.
+    lines: Vec<LineVertex>,
+    pieces: Vec<SlipPatch>,
+}
+
+impl Planes {
+    /// Every vertex that follows a rim: on a line or inside a piece.
+    fn points(&self) -> impl Iterator<Item = usize> + '_ {
+        (self.lines.iter().map(|l| l.0)).chain(self.pieces.iter().flat_map(|p| p.inner.clone()))
+    }
+
+    /// Spread the offsets of the rims, each times its share `scale` of the
+    /// layer height, over the lines and the pieces. A point of a piece then
+    /// moves by its whole direction.
+    fn follow(&self, on_wall: &[bool], scale: &[f64], direction: &mut [Vec3]) {
+        let rim: BTreeMap<usize, Vec3> = (self.pieces.iter())
+            .flat_map(|p| p.faces.iter().flatten())
+            .filter(|&&v| on_wall[v])
+            .map(|&v| (v, direction[v]))
+            .collect();
+        for (&v, &d) in &rim {
+            direction[v] = d * scale[v];
+        }
+        spread_on_lines(&self.lines, direction);
+        for piece in &self.pieces {
+            spread_in_plane(piece, direction);
+        }
+        for (&v, &d) in &rim {
+            direction[v] = d;
+        }
+    }
+
+    /// The rim vertices nearest to every vertex that follows a rim, counted
+    /// in edges.
+    fn nearest_rims(&self, on_wall: &[bool]) -> BTreeMap<usize, Vec<usize>> {
+        let mut around = BTreeMap::<usize, BTreeSet<usize>>::new();
+        for &t in self.pieces.iter().flat_map(|p| p.faces.iter()) {
+            for (a, b) in edges(t) {
+                around.entry(a).or_default().insert(b);
+                around.entry(b).or_default().insert(a);
+            }
+        }
+        let mut found = BTreeMap::<usize, Vec<usize>>::new();
+        let mut ring: BTreeSet<usize> = around.keys().copied().filter(|&v| on_wall[v]).collect();
+        for &v in &ring {
+            found.insert(v, vec![v]);
+        }
+        while !ring.is_empty() {
+            let mut next = BTreeMap::<usize, BTreeSet<usize>>::new();
+            for v in &ring {
+                for &u in around[v].iter().filter(|u| !found.contains_key(u)) {
+                    next.entry(u).or_default().extend(&found[v]);
+                }
+            }
+            ring = next.keys().copied().collect();
+            found.extend(next.into_iter().map(|(v, r)| (v, r.into_iter().collect())));
+        }
+        found.retain(|&v, _| !on_wall[v]);
+        found
+    }
+}
+
 impl SlipPatch {
+    /// The facets that turn over when every vertex goes to `moved`.
+    fn folds(&self, original: &[Vec3], moved: impl Fn(usize) -> Vec3) -> Vec<[usize; 3]> {
+        (self.faces.iter().copied())
+            .filter(|t| {
+                let [a, b, c] = t.map(&moved);
+                let [p, q, r] = t.map(|v| original[v]);
+                (b - a).cross(c - a).dot((q - p).cross(r - p)) <= 0.0
+            })
+            .collect()
+    }
+
     /// The normal of the piece at vertex `v`.
     fn normal_at(&self, v: usize) -> Vec3 {
         self.normals.get(&v).copied().unwrap_or(self.normal)
@@ -1148,6 +1248,13 @@ const TIP_GAP: f64 = 0.05;
 /// height beside a wall squeezed to the gap ran into its neighbours at
 /// the tip of a wedge of fluid.
 ///
+/// The rim of a patch without layers (a symmetry plane) keeps its height,
+/// unless `giving` says [`Rims::CapsAndPlanes`]: then it gives way as a free
+/// wall does, also where a facet of the patch would turn over, and the
+/// points of the patch follow it (`direction` holds their whole way then).
+/// Beside a wall as strongly curved as the layers are thick, a rim that
+/// kept its height ran over the facets of its plane.
+///
 /// At the tip of a sharp wedge of fluid (a plug on its seat, two walls
 /// that meet at 45° or less) the other wall begins at the wall vertex
 /// itself, and the gap in front of it reads zero. Its layers would get no
@@ -1161,14 +1268,15 @@ fn squeeze(
     triangles: &[[usize; 3]],
     still: &[bool],
     contact: &[[usize; 3]],
-    direction: &[Vec3],
+    direction: &mut [Vec3],
+    planes: &Planes,
     on_wall: &[bool],
     port_vertex: &[bool],
     slip_rim: &[bool],
     slide: &[Vec3],
     steps: &[f64],
     start: Option<&[f64]>,
-    fixed_rims: bool,
+    giving: Rims,
 ) -> Result<Vec<f64>, String> {
     use crate::sizing::surface::SurfaceGeometry;
     use crate::sizing::thickness::OrientedSet;
@@ -1178,7 +1286,22 @@ fn squeeze(
     if steps.is_empty() {
         return Ok(scale);
     }
-    let free = |v: usize| on_wall[v] && !port_vertex[v] && !slip_rim[v];
+    let fixed_rims = giving == Rims::Fixed;
+    let planes_give = giving == Rims::CapsAndPlanes;
+    let free = |v: usize| on_wall[v] && !port_vertex[v] && (planes_give || !slip_rim[v]);
+    // a point of a plane has no share of its own: what is asked of it is
+    // asked of the rim
+    let rims_of = if planes_give {
+        planes.nearest_rims(on_wall)
+    } else {
+        BTreeMap::new()
+    };
+    for (&v, rim) in &rims_of {
+        for &u in rim {
+            scale[u] = scale[u].min(scale[v]);
+        }
+        scale[v] = 1.0;
+    }
     // a vertex of a cap, on its rim or inside, that gives way with the wall
     let cap = |v: usize| port_vertex[v] && !slip_rim[v] && !fixed_rims;
     // a vertex that slides along the wall with a cap: on its rim, inside
@@ -1276,6 +1399,8 @@ fn squeeze(
     let inside: Vec<usize> = (0..original.len())
         .filter(|&v| cap(v) && !on_wall[v])
         .collect();
+    // the way of every vertex over its height, before a plane follows its rim
+    let length: Vec<f64> = direction.iter().map(|d| d.length()).collect();
     let limit = |scale: &mut Vec<f64>| {
         // A point inside a cap takes no more than the mean of the shares
         // around it: where its rim is squeezed the cap shrinks with the
@@ -1308,7 +1433,7 @@ fn squeeze(
                 // the similarity: their shares differ by less than would
                 // let one pass the other
                 let rate = if slides(u) || slides(v) {
-                    let longest = direction[u].length().max(direction[v].length());
+                    let longest = length[u].max(length[v]);
                     HEIGHT_RATE.min(CAP_RATE / longest.max(1.0))
                 } else {
                     HEIGHT_RATE
@@ -1328,24 +1453,35 @@ fn squeeze(
         // every front must be embedded; fix the outermost first
         let mut hit = Vec::new();
         let mut distance = total;
+        if planes_give {
+            planes.follow(on_wall, &scale, direction);
+        }
+        let mut folds = Vec::new();
         for level in (0..steps.len()).rev() {
             let displaced: Vec<_> = (0..original.len())
                 .map(|i| original[i] + direction[i] * (distance * scale[i]))
                 .collect();
             hit = super::intersection::collisions(&displaced, contact, extent, usize::MAX);
-            if !hit.is_empty() {
+            if planes_give {
+                folds = (planes.pieces.iter())
+                    .flat_map(|p| p.folds(original, |v| displaced[v]))
+                    .collect();
+            }
+            if !hit.is_empty() || !folds.is_empty() {
                 break;
             }
             distance -= steps[level];
         }
-        if hit.is_empty() {
+        if hit.is_empty() && folds.is_empty() {
             break;
         }
         rounds += 1;
         let mut touched = vec![false; original.len()];
-        for (i, j) in hit {
-            for v in contact[i].into_iter().chain(contact[j]) {
-                touched[v] = true;
+        let hit = hit.into_iter().flat_map(|(i, j)| [contact[i], contact[j]]);
+        for v in hit.chain(folds).flatten() {
+            touched[v] = true;
+            for &u in rims_of.get(&v).into_iter().flatten() {
+                touched[u] = true;
             }
         }
         let mut changed = false;

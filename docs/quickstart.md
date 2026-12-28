@@ -81,7 +81,9 @@ If you start here, take the STL and the names from the download:
 kofl mesh t_junction.stl mesh_coarse --patches patches_ready.json --settings mesh_coarse.json
 ```
 
-Both give the same cells. KoflCraft prints a report in JSON and writes the
+Both give the same cells. (The numbers on this page are from the day it was
+written; another version of KoflCraft makes a few percent more or fewer.)
+KoflCraft prints a report in JSON and writes the
 folder `mesh_coarse`:
 
 | File | What it is |
@@ -215,7 +217,7 @@ which values it changed. The wall layers must be the same as before.
 |---|---|
 | `command not found: kofl` | Open a new terminal, or use the full path of the program. See [install.md](install.md). |
 | macOS or Windows warns about an unknown program | [README](../README.md#install) shows how to allow it. |
-| `MESH001` … differs from the STL … in volume | The mesh is too coarse for the round pipe. This happens when you mesh this junction without the settings file. Use `mesh_coarse.json`, or `--level medium`. |
+| `MESH001` … differs from the STL … in volume | The mesh is too coarse for the round pipe. KoflCraft 1.1.0 and older say so when you mesh this junction without the settings file. Update, or use `mesh_coarse.json`. |
 | `MESH006` … patch area differs | The wanted accuracy does not fit the size of the triangles of the STL. Use a larger `tolerance`. |
 | `PATCH001` … has no role | Give it one in MurmelCraft and save again, or use `patches_ready.json`. |
 | Your own patch names are not in the mesh | A file `t_junction.patches.json` or `patches.json` beside the geometry is used first. Move it away. |
