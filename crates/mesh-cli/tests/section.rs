@@ -603,3 +603,261 @@ fn the_answer_names_the_places_with_free_quads() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Keep: the blocks of a 2D part can be looked at before a mesh is made
+/// (PL-22). `--plan` with `--cells quads` writes the picture of the
+/// blocks, the file that lists them, the section and the settings, and
+/// nothing of a mesh; its answer says that no mesh was written, gives the
+/// count of the blocks and the cells the mesh would have, and names the
+/// command that meshes these blocks. That command, with the settings of
+/// the plan, writes a mesh whose `blocks.json` and `blocks.svg` are those
+/// of the plan byte for byte, and its answer points to them. The call is
+/// estimated at no cells, a place where a block fails shows in the
+/// proposal with its reason, and `--plan` without blocks to show (a mesh
+/// of triangles, or free quads asked for in the settings) is refused
+/// with what to do. Through the tool, the limits of a 2D answer say
+/// nothing of the 3D meshers, and the answers of the plan and of the
+/// mesh hold only the keys of the tool's output schema (with `blocks`,
+/// `would_mesh` and `files` left out of the schema, the client of an
+/// agent that checks answers refuses them, and nothing else compares an
+/// answer with its schema). A front end that dropped the flag would
+/// mesh at once, and one that sent a thin part with `--plan` to the 3D
+/// meshers (as before) answers with the regions of mesher auto; the
+/// engine test calls the proposal directly and never the command.
+#[test]
+fn the_blocks_are_shown_before_a_mesh_is_made() {
+    let dir = fresh("plan");
+    let (ok, r) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "plan",
+            "--cells",
+            "quads",
+            "--plan",
+        ],
+    );
+    assert!(ok, "{r}");
+    assert_eq!(r["mesher"]["default"], "2d");
+    let made = r["mesher"]["made"].as_str().unwrap();
+    assert!(made.starts_with("plan only, no mesh"), "{made}");
+    assert_eq!(r["picture"], "plan/blocks.svg");
+    assert_eq!(r["blocks"]["file"], "plan/blocks.json");
+    assert!(r["report"].is_null(), "a report without a mesh");
+    let summary = &r["blocks"]["summary"];
+    let count = summary["blocks"].as_u64().unwrap();
+    assert!(count > 50, "{summary}");
+    let next = r["next"].as_str().unwrap();
+    assert!(
+        next.contains("plan/blocks.svg")
+            && next.contains(&format!("{count} blocks"))
+            && next.contains("No mesh was written")
+            && next.contains(
+                "kofl mesh Flue_Gas_Channel.step NEW_OUTPUT_DIR --settings plan/settings.json"
+            )
+            && !next.contains("free quads in place of blocks"),
+        "{next}"
+    );
+    let mut files: Vec<String> = std::fs::read_dir(dir.join("plan"))
+        .unwrap()
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    files.sort();
+    assert_eq!(
+        files,
+        ["blocks.json", "blocks.svg", "section.json", "settings.json"]
+    );
+    let blocks = read(dir.join("plan/blocks.json"));
+    assert_eq!(blocks["format"], "koflcraft.section-blocks");
+    assert_eq!(&blocks["summary"], summary);
+    assert_eq!(blocks["blocks"].as_array().unwrap().len() as u64, count);
+    let settings = read(dir.join("plan/settings.json"));
+    assert_eq!(settings["mesh2d"]["cells"], "quads");
+    assert_eq!(settings["mesh2d"]["quads"], "blocks");
+    assert!(settings.get("plan").is_none(), "the plan is no setting");
+
+    // the mesh of the plan's settings has the blocks of the plan
+    let (ok, mesh) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "mesh",
+            "--settings",
+            "plan/settings.json",
+        ],
+    );
+    assert!(ok, "{mesh}");
+    for file in ["blocks.json", "blocks.svg"] {
+        assert_eq!(
+            std::fs::read(dir.join("plan").join(file)).unwrap(),
+            std::fs::read(dir.join("mesh").join(file)).unwrap(),
+            "{file} of the mesh is not that of the plan"
+        );
+    }
+    assert_eq!(mesh["blocks"]["picture"], "mesh/blocks.svg");
+    assert_eq!(&mesh["blocks"]["summary"], summary);
+    assert!(
+        mesh["next"]
+            .as_str()
+            .unwrap()
+            .contains("mesh/blocks.svg; --plan shows them before a mesh is made"),
+        "{}",
+        mesh["next"]
+    );
+    let report = read(dir.join("mesh/report.json"));
+    assert_eq!(report["quads"]["blocks"]["count"], count);
+    assert_eq!(r["would_mesh"]["cells"], report["mesh"]["cells"]);
+    assert_eq!(
+        r["would_mesh"]["quality"]["gate"],
+        report["quality"]["gate"]
+    );
+
+    // the answer lists the files of the plan folder, and both answers
+    // hold only keys that the schema of the tool names: the client of an
+    // agent checks an answer against it and takes no other key
+    let mut listed: Vec<String> = r["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap().to_owned())
+        .collect();
+    listed.sort();
+    assert_eq!(listed, files);
+    let (ok, tools) = kofl(&dir, &["commands"]);
+    assert!(ok, "{tools}");
+    let schema = tools["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == "mesh.build")
+        .expect("mesh.build")["output_schema"]
+        .clone();
+    assert_eq!(schema["additionalProperties"], false);
+    for (what, answer) in [("the plan", &r), ("the mesh", &mesh)] {
+        for key in answer.as_object().unwrap().keys() {
+            assert!(
+                !schema["properties"][key].is_null(),
+                "{what}: the key {key} is not in the output schema of mesh.build"
+            );
+        }
+        for key in schema["required"].as_array().unwrap() {
+            assert!(
+                answer.get(key.as_str().unwrap()).is_some(),
+                "{what}: the answer has no {key}"
+            );
+        }
+    }
+
+    // estimated before it runs: no mesh, no cells
+    let (ok, estimate) = kofl(
+        &dir,
+        &[
+            "--check",
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "checked",
+            "--cells",
+            "quads",
+            "--plan",
+        ],
+    );
+    assert!(ok, "{estimate}");
+    assert_eq!(estimate["cells"], 0);
+    assert!(
+        estimate["cells_basis"]
+            .as_str()
+            .unwrap()
+            .contains("no mesh"),
+        "{estimate}"
+    );
+    assert!(!dir.join("checked").exists());
+
+    // a place where a block fails is part of the proposal
+    let slot = format!(
+        "{}/../../test-fixtures/slot-rounded-end/slot.stl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::copy(slot, dir.join("slot.stl")).unwrap();
+    let (ok, r) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "slot.stl",
+            "slot-plan",
+            "--cells",
+            "quads",
+            "--plan",
+        ],
+    );
+    assert!(ok, "{r}");
+    let next = r["next"].as_str().unwrap();
+    assert!(
+        next.contains("1 place gets free quads in place of blocks")
+            && next.contains("% of the area"),
+        "{next}"
+    );
+    let blocks = read(dir.join("slot-plan/blocks.json"));
+    let free = blocks["free_quads"].as_array().unwrap();
+    assert_eq!(free.len(), 1);
+    assert!(free[0]["why"].as_str().unwrap().contains("rounded end"));
+    assert_eq!(blocks["units"], "mm");
+    assert!(!dir.join("slot-plan/report.json").exists());
+
+    // nothing to show
+    let (ok, e) = kofl(&dir, &["mesh", "Flue_Gas_Channel.step", "tri", "--plan"]);
+    let text = e.to_string();
+    assert!(
+        !ok && text.contains("--plan shows the blocks") && text.contains("--cells quads"),
+        "{text}"
+    );
+    assert!(!dir.join("tri").exists());
+    std::fs::write(
+        dir.join("free.json"),
+        r#"{"mesh2d": {"cells": "quads", "quads": "free"}}"#,
+    )
+    .unwrap();
+    let (ok, e) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "free",
+            "--settings",
+            "free.json",
+            "--plan",
+        ],
+    );
+    let text = e.to_string();
+    assert!(
+        !ok && text.contains("mesh2d.quads") && text.contains("free"),
+        "{text}"
+    );
+    assert!(!dir.join("free").exists());
+
+    // through the tool: the limits of the answer are those of a 2D part
+    std::fs::write(
+        dir.join("plan-call.json"),
+        r#"{"geometry": "Flue_Gas_Channel.step", "output": "called", "cells": "quads", "plan": true}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("mesh-call.json"),
+        r#"{"geometry": "Flue_Gas_Channel.step", "output": "called-mesh", "cells": "quads"}"#,
+    )
+    .unwrap();
+    for (input, plan) in [("plan-call.json", true), ("mesh-call.json", false)] {
+        let (ok, envelope) = kofl(&dir, &["call", "mesh.build", "--input", input]);
+        assert!(ok, "{envelope}");
+        let limits = envelope["limitations"].to_string();
+        assert!(
+            !limits.contains("polyhedral") && !limits.contains("elbow"),
+            "{limits}"
+        );
+        assert_eq!(limits.contains("no mesh was written"), plan, "{limits}");
+        assert_eq!(limits.contains("flow accuracy"), !plan, "{limits}");
+        assert_eq!(limits.contains("not confirmed"), !plan, "{limits}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

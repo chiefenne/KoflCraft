@@ -1224,9 +1224,11 @@ asked. It is an estimate: the report lists the numbers behind it
 Keys of the 3D meshers (`mesher`, `shells`, `zones`, `domains`,
 `size.sources`, `layers.yield_on`, `layers.openings`, `resolution`,
 `advanced`) are refused by name for a 2D part, and so are `--patches`,
-`--mesher`, `--plan` and `--confirm`. `mesh2d` with a part that is meshed
-in 3D is refused too, with the reason why the part is not 2D, and so is
-`--cells`.
+`--mesher` and `--confirm`. `--plan` goes with a mesh of quads in blocks
+only ([Look at the blocks first](#look-at-the-blocks-first)); with
+triangles or free quads it is refused, with the switch to add. `mesh2d`
+with a part that is meshed in 3D is refused too, with the reason why the
+part is not 2D, and so is `--cells`.
 
 ### What the layers do
 
@@ -1330,6 +1332,60 @@ levels in 75 to 78 blocks (7,428, 13,259 and 22,844 with free quads, 11,242,
 19,802 and 36,034 with triangles), every cell at a scaled Jacobian of 0.59
 or more, in less than a second.
 
+### Look at the blocks first
+
+```sh
+kofl mesh channel.step plan --cells quads --plan
+```
+
+`--plan` with `--cells quads` shows the blocks and writes no mesh
+(requirement PL-22). The folder gets four files, and the answer names the
+picture to open and the command that meshes these blocks:
+
+| File | What it holds |
+| --- | --- |
+| `blocks.svg` | the picture: the edges of the blocks as dark blue lines over the cells, in every block its cells along its two directions (`18×16`; for a block beside a wall, along the wall × away from it), a dot at every inner node where three (green) or five (red) cells meet, a numbered marker in every place with free quads, the wall layers light blue, and the boundaries in their colours with their names. The lines below the picture give the counts and, for each place with free quads, its share of the area and the reason |
+| `blocks.json` | the same to read by a program: every corner, edge and block, the layers of each wall, the places with free quads (below) |
+| `section.json` | the outline and the names of the boundaries, as for a mesh |
+| `settings.json` | every setting written out; it meshes exactly these blocks |
+
+```sh
+kofl mesh channel.step quads --settings plan/settings.json
+```
+
+The blocks shown are those of a mesh that was made with these settings and
+thrown away, so the picture is exact and not an estimate: the mesh of the
+second command has the same blocks, node for node. Looking first costs the
+time of one mesh (less than a second for the channel). To change the
+blocks, change the sizes, the layers or the zones in `settings.json` and
+run `--plan` again into a new folder. The blocks cannot be edited one by
+one yet (PL-23).
+
+A mesh of blocks writes `blocks.svg` and `blocks.json` beside `mesh.svg`
+as well, and the answer of the command points to them (`blocks`), so the
+blocks of a finished mesh can be looked at in the same way.
+
+`blocks.json` (`"format": "koflcraft.section-blocks"`, version 1; lengths
+in the unit of the part, x and y in the plane of the section):
+
+| Key | What it holds |
+| --- | --- |
+| `state` | `proposal` |
+| `layout` | what laid the blocks: `centre_lines`; `alternatives` lists other layouts to pick (none yet, PL-19) |
+| `summary` | the counts: `blocks`, `flagged_blocks`, `corners`, `edges`, `cells` with `cells_in_blocks`, `cells_in_wall_layers` and `cells_in_free_quads`, `free_quads` (`places`, `share_of_area`), `irregular_nodes` as in the report, `least_scaled_jacobian` |
+| `corners` | every corner of a block: `at`, the `cells` that meet there, `on_boundary`. A corner also lies where a side of one block ends on the side of another (a T) |
+| `edges` | every piece of a block side between two corners: its `corners`, its `cells`, the `blocks` it belongs to, what lies `across` it (`block`, `wall layers`, `free quads` or `boundary`) and its `points` from corner to corner |
+| `blocks` | every block: its four `corners` (counter-clockwise), its `sides` (the edges of each of the four sides, in the order of the corners), its `cells` along sides one and three and along sides two and four, its `pattern` (`along` or `across` the centre line), its `part` (`beside a wall` or `kite`), the `stretch` of the centre lines it belongs to, its `least_scaled_jacobian` and its `grade` (`good` or `flagged`) |
+| `wall_layers` | per boundary with layers: `count`, `first_height`, `growth`, `height`, and `asked` when the count was changed |
+| `free_quads` | every place with free quads, numbered as in the picture: `why`, `at`, `also`, its box (`from`, `to`), `cells`, `area`, `share_of_area`, `least_scaled_jacobian` |
+
+The flue gas channel at the level `coarse`: 75 blocks with 124 corners
+and 203 edges, 4,864 of the 8,140 cells in blocks and 3,276 in the wall
+layers, no free quads. The slot with a rounded end of
+`test-fixtures/slot-rounded-end`: 4 blocks and one place with free quads
+on 8.8 % of the area, at the rounded end
+([recipe 325](recipes/2d.md#block-proposal)).
+
 ### What the report says
 
 `report.json` of a 2D mesh (`"mesher": "2d"`), lengths in the unit of the
@@ -1358,14 +1414,19 @@ with the place as well.
 
 `mesh.svg` shows the mesh with the layer cells tinted and every boundary
 in its colour; in a mesh of blocks the free quads of the places where a
-block failed are orange, with a line below the picture that says so.
+block failed are orange, with a line below the picture that says so, and
+`blocks.svg` shows the blocks themselves
+([Look at the blocks first](#look-at-the-blocks-first)).
 MurmelCraft opens `foehncraft.vtkhdf`.
 
 ### Limits of this step
 
-- The blocks of a mesh of quads are laid by the tool alone: the proposal
-  to look at, a second layout to pick and the editing are not built yet
-  (requirements PL-19, PL-22, PL-23). Places that get free quads today: a
+- The blocks of a mesh of quads are laid by the tool alone. They can be
+  looked at before a mesh is made (`--plan`); a second layout to pick and
+  the editing of single blocks are not built yet (requirements PL-19,
+  PL-23), so the blocks change only with the sizes, the layers and the
+  zones. The proposal is one mesh made and thrown away: it is exact, and
+  it takes as long as that mesh. Places that get free quads today: a
   rounded end of a region (the closed end of a slot), blocks between bodies
   so close that they are thinner than a cell at twice the size and do not
   come out good when untangled (above the slat of a wing), and a place the

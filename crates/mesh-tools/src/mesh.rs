@@ -194,6 +194,23 @@ pub(crate) fn limitations(id: &str, output: &Value) -> Vec<String> {
                 ));
             }
         }
+        "mesh.build" if output["mesher"]["default"] == "2d" => {
+            // a 2D part: `mesher.why` says why it is one, which is no
+            // limitation; the notes of the report carry what to know
+            if output["report"].is_null() {
+                l.push("no mesh was written: the blocks are those of a mesh that was made with these settings and thrown away; other settings give other blocks".into());
+                return l;
+            }
+            if output["names"]
+                .as_array()
+                .is_some_and(|names| !names.is_empty())
+                && output["patches"]
+                    .as_str()
+                    .is_some_and(|from| from.contains("proposed"))
+            {
+                l.push("the names and roles of the boundaries were proposed by the tool and not confirmed".into());
+            }
+        }
         "mesh.build" if report.get("validity").is_some() => {
             // auto: the sweep fill's own limitations and its volume
             if let Some(a) = report["limitations"].as_array() {

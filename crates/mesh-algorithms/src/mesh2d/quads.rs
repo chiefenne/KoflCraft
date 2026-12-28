@@ -30,6 +30,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
+pub use super::blocks::Part;
 use super::layers::{Fan, Piece};
 use super::outline::Prepared;
 use super::quality::scaled_jacobian;
@@ -141,6 +142,39 @@ pub struct Blocks {
     /// Jacobian ([`super::quality::KEPT`] and [`super::quality::GOOD`]),
     /// the poorest first.
     pub flagged: Vec<Flagged>,
+    /// Every block as it lies in the finished mesh.
+    pub laid: Vec<Block>,
+}
+
+/// A block of the inside as it lies in the finished mesh (PL-22: what the
+/// proposal shows).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    /// The stretch of the centre lines it belongs to.
+    pub stretch: usize,
+    /// How the cells of that stretch run.
+    pub pattern: Pattern,
+    pub part: Part,
+    /// Its cells along sides 0 and 2, and along sides 1 and 3: for a
+    /// block beside a wall, along the wall and away from it.
+    pub cells: [usize; 2],
+    /// Its four sides counter-clockwise round the block, each the nodes
+    /// of the mesh from one corner to the next, both corners included.
+    /// Side 0 of a block beside a wall lies on the wall layers.
+    pub sides: [Vec<usize>; 4],
+    /// Its cells: their numbers among the cells of the mesh.
+    pub quads: Vec<usize>,
+    /// The least scaled Jacobian of its cells.
+    pub least: f64,
+}
+
+/// How the cells of a stretch of blocks run against its centre line.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pattern {
+    /// Along it, between two walls that are nearly parallel.
+    Along,
+    /// Across it, where the walls open like a wedge.
+    Across,
 }
 
 /// A stretch of blocks with cells that are kept but not good.
@@ -539,7 +573,7 @@ struct Nodes<'a> {
     growth: &'a [f64],
 }
 
-fn key(a: usize, b: usize) -> (usize, usize) {
+pub(crate) fn key(a: usize, b: usize) -> (usize, usize) {
     if a < b { (a, b) } else { (b, a) }
 }
 

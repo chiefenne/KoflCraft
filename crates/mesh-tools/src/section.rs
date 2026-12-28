@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use mesh_engine::mesh2d::edit::{self, Change};
-use mesh_engine::mesh2d::settings::{Cells, Dimension, Plan, Sides};
+use mesh_engine::mesh2d::settings::{Cells, Dimension, Plan, Quads, Sides};
 use mesh_engine::mesh2d::{self, Part, SECTION_FORMAT, Section, build};
 use mesh_engine::settings::{self, MeshSettings};
 use mesh_engine::{Units, step_input, surface};
@@ -32,6 +32,8 @@ pub(crate) struct Prepared2d {
     pub why: String,
     /// Where the names are from, in words.
     pub names_from: String,
+    /// Only the proposal of the blocks, no mesh (`plan`, PL-22).
+    pub plan_only: bool,
 }
 
 /// The settings of a build with the overrides of the call.
@@ -194,7 +196,6 @@ fn prepare_2d(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d>, Diagn
     let call_3d = [
         (i.patches.is_some(), "--patches"),
         (i.mesher.is_some(), "--mesher"),
-        (i.plan == Some(true), "--plan"),
         (i.confirm == Some(true), "--confirm"),
         (i.resolution.is_some(), "--resolution"),
         (i.space.is_some(), "--space"),
@@ -329,12 +330,32 @@ fn prepare_2d(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d>, Diagn
         return Err(not_2d(flag));
     }
     let plan = mesh2d::settings::plan(&section, &s, i.level)?;
+    let plan_only = i.plan == Some(true);
+    if plan_only {
+        // the plan of a 2D part is the proposal of its blocks
+        let without = match (plan.cells, plan.quads) {
+            (Cells::Triangles, _) => Some(
+                "a mesh of triangles has no blocks; add --cells quads to see the blocks of a mesh of quads before it is made",
+            ),
+            (Cells::Quads, Quads::Free) => Some(
+                "mesh2d.quads is \"free\" in the settings, which asks for free quads without blocks; take the key out to see the blocks",
+            ),
+            (Cells::Quads, Quads::Blocks) => None,
+        };
+        if let Some(without) = without {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                format!("--plan shows the blocks of a 2D part, and {without}"),
+            ));
+        }
+    }
     Ok(Some(Prepared2d {
         section,
         plan,
         settings: s,
         why,
         names_from,
+        plan_only,
     }))
 }
 
@@ -390,8 +411,6 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         dir: &dir,
         name: &name,
     };
-    let made = build::generate(&p.section, &p.plan, &out)?;
-    let settings_file = write_into(ctx, &i.output, "settings.json", &pretty(&s)?)?;
     let to = i.output.trim_end_matches('/');
     let names: Vec<Value> = p
         .section
@@ -399,6 +418,79 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         .iter()
         .map(|b| json!({"name": b.name, "role": b.role, "moving": b.moving, "why": b.why}))
         .collect();
+    if p.plan_only {
+        let made = build::propose(&p.section, &p.plan, &out)?;
+        let settings_file = write_into(ctx, &i.output, "settings.json", &pretty(&s)?)?;
+        let blocks = made.blocks.unwrap_or(Value::Null);
+        let places = blocks["free_quads"]["places"].as_u64().unwrap_or(0);
+        let free_note = match places {
+            0 => String::new(),
+            n => format!(
+                " {} free quads in place of blocks, {:.1} % of the area, orange and numbered in the picture, with the reason below it.",
+                if n == 1 {
+                    "1 place gets".to_owned()
+                } else {
+                    format!("{n} places get")
+                },
+                100.0
+                    * blocks["free_quads"]["share_of_area"]
+                        .as_f64()
+                        .unwrap_or(0.0)
+            ),
+        };
+        let flagged_note = match blocks["flagged_blocks"].as_u64().unwrap_or(0) {
+            0 => String::new(),
+            1 => " 1 block has a cell below the good limit of the scaled Jacobian (yellow)."
+                .to_owned(),
+            n => format!(
+                " {n} blocks have a cell below the good limit of the scaled Jacobian (yellow)."
+            ),
+        };
+        let irregular = &blocks["irregular_nodes"];
+        let next = format!(
+            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the numbers in a block its cells along its two directions, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note} No mesh was written. To mesh these blocks: kofl mesh {} NEW_OUTPUT_DIR --settings {to}/settings.json. To change them first, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
+            blocks["blocks"].as_u64().unwrap_or(0),
+            irregular["total"].as_u64().unwrap_or(0),
+            irregular["fewest_possible"].as_u64().unwrap_or(0),
+            i.geometry,
+        );
+        let mut files = made.files.clone();
+        files.push("settings.json".to_owned());
+        return Ok(json!({
+            "schema_version": mesh_engine::SCHEMA_VERSION,
+            "output": i.output,
+            "mesher": {
+                "default": "2d",
+                "made": "plan only, no mesh: the blocks of a mesh of quads, as kofl mesh makes them with these settings",
+                "why": p.why,
+            },
+            "patches": p.names_from,
+            "names": names,
+            "size_basis": p.plan.basis,
+            "units": {
+                "units": p.section.units.name(),
+                "note": "the lengths of the settings and of blocks.json are in this unit",
+            },
+            "settings": settings_file,
+            "section": format!("{to}/section.json"),
+            "picture": format!("{to}/blocks.svg"),
+            "blocks": {
+                "file": format!("{to}/blocks.json"),
+                "summary": blocks,
+            },
+            "would_mesh": {
+                "cells": made.report["mesh"]["cells"],
+                "cells_in_section": made.report["mesh"]["cells_in_section"],
+                "quality": made.report["quality"],
+            },
+            // no mesh, so no report: the key stays, as in every answer
+            "report": Value::Null,
+            "files": files,
+            "next": next,
+        }));
+    }
+    let made = build::generate(&p.section, &p.plan, &out)?;
+    let settings_file = write_into(ctx, &i.output, "settings.json", &pretty(&s)?)?;
     let layers = p.plan.levels.len() - 1;
     let sides = match (p.plan.sides, layers) {
         (Sides::Symmetry, 1) => "One layer of cells over the thickness with a symmetry plane on either side (front, back): a 2D flow. mesh2d.extrude in the settings gives more layers and walls at the sides.".to_owned(),
@@ -445,7 +537,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                 (
                     "quads only: quad layers at the walls, blocks along the centre lines of the rest and free quads where the blocks fail, pushed through the thickness (hexahedra)",
                     format!(
-                        " The inside is meshed in {} blocks; {} free quads, {:.1} % of the area, tinted in {to}/mesh.svg: {}. At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
+                        " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg); {} free quads, {:.1} % of the area, tinted in {to}/mesh.svg: {}. At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
                         quads["blocks"]["count"].as_u64().unwrap_or(0),
                         if places == 1 {
                             "1 place has".to_owned()
@@ -462,7 +554,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                 (
                     "quads only: quad layers at the walls and blocks along the centre lines of the rest, pushed through the thickness (hexahedra)",
                     format!(
-                        " The inside is meshed in {} blocks: at {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
+                        " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg; --plan shows them before a mesh is made): at {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
                         quads["blocks"]["count"].as_u64().unwrap_or(0)
                     ),
                 )
@@ -502,6 +594,11 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         "settings": settings_file,
         "section": format!("{to}/section.json"),
         "picture": format!("{to}/mesh.svg"),
+        "blocks": made.blocks.as_ref().map(|summary| json!({
+            "file": format!("{to}/blocks.json"),
+            "picture": format!("{to}/blocks.svg"),
+            "summary": summary,
+        })),
         "report": made.report,
         "next": next,
     }))

@@ -50,6 +50,12 @@ const PROPOSAL_BASIS: &str = "a proposed blocking writes its plan folder (topolo
     report) and no mesh; the cells of its grid are estimated from the proposal \
     (kofl --check mesh PLAN_DIR/blocks.json MESH_DIR --confirm)";
 
+/// `cells_basis` of the proposed blocks of a 2D part (`--cells quads
+/// --plan`).
+const PLAN_2D_BASIS: &str = "the plan of a 2D part writes the proposal of its blocks \
+    (blocks.svg, blocks.json, section.json, settings.json) and no mesh; the answer gives the \
+    cells the mesh would have (would_mesh), and the same call without plan estimates them";
+
 /// `cells_basis` of a Voronoi core with wall columns.
 const COLUMN_BASIS: &str = "approximate: the wall-layer columns follow the built Voronoi core, \
     counted as two cells per wall triangle and layer (built: 0.76 on the elbow fixture, 2.08 on \
@@ -82,6 +88,10 @@ pub(crate) fn cells(
         "mesh.build" => {
             let i: crate::build::BuildInput = decode(input)?;
             if let Some(p) = crate::section::prepare(&i, ctx)? {
+                if p.plan_only {
+                    // the proposal of the blocks: no mesh
+                    return Ok((0, PLAN_2D_BASIS));
+                }
                 return Ok((crate::section::cells(&p)?, EXACT));
             }
             if crate::build::is_topology(&i.geometry) {
