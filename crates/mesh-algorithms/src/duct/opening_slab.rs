@@ -32,13 +32,13 @@
 //! such a slab does not fit.
 
 use super::*;
+use crate::delaunay::HashMap;
 use crate::exact_source::Rails;
 use crate::fields::{self, Fem, Role, TetMesh, tet_gradients};
 use crate::remesh::ClosestSet;
 use crate::sizing::surface::Primitive;
 use mesh_core::geometry::PatchId;
 use mesh_geometry::SurfaceTriangle;
-use std::collections::HashMap;
 
 /// Width of the band behind the cut that moves with it, in slab
 /// thicknesses (the band is compressed to (RAMP) / (RAMP + 1)).
@@ -50,9 +50,8 @@ const STALL_SHARE: f64 = 0.1;
 /// A field line crawls when this many steps on end each go less than
 /// [`CRAWL`] of the step asked for: just before the opening, where a step
 /// past it is halved over and over and the wall holds the point back. Such a
-/// line counts as stalled where the field asks for it
-/// ([`FieldScaffold::stopping_crawls`], the domain of a CAD file); some went on
-/// for a hundred thousand steps.
+/// line counts as stalled. Some went on for a hundred thousand steps, or slid
+/// along the opening into the line beside them.
 const CRAWL_STEPS: usize = 20;
 /// See [`CRAWL_STEPS`].
 const CRAWL: f64 = 0.05;
@@ -95,8 +94,6 @@ pub struct FieldScaffold {
     cell: f64,
     dims: [usize; 3],
     bins: Vec<Vec<usize>>,
-    /// Whether a field line that crawls ends there (see [`CRAWL_STEPS`]).
-    stop_crawling: bool,
 }
 
 /// The potential of one opening.
@@ -206,16 +203,7 @@ impl FieldScaffold {
             cell,
             dims,
             bins,
-            stop_crawling: false,
         })
-    }
-
-    /// The same field, its traces ending where they crawl.
-    pub fn stopping_crawls(self) -> Self {
-        Self {
-            stop_crawling: true,
-            ..self
-        }
     }
 
     /// Mean edge length of the scaffold.
@@ -312,8 +300,8 @@ impl FieldScaffold {
         others: &[usize],
     ) -> Result<OpeningPotential, String> {
         let mut mesh = self.mesh.clone();
-        let mut seeds = HashMap::<usize, f64>::new();
-        let mut tags_at = HashMap::<usize, Vec<usize>>::new();
+        let mut seeds = HashMap::<usize, f64>::default();
+        let mut tags_at = HashMap::<usize, Vec<usize>>::default();
         for ((f, _), &tag) in mesh.faces.iter().zip(tags) {
             let id = patch_index(tag);
             if id != patch {
@@ -486,7 +474,7 @@ impl FieldScaffold {
             }
             line.push(next);
             values.push(phi);
-            if self.stop_crawling && (next - x).length() < CRAWL * step {
+            if (next - x).length() < CRAWL * step {
                 crawled += 1;
             } else {
                 crawled = 0;
@@ -610,7 +598,7 @@ const STILL: f64 = 1e-9;
 
 impl PatchProjector {
     pub fn new(surface: &ClosedSurface, patches: &[usize]) -> Self {
-        let mut items = HashMap::<usize, Vec<Primitive>>::new();
+        let mut items = HashMap::<usize, Vec<Primitive>>::default();
         for (f, &p) in surface.facets().iter().zip(patches) {
             let t = f.triangle.vertices.map(|v| surface.vertices()[v]);
             items
@@ -773,7 +761,7 @@ pub fn boundary_surface(
     boundary: &[([usize; 3], usize)],
     names: &[String],
 ) -> Result<(ClosedSurface, Vec<usize>), String> {
-    let mut index = HashMap::<usize, usize>::new();
+    let mut index = HashMap::<usize, usize>::default();
     let mut vertices = Vec::new();
     let mut triangles = Vec::with_capacity(boundary.len());
     let mut tags = Vec::with_capacity(boundary.len());
@@ -1040,7 +1028,7 @@ pub fn extrude(
         .collect();
     let slab_of = |patch: usize| slabs.iter().position(|s| s.potential.patch == patch);
     // the boundary patches at each node, and the edge patches
-    let mut node_patches = HashMap::<usize, Vec<usize>>::new();
+    let mut node_patches = HashMap::<usize, Vec<usize>>::default();
     for face in &mesh.boundary {
         for &v in &face.nodes {
             let list = node_patches.entry(v).or_default();
@@ -1057,7 +1045,7 @@ pub fn extrude(
             None => keep.push(face),
         }
     }
-    let mut edge_patch = HashMap::<Edge, usize>::new();
+    let mut edge_patch = HashMap::<Edge, usize>::default();
     for face in &keep {
         let m = face.nodes.len();
         for i in 0..m {
@@ -1065,7 +1053,7 @@ pub fn extrude(
         }
     }
     // the levels of every node on a cut: level 0 is the node itself
-    let mut levels = HashMap::<usize, Vec<usize>>::new();
+    let mut levels = HashMap::<usize, Vec<usize>>::default();
     let mut on_cut: Vec<(usize, usize)> = Vec::new();
     for (face, k) in &slab {
         for &v in &face.nodes {
