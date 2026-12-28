@@ -93,6 +93,22 @@ pub struct DuctMesh {
     pub patches: Vec<(String, String)>,
 }
 
+impl DuctMesh {
+    /// Every position times `factor`: the points, and the point inside
+    /// each polyhedral cell, which the Gmsh file adds to them. The
+    /// measurements stay as they are.
+    pub fn scale(&mut self, factor: f64) {
+        for p in &mut self.points {
+            *p = *p * factor;
+        }
+        for cell in &mut self.cells {
+            if let Element::Polyhedron(p) = &mut cell.element {
+                p.interior = p.interior * factor;
+            }
+        }
+    }
+}
+
 /// The patches of a duct with an inlet cap, an outlet cap and one wall.
 pub fn classic_patches() -> Vec<(String, String)> {
     [("inlet", "inlet"), ("outlet", "outlet"), ("walls", "wall")]
