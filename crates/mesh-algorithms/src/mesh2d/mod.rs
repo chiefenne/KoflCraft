@@ -36,6 +36,7 @@ pub mod field;
 pub mod fill;
 pub mod layers;
 pub mod outline;
+pub mod patches;
 pub mod proposal;
 pub mod quads;
 pub mod quality;
