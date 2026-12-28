@@ -1968,11 +1968,36 @@ pub(super) fn prepare(scaffold: &Scaffold, steps: &[f64]) -> Result<Prepared, St
 }
 
 /// [`prepare`] with the layer height at each surface vertex limited to the
-/// share `limit` of it from the start.
+/// share `limit` of it from the start. The layers keep their height along a
+/// patch without layers (a symmetry plane) unless they do not fit so.
 fn prepare_within(
     scaffold: &Scaffold,
     steps: &[f64],
     limit: Option<&[f64]>,
+) -> Result<Prepared, String> {
+    if scaffold.fixed_rims {
+        return prepare_with(scaffold, steps, limit, front::Rims::Fixed);
+    }
+    let why = match prepare_with(scaffold, steps, limit, front::Rims::Caps) {
+        Ok(done) => return Ok(done),
+        Err(why) => why,
+    };
+    let planes = scaffold.boundary.iter().any(|&(_, tag)| is_slip(tag));
+    if !planes || steps.is_empty() || !scaffold.twins.is_empty() {
+        return Err(why);
+    }
+    if crate::trace_enabled() {
+        eprintln!("kofl trace: layers give way along the patches without layers too: {why}");
+    }
+    prepare_with(scaffold, steps, limit, front::Rims::CapsAndPlanes).map_err(|_| why)
+}
+
+/// [`prepare_within`] with the rims that give way.
+fn prepare_with(
+    scaffold: &Scaffold,
+    steps: &[f64],
+    limit: Option<&[f64]>,
+    giving: front::Rims,
 ) -> Result<Prepared, String> {
     if !scaffold.shells.is_empty() {
         return Err("crack the scaffold along its shells before the dual is built".into());
@@ -2107,7 +2132,7 @@ fn prepare_within(
         limit,
         &twins,
         &scaffold.passive_sides,
-        scaffold.fixed_rims,
+        giving,
     )?;
     if !steps.is_empty() {
         let mut neighbours = vec![Vec::new(); scaffold.points.len()];
@@ -2186,7 +2211,7 @@ fn prepare_within(
                 Some(&scale),
                 &twins,
                 &scaffold.passive_sides,
-                scaffold.fixed_rims,
+                giving,
             )?;
         }
     }
@@ -2966,7 +2991,7 @@ mod tests {
             None,
             &[],
             &[],
-            false,
+            front::Rims::Caps,
         )
         .unwrap();
         // the rim: the top corners 4..8; free walls: the bottom and the centres
@@ -3058,7 +3083,7 @@ mod tests {
         let mut rims = BTreeMap::<usize, Vec<Edge>>::new();
         rims.insert(1, open.keys().map(|&(a, b)| (b, a)).collect());
         let labels = vec![0; patches.len()];
-        let moved_with = |limit: Option<&[f64]>, fixed: bool| {
+        let moved_with = |limit: Option<&[f64]>, giving: front::Rims| {
             let front = front::advance(
                 &surface,
                 &patches,
@@ -3068,12 +3093,12 @@ mod tests {
                 limit,
                 &[],
                 &[],
-                fixed,
+                giving,
             )
             .unwrap();
             front.points[front.inner[inside]] - points[inside]
         };
-        let moved = |limit: Option<&[f64]>| moved_with(limit, false);
+        let moved = |limit: Option<&[f64]>| moved_with(limit, front::Rims::Caps);
         // the similarity about the cap's centre: 0.05 of the way per radius 0.5
         let whole = moved(None);
         assert!(
@@ -3093,7 +3118,7 @@ mod tests {
         assert!((blend - whole * 0.8).length() < 1e-12, "{blend:?}");
         // a rim that keeps its stack (the cut of a sweep fill) is no
         // reason for the inside to give way
-        assert!((moved_with(Some(&limit), true) - whole).length() < 1e-12);
+        assert!((moved_with(Some(&limit), front::Rims::Fixed) - whole).length() < 1e-12);
     }
 
     /// A duct of length 0.25 whose section is a wedge of 30° (base 1 on
@@ -3228,7 +3253,7 @@ mod tests {
             None,
             &[],
             &[],
-            false,
+            front::Rims::Caps,
         )
         .unwrap();
         let moved = |v: usize| front.points[front.inner[v]] - points[v];
@@ -3274,7 +3299,7 @@ mod tests {
             None,
             &[],
             &[],
-            true,
+            front::Rims::Fixed,
         )
         .unwrap();
         assert_eq!(fixed.scale[side[1][0][pieces - 1]], 1.0);
