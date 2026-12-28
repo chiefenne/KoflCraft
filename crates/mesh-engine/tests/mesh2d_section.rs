@@ -1062,6 +1062,204 @@ fn the_report_names_the_places_with_free_quads_in_a_block_mesh() {
     );
 }
 
+/// Keep: the proposal of the blocks is what the mesh gets (PL-22). The
+/// blocks are proposed from the mesh itself, so `build::propose` and
+/// `build::generate` with one plan write the same `blocks.json` and the
+/// same `blocks.svg`, the proposal writes no mesh, no report and no
+/// evidence, and the file agrees with the report of the mesh: its blocks
+/// are as many, its cells in blocks, wall layers and free quads add up
+/// to the cells of the section, every block is `cells[0] × cells[1]`
+/// cells between four corners, the corners of an edge are corners of the
+/// file, the wall layers are those of the report, and a place with free
+/// quads is listed with its number, reason and share and drawn in
+/// orange. A part that keeps no block has no proposal and says why. A
+/// proposal laid by code of its own, without the join to the layers and
+/// the check of every cell, shows blocks that the mesh then takes out;
+/// the tests of the core check the blocks against the mesh but never
+/// the file, and the command test reads the answer and compares files.
+#[test]
+fn the_proposal_of_the_blocks_is_what_the_mesh_gets() {
+    let quads = settings(r#"{"mesh2d": {"cells": "quads"}}"#);
+    let dir = std::env::temp_dir().join(format!("kofl-2d-proposal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let directory = mesh_engine::MeshDirectory::open(&dir).unwrap();
+    fn out<'a>(dir: &'a mesh_engine::MeshDirectory, name: &'a str) -> build::Output<'a> {
+        build::Output {
+            handoff: mesh_engine::handoff::HandoffFormat::Vtu,
+            paraview: false,
+            gmsh: false,
+            dir,
+            name: std::ffi::OsStr::new(name),
+        }
+    }
+    let read = |path: &str| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(dir.join(path)).unwrap()).unwrap()
+    };
+    for (name, section, places) in [
+        ("channel", channel(), 0),
+        ("slot", slot_with_a_rounded_end(), 1),
+    ] {
+        let p = plan(&section, &quads, Some(Level::Coarse)).unwrap();
+        let plan_dir = format!("{name}-plan");
+        let mesh_dir = format!("{name}-mesh");
+        let proposed = build::propose(&section, &p, &out(&directory, &plan_dir)).unwrap();
+        let mut files = proposed.files.clone();
+        files.sort();
+        assert_eq!(
+            files,
+            ["blocks.json", "blocks.svg", "section.json"],
+            "{name}"
+        );
+        let meshed = build::generate(&section, &p, &out(&directory, &mesh_dir)).unwrap();
+        assert!(meshed.files.iter().any(|f| f == "blocks.json"), "{name}");
+        assert!(meshed.files.iter().any(|f| f == "blocks.svg"), "{name}");
+        for file in ["blocks.json", "blocks.svg"] {
+            assert_eq!(
+                std::fs::read(dir.join(&plan_dir).join(file)).unwrap(),
+                std::fs::read(dir.join(&mesh_dir).join(file)).unwrap(),
+                "{name}: {file} of the proposal is not that of the mesh"
+            );
+        }
+        assert_eq!(proposed.blocks, meshed.blocks, "{name}");
+        assert_eq!(proposed.report, meshed.report, "{name}");
+
+        let blocks = read(&format!("{plan_dir}/blocks.json"));
+        let report = &meshed.report;
+        assert_eq!(blocks["format"], "koflcraft.section-blocks");
+        assert_eq!(blocks["format_version"], 1);
+        assert_eq!(blocks["state"], "proposal");
+        assert_eq!(blocks["layout"], "centre_lines");
+        assert_eq!(blocks["units"], "m");
+        let summary = &blocks["summary"];
+        assert_eq!(Some(summary), proposed.blocks.as_ref(), "{name}");
+        let listed = blocks["blocks"].as_array().unwrap();
+        assert_eq!(summary["blocks"], listed.len(), "{name}");
+        assert_eq!(
+            summary["blocks"], report["quads"]["blocks"]["count"],
+            "{name}"
+        );
+        assert_eq!(
+            summary["cells"], report["mesh"]["cells_in_section"],
+            "{name}"
+        );
+        let n = |v: &serde_json::Value| v.as_u64().unwrap();
+        assert_eq!(
+            n(&summary["cells_in_blocks"])
+                + n(&summary["cells_in_wall_layers"])
+                + n(&summary["cells_in_free_quads"]),
+            n(&summary["cells"]),
+            "{name}"
+        );
+        assert!(n(&summary["cells_in_wall_layers"]) > 0, "{name}");
+        assert_eq!(
+            summary["irregular_nodes"], report["quads"]["irregular_nodes"],
+            "{name}"
+        );
+        let corners = blocks["corners"].as_array().unwrap();
+        let edges = blocks["edges"].as_array().unwrap();
+        assert_eq!(summary["corners"], corners.len());
+        assert_eq!(summary["edges"], edges.len());
+        let mut in_blocks = 0;
+        for block in listed {
+            let cells = [n(&block["cells"][0]), n(&block["cells"][1])];
+            in_blocks += cells[0] * cells[1];
+            assert_eq!(block["corners"].as_array().unwrap().len(), 4);
+            for (k, side) in block["sides"].as_array().unwrap().iter().enumerate() {
+                let along: u64 = side
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|e| n(&edges[n(e) as usize]["cells"]))
+                    .sum();
+                assert_eq!(along, cells[k % 2], "{name}: {block}");
+            }
+            assert_eq!(block["grade"], "good", "{name}: {block}");
+            assert!(block["least_scaled_jacobian"].as_f64().unwrap() >= 0.4);
+        }
+        assert_eq!(in_blocks, n(&summary["cells_in_blocks"]), "{name}");
+        for edge in edges {
+            for corner in edge["corners"].as_array().unwrap() {
+                assert!((n(corner) as usize) < corners.len());
+            }
+            let points = edge["points"].as_array().unwrap();
+            assert_eq!(points.len() as u64, n(&edge["cells"]) + 1);
+            let across = edge["across"].as_str().unwrap();
+            assert!(
+                ["block", "wall layers", "free quads", "boundary"].contains(&across),
+                "{across}"
+            );
+        }
+        // the layers of the report, wall by wall
+        let with_layers: Vec<&serde_json::Value> = report["section"]["boundaries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|b| !b["layers"].is_null())
+            .collect();
+        let rings = blocks["wall_layers"].as_array().unwrap();
+        assert_eq!(rings.len(), with_layers.len(), "{name}");
+        for (ring, boundary) in rings.iter().zip(with_layers) {
+            assert_eq!(ring["boundary"], boundary["name"]);
+            assert_eq!(ring["count"], boundary["layers"]["count"]);
+            assert_eq!(ring["first_height"], boundary["layers"]["first_height"]);
+        }
+        // the places with free quads
+        let free = blocks["free_quads"].as_array().unwrap();
+        assert_eq!(free.len(), places, "{name}");
+        assert_eq!(summary["free_quads"]["places"], places);
+        let picture = std::fs::read_to_string(dir.join(&plan_dir).join("blocks.svg")).unwrap();
+        assert!(picture.contains("edge of a block"), "{name}");
+        assert!(picture.contains(&format!("{} blocks along the centre lines", listed.len())));
+        assert_eq!(
+            picture.contains("free quads where a block failed"),
+            places > 0,
+            "{name}"
+        );
+        if places > 0 {
+            assert_eq!(free[0]["number"], 1);
+            assert!(free[0]["why"].as_str().unwrap().contains("rounded end"));
+            assert_eq!(
+                free[0]["share_of_area"],
+                report["quads"]["free_quads"]["regions"][0]["share_of_area"]
+            );
+            assert_eq!(
+                summary["free_quads"]["share_of_area"],
+                free[0]["share_of_area"]
+            );
+            assert!(picture.contains("Place 1: free quads on"), "{name}");
+            assert!(
+                edges.iter().any(|e| e["across"] == "free quads"),
+                "{name}: no edge beside the free quads"
+            );
+        } else {
+            assert_eq!(summary["free_quads"]["share_of_area"], 0.0);
+            assert!(!edges.iter().any(|e| e["across"] == "free quads"));
+        }
+        // nothing of a mesh in the folder of the proposal
+        for file in [
+            "report.json",
+            "mesh.svg",
+            "mesh-evidence.json",
+            "foehncraft.vtu",
+        ] {
+            assert!(!dir.join(&plan_dir).join(file).exists(), "{name}: {file}");
+            assert!(dir.join(&mesh_dir).join(file).exists(), "{name}: {file}");
+        }
+    }
+
+    // asked for free quads, the part has no blocks to propose
+    let free = settings(r#"{"mesh2d": {"cells": "quads", "quads": "free"}}"#);
+    let section = channel();
+    let p = plan(&section, &free, Some(Level::Coarse)).unwrap();
+    let Err(e) = build::propose(&section, &p, &out(&directory, "none")) else {
+        panic!("a proposal without blocks");
+    };
+    assert!(e.to_string().contains("no blocks to propose"), "{e}");
+    assert!(!dir.join("none").exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Keep: the names can be changed by hand and the section stays whole
 /// (PL-07, PL-08, PL-25): rename, another role, moving, join, split by
 /// connected stretches and picking one edge each leave every edge in

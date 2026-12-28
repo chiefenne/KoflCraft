@@ -872,3 +872,113 @@ untangling is what is tried before free quads.
   once each; it does not say which stretch each belongs to.
 - Block borders, the cross field as rival, the proposal and the editing
   are open as after part 2b. No proof; no flow solved.
+
+## Step 2, part 3a as built: the blocks as a proposal to look at
+
+`kofl mesh PART PLAN --cells quads --plan` shows the blocks of a mesh of
+quads before a mesh is made (PL-22): the picture `blocks.svg`, the file
+`blocks.json` and the settings that mesh exactly these blocks. No method
+of a paper is in this part and nothing is benchmarked: it reports what
+parts 2a to 2c lay. The second layout from a cross field and the pick
+between the two (PL-19) are the parts after it.
+
+### The proposal is a mesh that is thrown away
+
+A proposal can be made in two ways: from the layout of the centre lines
+alone, before the join to the wall layers, or from the finished mesh. The
+first is cheaper and wrong in the places that matter: which stretches are
+taken out, which blocks were untangled and where the free quads lie is
+known only after the join, the split and the cell check of part 2c. So the
+proposal is made from the finished mesh: `build::propose` meshes as
+`kofl mesh` does and writes only the blocks. The price is the time of one
+mesh (14 ms to 1.1 s on the six outlines); the gain is that the proposal
+and the mesh come out of one function and cannot differ. A test compares
+the two files of a plan and of the mesh made from its settings byte for
+byte.
+
+### Finding the blocks again in the finished mesh
+
+The blocks of `mesh2d::blocks` are rows of cells of a grid at twice the
+size. Until the mesh is finished they are joined to the wall layers (grid
+nodes become mesh nodes, `Joined::of_grid`; their cells come after the
+cells of the layers, `Joined::blocks_from`), every cell is split into four
+(`Finished::first`: the first of the four cells of a coarse cell;
+`Finished::middle`: the node put on a coarse edge) and the nodes are
+moved by the smoothing. `block_quads::blocks_in` follows each block
+through these steps: a side is its row of grid nodes with the middle node
+of every edge between them, its cells are the four cells of each of its
+grid cells. A block that came out mirrored is turned so that its sides
+run counter-clockwise with the wall side first. Each block is reported as
+`quads::Block`: the stretch, the pattern (along or across the centre
+line), the part (beside a wall or the kite), the cells along its two
+directions, the four sides as rows of mesh nodes from corner to corner,
+its cells and its least scaled Jacobian. The test
+`a_block_of_the_report_is_a_patch_of_the_mesh` checks on the six outlines
+and a slot that the sides of a block close into a loop that holds exactly
+the area of its cells.
+
+### Corners and edges
+
+A picture and a file need the blocks as corners, edges and faces, as a
+block topology has them. `proposal::Proposal::of` cuts every side of a
+block where a side of any block ends and where what lies across it
+changes: another block, the wall layers, free quads or the boundary.
+Blocks along centre lines do not always meet corner to corner: where one
+block ends on the side of another, the corner of the first lies inside
+the side of the second, a T. Such a corner cuts the side of the second
+block into two edges, so every edge has one or two blocks and one kind
+of neighbour, and a block has four corners and one or more edges on each
+side (`block_edges`). The grid lines do not end at a T: the cells of the
+blocks meet node to node, and the T is a corner of the blocks only. The
+irregular nodes of the mesh are a different thing: nodes where three or
+five cells meet. Most are corners of blocks, but a fan cap and a place
+with free quads have their own, so the picture marks every such node of
+the mesh and not only the corners.
+
+| Outline | Cells | Blocks | Corners | Edges | between two blocks | to the wall layers | to free quads | on the boundary | Sides cut by a T | Places with free quads | Mesh | Proposal |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| channel | 10,000 | 75 | 125 | 204 | 140 | 60 | 0 | 4 | 28 | 0 | 274 ms | 8 ms |
+| cylinder in a duct | 1,412 | 24 | 39 | 63 | 39 | 19 | 0 | 5 | 6 | 0 | 14 ms | 1 ms |
+| backward step | 3,266 | 12 | 22 | 33 | 17 | 12 | 0 | 4 | 2 | 0 | 55 ms | 3 ms |
+| airfoil | 5,678 | 18 | 30 | 48 | 28 | 6 | 0 | 14 | 4 | 0 | 159 ms | 4 ms |
+| plate with holes | 13,132 | 100 | 136 | 244 | 156 | 88 | 0 | 0 | 0 | 0 | 110 ms | 11 ms |
+| three-element wing | 11,401 | 28 | 50 | 79 | 40 | 15 | 9 | 15 | 4 | 2 | 1,110 ms | 9 ms |
+
+"Proposal" is the time of the corners, the edges and the picture after the
+mesh. The flue gas channel from its STEP file at the level coarse: 75
+blocks, 124 corners, 203 edges, 4,864 of 8,140 cells in blocks and 3,276
+in the wall layers; the slot with a rounded end: 4 blocks, 9 corners, 12
+edges and one place with free quads on 8.8 % of the area.
+
+### The file and the picture
+
+`blocks.json` (`koflcraft.section-blocks`, version 1) is a file of its own
+and not the block topology of the 3D block mesher
+(`koflcraft.block-topology`): that format has hexahedral blocks with
+eight vertices that meet face to face, so a T would need the blocks to be
+split through, and it has no place for the wall layers, the free quads
+and the reasons. The 2D file keeps the blocks as they are laid, with the
+T corners, and names for every edge what lies across it. Whether the
+editing (PL-23) works on this file or on a topology one cell thick is the
+decision of that part.
+
+The picture draws the edges of the blocks over the tinted cells (wall
+layers, blocks, flagged blocks, free quads), the cells of a block as a
+label where the block has room for it, a dot at every inner node with
+three or five cells and a numbered marker in every place with free quads;
+the lines below it give the counts and the reason of each place.
+
+### What part 3a leaves open
+
+- **The second layout and the pick** (PL-19): `alternatives` in the file
+  is empty. The cross field of `mesh_algorithms::block::cross_field`
+  takes one wall loop; it has to take holes before it can be measured
+  against the centre lines on these outlines.
+- **Editing** (PL-22, PL-23): the blocks change only with the sizes, the
+  layers and the zones. The file is written, not read.
+- **Exact only for the same settings, part and tool**: the mesh is made
+  again from the settings, not from the file of the blocks.
+- **The wall layers** are reported per boundary, not as blocks of their
+  own; the centre lines themselves are not drawn.
+- **Even counts**: the blocks are reported after the split, so every
+  count is even.

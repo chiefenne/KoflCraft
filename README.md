@@ -200,7 +200,8 @@ combination matrices) is in the
   the walls (kept in narrow gaps, fans at sharp corners), or quads only
   with `--cells quads` (blocks along the centre lines of the inside, free
   quads only in the places where a block fails, and the report lists
-  them), names proposed for inlet, outlet, walls and vanes, layers by y+,
+  them; `--plan` shows the blocks before a mesh is made), names proposed
+  for inlet, outlet, walls and vanes, layers by y+,
   zones, pushed through the thickness for FoehnCraft
   ([recipes](docs/recipes/2d.md)).
 - **Porous structures (partial).** TPMS lattices and honeycombs, graded

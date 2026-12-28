@@ -55,7 +55,7 @@ route yet. **helper**: prepares input or checks.
 | Block-structured mesher | multi-block hexahedra; variational, elliptic or TFI grid; walls on cylinders, tori, STL or exact STEP faces | block topology `.json` | `block.template`, `block.*`, then `kofl mesh topo.json out` | opt-in |
 | &nbsp;&nbsp;proposed blocks (rough blocking) | a block topology proposed from the surface of a pipe-like part, with a picture and a report; gridded after your confirm | STL or `.vtkhdf` with inlet and outlet | `kofl mesh part.stl plan --mesher block --plan`, look at `plan/blocks.svg`, then `kofl mesh plan/blocks.json out --confirm` (`block.propose`, `block.confirm`); to try it, the test kit `python3 tools/checks/rough_blocking.py` ([rough-blocking-test.md](rough-blocking-test.md)) | experimental |
 | &nbsp;&nbsp;several materials in one block mesh | fluids and solids (water, metal, air) as cell zones that share the faces of their contacts, each with kind and material | block topology with several `domain`s | `zones` in the topology or `block.set_zone`, then `kofl mesh topo.json out` | opt-in |
-| 2D mesher | triangles in the section of a part, quad layers at its walls (kept in narrow gaps, fans at sharp corners), pushed through the thickness as prisms and hexahedra; quads only with `--cells quads` (the same layers, the rest in blocks along its centre lines, free quads only in the places where a block fails, hexahedra only); names of the boundaries proposed (inlet, outlet, walls, vane_1 …), bodies marked as moving; layers by y+ or first height, zones with their own size | STEP or bare STL that is one section of a constant thickness; a section file (`.section.json`) | `kofl mesh part.step out` (found by itself when the part is thin, `--dimension 2d` otherwise); `kofl section propose`, `kofl section set` for the names | automatic for a thin part |
+| 2D mesher | triangles in the section of a part, quad layers at its walls (kept in narrow gaps, fans at sharp corners), pushed through the thickness as prisms and hexahedra; quads only with `--cells quads` (the same layers, the rest in blocks along its centre lines, free quads only in the places where a block fails, hexahedra only), with the blocks to look at before a mesh is made (`--plan`: `blocks.svg`, `blocks.json`); names of the boundaries proposed (inlet, outlet, walls, vane_1 …), bodies marked as moving; layers by y+ or first height, zones with their own size | STEP or bare STL that is one section of a constant thickness; a section file (`.section.json`) | `kofl mesh part.step out` (found by itself when the part is thin, `--dimension 2d` otherwise); `kofl section propose`, `kofl section set` for the names | automatic for a thin part |
 | Sizes and grading | level, min/max size, local sizes at datum objects and regions; curvature and thin-gap sizing on its own | settings | `--level`, `grading.add/list/remove` | default (automatic sizes) |
 | Wall-layer options | layers that run into a wall or symmetry plane, yielding layers, layers along the flow at openings | settings | `layers.*` | opt-in |
 | Shells | zero-thickness baffles, plates, fins (two wall patches) | settings | `shell.add/list/remove` | opt-in |
@@ -107,6 +107,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 | thin part with one section (a channel with vanes, a plate with holes, an airfoil in a box drawn as a slab), as STEP or bare STL | `kofl mesh part.step out`; to look at the names first `kofl section propose part.step part.section.json`, `kofl section set` to change them, `kofl mesh part.section.json out` | found to be 2D by itself: triangles with quad layers in the section, one cell thick with symmetry planes; `mesh2d.extrude` gives the real thickness with walls |
 | the section of a part that is not thin (a long extruded duct looked at across) | `kofl mesh part.step out --dimension 2d` | the same mesh; without the switch such a part stays with the 3D meshers |
 | thin part, hexahedra only for the solver | `kofl mesh part.step out --cells quads` | quads only in the section: quad layers at the walls, the rest in blocks along its centre lines (few irregular nodes; the report counts them and the blocks). A place where a block fails gets free quads between the blocks that stay; the report lists these places with the reason and their share of the area, and `mesh.svg` shows them in orange. `"mesh2d": {"quads": "free"}` asks for free quads at once |
+| thin part, hexahedra only, and you want to see the blocks before a mesh is made | `kofl mesh part.step plan --cells quads --plan`, look at `plan/blocks.svg`, then `kofl mesh part.step out --settings plan/settings.json` | the picture shows the edges of the blocks, the cells of each block along its two directions, the inner nodes where three or five cells meet, and every place with free quads with its reason; no mesh is written. `plan/blocks.json` lists corners, edges and blocks. The mesh of the second command has exactly these blocks |
 | CAD part (STEP), polyhedral | `patch.propose` (or `patch.detect_ports`) + `patch.set_role` on the `.step`, then `kofl mesh part.step out` | the wall is remeshed onto the exact CAD faces; patches are whole CAD faces |
 | CAD part drawn as metal (a housing, a valve body), flow inside it | `kofl flow propose part.step part.flow.toml`, correct names and roles, `kofl flow check`, `kofl mesh part.flow.toml out` | the fluid is found from the openings; caps, straight ducts in front of openings (`extend_mm`), holes closed with the role `wall`; the walls are the exact CAD faces |
 | CAD assembly drawn as metal (a heat exchanger, a valve), the flow between its parts | the same, then decide each `[[gap]]` (`close` or `keep`), and `kofl mesh part.flow.toml out` for all fluids in one mesh (a zone each) or with `--space NAME` for one of them | parts that touch are cut along their contact; one wall patch per part; the metal is left out |
@@ -678,16 +679,22 @@ same way, one largest cell thick or `mesh2d.extrude.thickness`.
    gets one layer more at the same first height and thickness, and the
    report says so); the report names the method, counts the blocks and the
    inner nodes where not four cells meet beside the fewest possible.
+   **To look at the blocks first**, add `--plan`: the folder then gets the
+   picture `blocks.svg`, the file `blocks.json`, `section.json` and
+   `settings.json`, and no mesh; `kofl mesh` with that `settings.json`
+   meshes exactly the blocks shown.
 5. **Extrude.** One layer of cells with symmetry planes `front` and `back`,
    or `mesh2d.extrude` with several layers and walls at the two sides.
 
 The bundle has `foehncraft.vtkhdf`, `report.json` (quality of every cell
 kind against the limits 0.4 and 0.2, smallest triangle angle,
 non-orthogonality, skewness, squeezed places), `section.json`, `mesh.svg`,
-`settings.json` and `mesh-evidence.json`. A folded cell is never written.
-The blocks of a mesh of quads are laid by the tool alone: a proposal to
-look at, a second layout to pick and edits by hand are the next steps and
-not built yet, as are moving bodies and the combined mode.
+`settings.json` and `mesh-evidence.json`; a mesh of blocks also has
+`blocks.svg` and `blocks.json`, the blocks as a picture and as a file. A
+folded cell is never written. The blocks of a mesh of quads are laid by
+the tool alone, and `--plan` shows them before a mesh is made: a second
+layout to pick and edits of single blocks are the next steps and not built
+yet, as are moving bodies and the combined mode.
 
 ### Patch and BC tools ([reference](tools.md))
 
@@ -809,7 +816,8 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | shells, rotor/stator `zones`, `domains` | no | refused; one fluid region |
 | quads only (`--cells quads`, `mesh2d.cells`) | yes | blocks in the inside, free quads only in the places where a block fails (the report lists them with the reason and the share of the area), hexahedra only; an even count of layers (an odd one gets one more) |
 | free quads in place of blocks (`mesh2d.quads: free`) | yes | settings key only; `blocks` is the default and is written into `settings.json` |
-| `--mesher`, `--plan`, `--confirm`, `--patches` | no | refused: names live in the section file (`kofl section set`) |
+| the blocks before a mesh is made (`--plan` with `--cells quads`) | yes | writes `blocks.svg`, `blocks.json`, `section.json` and `settings.json`, no mesh; refused with triangles and with `mesh2d.quads: free`, which have no blocks |
+| `--mesher`, `--confirm`, `--patches` | no | refused: names live in the section file (`kofl section set`) |
 | STEP geometry | yes | exact lines and arcs; one body |
 | bare STL | yes | arcs recognised in the facets, deviation in the report |
 | STL with named solids, a patch map beside the file, MurmelCraft surface file | limited | goes to the 3D meshers unless `--dimension 2d`; the names are then proposed anew |
@@ -847,6 +855,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | block mesh of a pipe from its STL | `kofl mesh part.stl plan --mesher block --plan` → look at `plan/blocks.svg` (→ `mesher.layouts`, `block.*` edits) → `kofl mesh plan/blocks.json out --confirm` |
 | 2D mesh of a thin part | `kofl mesh part.step out` → look at `out/mesh.svg` → edit `out/settings.json` (`mesh2d`) → `kofl mesh part.step out2 --settings` |
 | 2D mesh of quads only | `kofl mesh part.step out --cells quads` → `quads.method`, `quads.blocks`, `quads.free_quads` (the places with free quads in a block mesh), `quads.backup`, `quads.irregular_nodes` and `quality` in `out/report.json`, `out/mesh.svg` (free quads in orange) |
+| 2D blocks looked at before the mesh | `kofl mesh part.step plan --cells quads --plan` → look at `plan/blocks.svg` (→ edit `plan/settings.json`, `--plan` again into a new folder) → `kofl mesh part.step out --settings plan/settings.json` |
 | 2D mesh with your names and moving bodies | `kofl section propose part.step part.section.json` → look at `part.section.svg` → `kofl section set` (`--rename`, `--role`, `--moving`, `--pick`) → `kofl mesh named.section.json out` |
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | flow inside a CAD part drawn as metal | `flow.propose` → edit names, roles, ducts in the `.flow.toml` → `flow.check` → `kofl mesh part.flow.toml out` → `bc.skeleton` (`surface` is the `.flow.toml`) → FoehnCraft |
@@ -888,12 +897,12 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | parts of an assembly that run into each other, or that poke out through an opening | refused with the parts and the place | leave the part out (`--part` for the others), or mend the CAD file |
 | parts that touch on a torus or a free-form surface; a gap between other surfaces than parallel planes or cylinders | not cut or closed there; the leak is shown | a small change in the CAD file; an opening with the role `wall` |
 | long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
-| 2D, quads only: the proposal of the blocks, a second layout (cross field) to pick, edits by hand | decided (PL-19, PL-22, PL-23); built so far: blocks along the centre lines joined to the wall layers, checked cell by cell, with free quads only in the places where a block fails | `--cells quads` as it is; `mesh2d.quads: free` when the blocks give a worse mesh than free quads; for a classic shape a block template |
+| 2D, quads only: a second layout of the blocks (cross field) to pick, edits of single blocks by hand | decided (PL-19, PL-23); built so far: blocks along the centre lines joined to the wall layers, checked cell by cell, with free quads only in the places where a block fails, and shown before a mesh is made (`--plan`, PL-22) | look at `blocks.svg`; sizes, layers and zones in `settings.json` move the blocks; `mesh2d.quads: free` when the blocks give a worse mesh than free quads; for a classic shape a block template |
 | 2D, quads only: blocks in a rounded end of a region, in a place the layout leaves without a block, and where layers end with their side open to the inside | free quads in that place (the first two) or in the whole part (the third); the report says which and why | read `quads.free_quads` and `quads.backup`; a finer level can close a place (a three-element wing is meshed in blocks alone at half the cell size) |
 | 2D: moving bodies (move, turn, reshape), triangle and block regions in one mesh | decided (PL-16, PL-25 to PL-33), not built | mesh each position anew |
 | 2D, quads only: an odd count of wall layers | one layer more is built, same first height and thickness | ask for an even count |
 | 2D: two stacks at a sharp tip instead of a fan; a periodic pair of front and back or of two edges; several materials; DXF files and point lists | not built | the fan; symmetry or walls |
-| 2D mesher with `--patches`, `--mesher`, `--plan`, shells, zones, `domains`, `grading.*` | refused by name | names with `kofl section set`, local sizes with `mesh2d.zones`; `--dimension 3d` for the 3D meshers |
+| 2D mesher with `--patches`, `--mesher`, `--confirm`, shells, zones, `domains`, `grading.*`; `--plan` without blocks (triangles, `mesh2d.quads: free`) | refused by name | names with `kofl section set`, local sizes with `mesh2d.zones`; `--dimension 3d` for the 3D meshers |
 | 2D: names of an STL with named solids or of a MurmelCraft surface file | not carried over (proposed anew with `--dimension 2d`) | `kofl section set` |
 
 ## Command card
@@ -908,6 +917,8 @@ kofl --check mesh GEOMETRY OUT
 # 2D parts (a thin part is found by itself)
 kofl mesh PART.step|.stl OUT [--dimension 2d|3d] [--level L] [--settings S.json]
 kofl mesh PART.step|.stl OUT --cells quads                                  # quads only
+kofl mesh PART.step|.stl PLAN --cells quads --plan                          # the blocks only: PLAN/blocks.svg, no mesh
+kofl mesh PART.step|.stl OUT --settings PLAN/settings.json                  # mesh the blocks shown
 kofl section propose PART.step|.stl NEW.section.json [--units mm|cm|m|in]    # + NEW.section.svg
 kofl section set IN.section.json NEW.section.json [--rename OLD=NEW] [--role NAME=ROLE]
     [--moving NAME] [--fixed NAME] [--join NEW=A,B] [--split NAME] [--pick NAME=X,Y]

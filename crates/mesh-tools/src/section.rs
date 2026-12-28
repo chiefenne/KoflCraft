@@ -454,6 +454,8 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             irregular["fewest_possible"].as_u64().unwrap_or(0),
             i.geometry,
         );
+        let mut files = made.files.clone();
+        files.push("settings.json".to_owned());
         return Ok(json!({
             "schema_version": mesh_engine::SCHEMA_VERSION,
             "output": i.output,
@@ -481,7 +483,9 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                 "cells_in_section": made.report["mesh"]["cells_in_section"],
                 "quality": made.report["quality"],
             },
-            "files": made.files,
+            // no mesh, so no report: the key stays, as in every answer
+            "report": Value::Null,
+            "files": files,
             "next": next,
         }));
     }

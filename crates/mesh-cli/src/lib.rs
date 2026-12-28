@@ -97,6 +97,12 @@ thickness. A place where a block fails gets free quads between the
 blocks that stay; the report lists these places with the reason and
 mesh.svg shows them in orange (the key mesh2d.quads set to free in the
 settings asks for free quads everywhere).
+`kofl mesh PART PLAN_DIR --cells quads --plan` shows these blocks before
+a mesh is made: it writes blocks.svg (the picture to open: the edges of
+the blocks, their cells, the places with free quads), blocks.json,
+section.json and settings.json, and no mesh. Then
+`kofl mesh PART MESH_DIR --settings PLAN_DIR/settings.json` meshes
+exactly the blocks shown.
 The names of the boundaries are proposed (inlet, outlet, walls, vane_1
 ...); `kofl section propose` writes them as a section file with a
 picture to look at first, `kofl section set` renames them, sets roles

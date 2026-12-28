@@ -52,7 +52,9 @@ const PROPOSAL_BASIS: &str = "a proposed blocking writes its plan folder (topolo
 
 /// `cells_basis` of the proposed blocks of a 2D part (`--cells quads
 /// --plan`).
-const PLAN_2D_BASIS: &str = "the plan of a 2D part writes the proposal of its blocks     (blocks.svg, blocks.json, section.json, settings.json) and no mesh; the answer gives the     cells the mesh would have (would_mesh), and the same call without plan estimates them";
+const PLAN_2D_BASIS: &str = "the plan of a 2D part writes the proposal of its blocks \
+    (blocks.svg, blocks.json, section.json, settings.json) and no mesh; the answer gives the \
+    cells the mesh would have (would_mesh), and the same call without plan estimates them";
 
 /// `cells_basis` of a Voronoi core with wall columns.
 const COLUMN_BASIS: &str = "approximate: the wall-layer columns follow the built Voronoi core, \
