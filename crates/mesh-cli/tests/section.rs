@@ -343,3 +343,63 @@ fn the_2d_mesher_is_taken_for_thin_parts_only_unless_asked() {
         "{text}"
     );
 }
+
+/// Keep: a flat part without thickness is meshed by the one command too
+/// (PL-02, UX first): the triangles of a plate drawn in a plane give a 2D
+/// mesh one largest cell thick, and the answer says that the part has no
+/// thickness and which setting gives it one. A route that asked for a
+/// closed solid first sends such a drawing to the 3D meshers, which answer
+/// with a message about holes in the surface; the engine test does not run
+/// the command.
+#[test]
+fn a_flat_part_without_thickness_is_meshed_one_cell_thick() {
+    let dir = fresh("flat");
+    // a plate of 200 x 100 with a square hole of 40 x 40, as eight flat
+    // triangles in z = 0
+    let plate = format!(
+        "{}/../../test-fixtures/flat-face/plate.stl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::copy(plate, dir.join("plate.stl")).unwrap();
+
+    let (ok, r) = kofl(&dir, &["mesh", "plate.stl", "out"]);
+    assert!(ok, "{r}");
+    assert_eq!(r["mesher"]["default"], "2d");
+    let why = r["mesher"]["why"].as_str().unwrap();
+    assert!(why.contains("without thickness"), "{why}");
+    let report = &r["report"];
+    assert!(report["section"]["thickness"].is_null());
+    // the plate less its hole
+    let area = report["mesh"]["area"].as_f64().unwrap();
+    let exact = 200.0 * 100.0 - 40.0 * 40.0;
+    assert!((area - exact).abs() < 1e-9 * exact, "{area}");
+    // one layer of cells, one largest cell thick, and the note names the
+    // setting that changes it
+    let thickness = report["extrude"]["thickness"].as_f64().unwrap();
+    let largest = report["sizes"]["largest_cell"].as_f64().unwrap();
+    assert!((thickness - largest).abs() < 1e-12 * largest);
+    assert_eq!(report["mesh"]["cells"], report["mesh"]["cells_in_section"]);
+    let notes = report["notes"].as_array().unwrap();
+    assert!(
+        notes.iter().any(|n| n
+            .as_str()
+            .is_some_and(|n| n.contains("mesh2d.extrude.thickness"))),
+        "{notes:?}"
+    );
+    assert_eq!(report["quality"]["gate"], "passed");
+    assert!(dir.join("out/foehncraft.vtkhdf").is_file());
+    // the thickness set: the same section, the mesh as thick as asked
+    std::fs::write(
+        dir.join("thick.json"),
+        r#"{"mesh2d": {"extrude": {"thickness": 5.0}}}"#,
+    )
+    .unwrap();
+    let (ok, r) = kofl(
+        &dir,
+        &["mesh", "plate.stl", "thick", "--settings", "thick.json"],
+    );
+    assert!(ok, "{r}");
+    assert_eq!(r["report"]["extrude"]["thickness"].as_f64(), Some(5.0));
+    assert_eq!(r["report"]["mesh"]["cells"], report["mesh"]["cells"]);
+    let _ = std::fs::remove_dir_all(&dir);
+}

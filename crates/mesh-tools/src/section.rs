@@ -128,7 +128,7 @@ fn in_words(section: &Section) -> String {
             round(t),
             section.units.name()
         ),
-        None => format!("a flat part in {plane}"),
+        None => format!("a flat face in {plane}, without thickness"),
     }
 }
 
@@ -238,6 +238,8 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d
                             "dimension 2d was asked for; the part is {}",
                             in_words(&section)
                         )
+                    } else if section.thickness.is_none() {
+                        format!("the part is {}, so it is meshed in 2D", in_words(&section))
                     } else {
                         format!(
                             "the part is {}: thinner than its section is wide, so it is meshed in 2D (--dimension 3d meshes it in 3D)",
