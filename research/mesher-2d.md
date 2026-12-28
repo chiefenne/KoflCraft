@@ -928,7 +928,11 @@ block ends on the side of another, the corner of the first lies inside
 the side of the second, a T. Such a corner cuts the side of the second
 block into two edges, so every edge has one or two blocks and one kind
 of neighbour, and a block has four corners and one or more edges on each
-side (`block_edges`). The grid lines do not end at a T: the cells of the
+side (`block_edges`). On the test outlines every such place is a corner
+of a block and a change of the neighbour at once; the two rules are
+checked apart on a hand-made mesh
+(`a_side_is_cut_at_every_corner_and_where_the_neighbour_changes`). The
+grid lines do not end at a T: the cells of the
 blocks meet node to node, and the T is a corner of the blocks only. The
 irregular nodes of the mesh are a different thing: nodes where three or
 five cells meet. Most are corners of blocks, but a fan cap and a place

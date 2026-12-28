@@ -4,8 +4,10 @@
 use std::collections::HashSet;
 
 use mesh_algorithms::mesh2d::proposal::{self, Across, Proposal};
-use mesh_algorithms::mesh2d::quads::Part;
-use mesh_algorithms::mesh2d::{Curve, Edge, Loop, Mesh2, Outline, P2, block_quads, quality};
+use mesh_algorithms::mesh2d::quads::{Block, Blocks, Part, Pattern, Region, Report};
+use mesh_algorithms::mesh2d::{
+    BoundaryEdge, CellKind, Curve, Edge, Loop, Mesh2, Outline, P2, Refusal, block_quads, quality,
+};
 
 #[path = "../../../test-fixtures/outlines2d.rs"]
 mod outlines;
@@ -230,14 +232,180 @@ fn the_edges_of_a_proposal_fit_together() {
     assert!(with_t > 0, "no side beside two blocks on any test outline");
 }
 
+/// A mesh of `nx × ny` unit squares; node (i, j) and cell (i, j) by their
+/// numbers.
+fn squares(nx: usize, ny: usize) -> Mesh2 {
+    let node = |i: usize, j: usize| j * (nx + 1) + i;
+    let mut m = Mesh2::default();
+    for j in 0..=ny {
+        for i in 0..=nx {
+            m.nodes.push([i as f64, j as f64]);
+        }
+    }
+    for j in 0..ny {
+        for i in 0..nx {
+            m.cells.push(vec![
+                node(i, j),
+                node(i + 1, j),
+                node(i + 1, j + 1),
+                node(i, j + 1),
+            ]);
+            m.kinds.push(CellKind::Fill);
+        }
+    }
+    let mut edge = |a: usize, b: usize| {
+        m.boundary.push(BoundaryEdge {
+            nodes: [a, b],
+            boundary: 0,
+        })
+    };
+    for i in 0..nx {
+        edge(node(i, 0), node(i + 1, 0));
+        edge(node(i + 1, ny), node(i, ny));
+    }
+    for j in 0..ny {
+        edge(node(nx, j), node(nx, j + 1));
+        edge(node(0, j + 1), node(0, j));
+    }
+    m
+}
+
+/// A block of a hand-made mesh.
+fn block(cells: [usize; 2], sides: [Vec<usize>; 4], quads: Vec<usize>) -> Block {
+    Block {
+        stretch: 0,
+        pattern: Pattern::Along,
+        part: Part::WallA,
+        cells,
+        sides,
+        quads,
+        least: 1.0,
+    }
+}
+
+/// Keep: a side of a block is cut into edges at every corner of any
+/// block that lies on it and wherever what lies across it changes
+/// (PL-22), each rule on a hand-made mesh of 4 × 2 squares where the
+/// other one does not apply. The block in the bottom row has free quads
+/// above its left half and wall layers above its right half: no corner
+/// lies there, and without the cut the side is one edge "to free quads"
+/// that runs along the layers. Then a block in the top row has a corner
+/// of 180° in the middle of that side: the same block lies across on
+/// both halves, and without the cut the lower block has one edge where
+/// the upper one has two, on the same mesh edges. On the test outlines
+/// every such place is a corner of a block and a change of the
+/// neighbour at once, so either rule can go there unseen.
+#[test]
+fn a_side_is_cut_at_every_corner_and_where_the_neighbour_changes() {
+    let m = squares(4, 2);
+    let node = |i: usize, j: usize| j * 5 + i;
+    let lower = block(
+        [4, 1],
+        [
+            (0..=4).map(|i| node(i, 0)).collect(),
+            vec![node(4, 0), node(4, 1)],
+            (0..=4).rev().map(|i| node(i, 1)).collect(),
+            vec![node(0, 1), node(0, 0)],
+        ],
+        (0..4).collect(),
+    );
+    let report_of = |laid: Vec<Block>, free: Vec<usize>| Report {
+        blocks: Some(Blocks {
+            blocks: laid.len(),
+            laid,
+            ..Blocks::default()
+        }),
+        regions: if free.is_empty() {
+            Vec::new()
+        } else {
+            vec![Region {
+                why: Refusal {
+                    message: "made by hand".to_owned(),
+                    at: None,
+                },
+                also: Vec::new(),
+                stretches: 0,
+                area: free.len() as f64,
+                share: 0.25,
+                least: 1.0,
+                min: [0.0, 1.0],
+                max: [2.0, 2.0],
+                cells: free,
+            }]
+        },
+        ..Report::default()
+    };
+    let cut_at = |proposal: &Proposal, at: usize| -> Vec<Across> {
+        proposal
+            .edges
+            .iter()
+            .filter(|e| e.nodes[0] == at || e.nodes[e.nodes.len() - 1] == at)
+            .filter(|e| e.nodes.iter().all(|&v| m.nodes[v][1] == 1.0))
+            .map(|e| e.across)
+            .collect()
+    };
+
+    // free quads above the left half, wall layers above the right half
+    let report = report_of(vec![lower.clone()], vec![4, 5]);
+    let proposal = Proposal::of(&m, &report);
+    assert_eq!(proposal.block_edges[0][2].len(), 2, "{:?}", proposal.edges);
+    let mut across = cut_at(&proposal, node(2, 1));
+    across.sort_by_key(|a| *a as usize);
+    assert_eq!(across, [Across::Layers, Across::FreeQuads]);
+    assert_eq!(proposal.edges.len(), 5);
+    assert_eq!(proposal.corners.len(), 5);
+    let middle = proposal
+        .corners
+        .iter()
+        .find(|c| c.node == node(2, 1))
+        .expect("a corner where the neighbour changes");
+    assert!(!middle.on_boundary && middle.cells == 4);
+
+    // a block above with a corner in the middle of the shared side
+    let upper = block(
+        [4, 1],
+        [
+            vec![node(0, 1), node(1, 1), node(2, 1)],
+            vec![node(2, 1), node(3, 1), node(4, 1)],
+            vec![
+                node(4, 1),
+                node(4, 2),
+                node(3, 2),
+                node(2, 2),
+                node(1, 2),
+                node(0, 2),
+            ],
+            vec![node(0, 2), node(0, 1)],
+        ],
+        (4..8).collect(),
+    );
+    let report = report_of(vec![lower, upper], Vec::new());
+    let proposal = Proposal::of(&m, &report);
+    assert_eq!(proposal.block_edges[0][2].len(), 2, "{:?}", proposal.edges);
+    assert_eq!(cut_at(&proposal, node(2, 1)), [Across::Block; 2]);
+    assert_eq!(proposal.edges.len(), 7);
+    assert_eq!(proposal.corners.len(), 6);
+    let mut seen: HashSet<(usize, usize)> = HashSet::new();
+    for edge in &proposal.edges {
+        assert_eq!(edge.blocks.len() == 2, edge.across == Across::Block);
+        for pair in edge.nodes.windows(2) {
+            let key = (pair[0].min(pair[1]), pair[0].max(pair[1]));
+            assert!(seen.insert(key), "two edges on one mesh edge: {edge:?}");
+        }
+    }
+}
+
 /// Keep: the proposal shows the place where the blocks fail (PL-17,
 /// PL-22). Round the rounded end of a slot the blocks end at edges with
 /// free quads across, the other edges have a block, the wall layers or
-/// the open end across, and the picture numbers the place and tints it.
+/// the open end across, and the picture numbers the place and tints it,
+/// draws every edge of the proposal, writes the cells into the blocks
+/// and puts a dot on every inner node where three or five cells meet.
 /// An edge judged by the cell on the wrong side of it (the block's own)
-/// has a block across everywhere, and a picture that leaves the places
-/// out shows a blocking without its hole; the test outlines but the wing
-/// have no such place.
+/// has a block across everywhere, and a picture that leaves the places,
+/// the edges between two blocks or the dots out shows a blocking that
+/// looks better than it is; the test outlines but the wing have no such
+/// place, and no other test reads what the picture draws.
 #[test]
 fn the_proposal_shows_the_place_with_free_quads() {
     let outline = slot_with_a_rounded_end();
@@ -271,6 +439,32 @@ fn the_proposal_shows_the_place_with_free_quads() {
             assert!(picture.contains(&label), "{label}");
         }
     }
+    // every edge of the proposal is drawn, every cell of the place is
+    // tinted, and every inner node with three or five cells has its dot
+    let line = |mark: &str| {
+        picture
+            .lines()
+            .find(|l| l.contains(mark))
+            .unwrap_or_else(|| panic!("nothing drawn with {mark}"))
+    };
+    assert_eq!(
+        line(r##"stroke="#0b2e6b" stroke-width="1.5""##)
+            .matches('M')
+            .count(),
+        proposal.edges.len()
+    );
+    assert_eq!(
+        line(r##"<path fill="#ffd8a8""##).matches('Z').count(),
+        report.regions[0].cells.len()
+    );
+    let dots = |colour: &str| {
+        picture
+            .matches(&format!(r#"r="3.6" fill="{colour}" stroke="white""#))
+            .count()
+    };
+    assert!(report.irregular.three > 0 && report.irregular.five > 0);
+    assert_eq!(dots("#2f9e44"), report.irregular.three);
+    assert_eq!(dots("#e03131"), report.irregular.five);
     // a mesh without blocks has no proposal
     let (free, made) = mesh_algorithms::mesh2d::quads::mesh(&outline, &o).unwrap();
     assert_eq!(Proposal::of(&free, &made), Proposal::default());

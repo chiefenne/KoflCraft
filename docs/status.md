@@ -1657,6 +1657,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 
 - `a_block_of_the_report_is_a_patch_of_the_mesh` in [crates/mesh-algorithms/tests/mesh2d_proposal.rs](../crates/mesh-algorithms/tests/mesh2d_proposal.rs)
 - `the_edges_of_a_proposal_fit_together` in [crates/mesh-algorithms/tests/mesh2d_proposal.rs](../crates/mesh-algorithms/tests/mesh2d_proposal.rs)
+- `a_side_is_cut_at_every_corner_and_where_the_neighbour_changes` in [crates/mesh-algorithms/tests/mesh2d_proposal.rs](../crates/mesh-algorithms/tests/mesh2d_proposal.rs)
 - `the_proposal_shows_the_place_with_free_quads` in [crates/mesh-algorithms/tests/mesh2d_proposal.rs](../crates/mesh-algorithms/tests/mesh2d_proposal.rs)
 - `the_proposal_of_the_blocks_is_what_the_mesh_gets` in [crates/mesh-engine/tests/mesh2d_section.rs](../crates/mesh-engine/tests/mesh2d_section.rs)
 - `the_blocks_are_shown_before_a_mesh_is_made` in [crates/mesh-cli/tests/section.rs](../crates/mesh-cli/tests/section.rs)
