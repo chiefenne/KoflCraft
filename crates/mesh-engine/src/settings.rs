@@ -71,6 +71,13 @@ pub struct MeshSettings {
     pub output: OutputSettings,
     #[serde(default, skip_serializing_if = "is_default")]
     pub advanced: AdvancedSettings,
+    /// `2d` or `3d` (PL-01); absent, `kofl mesh` finds out itself whether
+    /// the part is one section of a constant thickness.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimension: Option<crate::mesh2d::settings::Dimension>,
+    /// The keys of the 2D mesher (requirements section 4h).
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub mesh2d: crate::mesh2d::settings::Mesh2dSettings,
 }
 
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
@@ -1263,6 +1270,8 @@ fn written_out(
             tolerance_of: (!scaffold.tolerance_of.is_empty())
                 .then(|| scaffold.tolerance_of.clone()),
         },
+        dimension: s.dimension,
+        mesh2d: s.mesh2d.clone(),
     })
 }
 

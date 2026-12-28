@@ -84,6 +84,9 @@ pub struct BuildInput {
     /// picture and confirms it, so it is gridded (BS-30).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<bool>,
+    /// Overrides `dimension` of the settings: `2d` or `3d` (PL-04).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dimension: Option<mesh_engine::mesh2d::settings::Dimension>,
 }
 
 /// What a build runs on.
@@ -1013,6 +1016,10 @@ fn crossed(e: Diagnostic, p: &Prepared, geometry: &str) -> Diagnostic {
 
 pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let i: BuildInput = decode(input)?;
+    // a 2D part: a section file, or a part that is one thin section
+    if let Some(p) = crate::section::prepare(&i, ctx)? {
+        return crate::section::run(&i, p, ctx);
+    }
     if is_topology(&i.geometry) {
         return build_block(&i, ctx);
     }

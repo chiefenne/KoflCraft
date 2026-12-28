@@ -22,10 +22,14 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mcp --read-root DIR --write-root DIR [--journal FILE]
   kofl diag codes
   kofl info
-  kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json NEW_OUTPUT_DIR [--settings FILE] [--patches FILE]
+  kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json|PART.section.json NEW_OUTPUT_DIR
+            [--settings FILE] [--patches FILE] [--dimension 2d|3d]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--units mm|cm|m|in] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
             [--resolution coarse|normal|fine] [--space NAME] [--plan] [--confirm]
+  kofl section propose PART.step|.stl NEW_FILE.section.json [--units mm|cm|m|in]
+  kofl section set FILE.section.json NEW_FILE.section.json [--rename OLD=NEW]... [--role NAME=ROLE]...
+            [--moving NAME]... [--fixed NAME]... [--join NEW=A,B,...]... [--split NAME]... [--pick NAME=X,Y]...
   kofl heal SURFACE.stl|.vtkhdf [NEW_FILE.vtkhdf|.stl [--all]] [--patches FILE]
             [--weld-tol X] [--cell-size X]
   kofl inspect CONFIG.json
@@ -81,6 +85,17 @@ proposal), blocks.svg (the block edges on the part, a line per region)
 and proposal.json, and no mesh. Look at the picture; then
 `kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm` confirms the
 proposal and grids it. Without --confirm a proposal is refused.
+A 2D part is meshed in 2D: a STEP file or a bare STL that is one section
+of a constant thickness, thinner than its section is wide, gets
+triangles with quad layers at its walls, pushed through the thickness
+(one layer of cells with a symmetry plane on either side unless
+mesh2d.extrude says otherwise). The answer says so; `--dimension 3d`
+meshes the part in 3D, `--dimension 2d` the section of a thicker part.
+The names of the boundaries are proposed (inlet, outlet, walls, vane_1
+...); `kofl section propose` writes them as a section file with a
+picture to look at first, `kofl section set` renames them, sets roles
+(wall, inlet, outlet, symmetry), marks moving bodies, joins, splits and
+picks edges, and `kofl mesh FILE.section.json OUT` meshes the result.
 `kofl heal SURFACE` lists what is wrong with a surface: holes, crossing
 or duplicate triangles, wrong winding, loose pieces. With a new file it
 does the safe repairs there (near points joined, duplicates out, wound
@@ -276,6 +291,18 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("heal", [surface, rest @ ..]) => {
             let (id, input) = heal_input(surface, rest)?;
             C(id, input)
+        }
+        ("section", [verb, geometry, output, flags @ ..]) if verb == "propose" => {
+            let mut input = json!({ "geometry": text(geometry)?, "output": text(output)? });
+            match flags {
+                [] => {}
+                [flag, units] if flag == "--units" => input["units"] = json!(text(units)?),
+                _ => return Err(usage()),
+            }
+            C("section.propose", input)
+        }
+        ("section", [verb, section, output, flags @ ..]) if verb == "set" => {
+            C("section.set", section_set_input(section, output, flags)?)
         }
         ("inspect", [config]) => C("domain.inspect", json!({ "config": read_json(config)? })),
         ("generate", [config, artifact]) => C(
@@ -645,6 +672,65 @@ fn transfer_input(
     Ok(input)
 }
 
+/// The input of `section.set` from `kofl section set IN OUT [flags]`: the
+/// changes in the order of the flags.
+fn section_set_input(
+    section: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut changes = Vec::new();
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let (flag, value) = (text(flag)?, text(value)?);
+        let pair = || {
+            value.split_once('=').ok_or_else(|| {
+                Diagnostic::new(
+                    "invalid_arguments",
+                    format!("{flag} takes NAME=VALUE, not {value}"),
+                )
+            })
+        };
+        changes.push(match flag {
+            "--rename" => {
+                let (from, to) = pair()?;
+                json!({"rename": {"from": from, "to": to}})
+            }
+            "--role" => {
+                let (name, role) = pair()?;
+                json!({"role": {"name": name, "role": role}})
+            }
+            "--moving" => json!({"moving": {"name": value, "moving": true}}),
+            "--fixed" => json!({"moving": {"name": value, "moving": false}}),
+            "--join" => {
+                let (to, names) = pair()?;
+                json!({"join": {"names": names.split(',').collect::<Vec<_>>(), "to": to}})
+            }
+            "--split" => json!({"split": {"name": value}}),
+            "--pick" => {
+                let (to, at) = pair()?;
+                let point: Vec<f64> = at
+                    .split(',')
+                    .map(|x| x.trim().parse::<f64>())
+                    .collect::<Result<_, _>>()
+                    .map_err(|_| {
+                        Diagnostic::new(
+                            "invalid_arguments",
+                            format!("--pick takes NAME=X,Y, not {value}"),
+                        )
+                    })?;
+                json!({"pick": {"at": point, "to": to}})
+            }
+            _ => return Err(usage()),
+        });
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage());
+    }
+    Ok(json!({ "section": text(section)?, "output": text(output)?, "changes": changes }))
+}
+
 /// The input of `mesh.build` from `kofl mesh GEOMETRY OUT [flags]`.
 fn mesh_input(
     geometry: &OsString,
@@ -678,6 +764,7 @@ fn mesh_input(
                     "--max-size" => ("max_size", number()?),
                     "--units" => ("units", json!(value)),
                     "--handoff" => ("handoff", json!(value)),
+                    "--dimension" => ("dimension", json!(value)),
                     _ => return Err(usage()),
                 };
                 (key, value, tail)

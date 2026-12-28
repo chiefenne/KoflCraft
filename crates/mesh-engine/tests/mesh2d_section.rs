@@ -1,0 +1,857 @@
+//! The 2D route of the engine (requirements section 4h): the section of a
+//! part found in a STEP file and in triangles, the names proposed for it,
+//! its settings, and the mesh pushed through the thickness.
+
+use mesh_algorithms::mesh2d::Curve;
+use mesh_core::units::Units;
+use mesh_engine::mesh2d::detect::{Found, in_step, in_triangles};
+use mesh_engine::mesh2d::edit::{Change, apply};
+use mesh_engine::mesh2d::settings::{Sides, levels, plan, wall_height};
+use mesh_engine::mesh2d::{Part, Section, build, part, thin};
+use mesh_engine::patches::PatchRole;
+use mesh_engine::settings::{Level, MeshSettings};
+use mesh_geometry::step::read_step;
+
+const STEP: &[u8] = include_bytes!("../../../test-fixtures/flue-gas-channel/Flue_Gas_Channel.step");
+const STL: &[u8] = include_bytes!("../../../test-fixtures/flue-gas-channel/Flue_Gas_Channel.stl");
+const DISC: &[u8] = include_bytes!("../../../test-fixtures/step-shapes/disc.step");
+const TORUS: &[u8] = include_bytes!("../../../test-fixtures/step-shapes/torus.step");
+
+type P3 = [f64; 3];
+
+/// A frame turned out of the axes: no direction of it is special.
+fn turned() -> [P3; 3] {
+    let (a, b) = (0.7f64, 0.4f64);
+    let u = [a.cos() * b.cos(), a.sin() * b.cos(), b.sin()];
+    let v = [-a.sin(), a.cos(), 0.0];
+    let n = [
+        u[1] * v[2] - u[2] * v[1],
+        u[2] * v[0] - u[0] * v[2],
+        u[0] * v[1] - u[1] * v[0],
+    ];
+    [u, v, n]
+}
+
+const AXES: [P3; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// The triangles of a polygon pushed along the third direction of a
+/// frame. The polygon runs counter-clockwise and is seen whole from its
+/// first corner (a fan of triangles from there covers it). `top` scales
+/// the upper face about the first corner: 1 for a prism.
+fn pushed(
+    polygon: &[[f64; 2]],
+    frame: &[P3; 3],
+    origin: P3,
+    height: f64,
+    top: f64,
+) -> (Vec<P3>, Vec<[usize; 3]>) {
+    let n = polygon.len();
+    let at = |p: [f64; 2], h: f64| {
+        let mut q = origin;
+        for k in 0..3 {
+            q[k] += p[0] * frame[0][k] + p[1] * frame[1][k] + h * frame[2][k];
+        }
+        q
+    };
+    let mut points: Vec<P3> = polygon.iter().map(|&p| at(p, 0.0)).collect();
+    let first = polygon[0];
+    points.extend(polygon.iter().map(|&p| {
+        at(
+            [
+                first[0] + top * (p[0] - first[0]),
+                first[1] + top * (p[1] - first[1]),
+            ],
+            height,
+        )
+    }));
+    let mut triangles = Vec::new();
+    for i in 1..n - 1 {
+        triangles.push([0, i + 1, i]);
+        triangles.push([n, n + i, n + i + 1]);
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        triangles.push([i, j, n + j]);
+        triangles.push([i, n + j, n + i]);
+    }
+    (points, triangles)
+}
+
+/// The same as the text of an STL file.
+fn stl(points: &[P3], triangles: &[[usize; 3]]) -> Vec<u8> {
+    let mut out = String::from("solid part\n");
+    for t in triangles {
+        out += "facet normal 0 0 0\nouter loop\n";
+        for &v in t {
+            out += &format!(
+                "vertex {:e} {:e} {:e}\n",
+                points[v][0], points[v][1], points[v][2]
+            );
+        }
+        out += "endloop\nendfacet\n";
+    }
+    out += "endsolid part\n";
+    out.into_bytes()
+}
+
+const L_SHAPE: [[f64; 2]; 6] = [
+    [0.0, 0.0],
+    [2.0, 0.0],
+    [2.0, 1.0],
+    [1.0, 1.0],
+    [1.0, 2.0],
+    [0.0, 2.0],
+];
+
+fn rectangle(w: f64, h: f64) -> [[f64; 2]; 4] {
+    [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
+}
+
+fn section_of(data: &[u8], units: Units) -> Section {
+    match part(data, units).unwrap() {
+        Part::Section(section, _) => *section,
+        Part::No(why) => panic!("no section: {why}"),
+    }
+}
+
+fn refused(data: &[u8]) -> String {
+    match part(data, Units::Metres).unwrap() {
+        Part::Section(..) => panic!("a section was found"),
+        Part::No(why) => why,
+    }
+}
+
+fn dist(a: [f64; 2], b: [f64; 2]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1])
+}
+
+fn area(loops: &[Vec<Curve>]) -> f64 {
+    let mut total = 0.0;
+    for l in loops {
+        let mut points = Vec::new();
+        for c in l {
+            let ts = c.sample(1e-9 * c.length(), 0.0);
+            points.extend(ts[..ts.len() - 1].iter().map(|&t| c.point(t)));
+        }
+        let n = points.len();
+        // a hole runs clockwise: its area counts negative
+        total += (0..n)
+            .map(|i| {
+                let (p, q) = (points[i], points[(i + 1) % n]);
+                0.5 * (p[0] * q[1] - q[0] * p[1])
+            })
+            .sum::<f64>();
+    }
+    total
+}
+
+fn channel_from_stl() -> Found {
+    let (points, triangles, _) =
+        mesh_geometry::import_stl_facets(STL, mesh_geometry::StlOptions::default()).unwrap();
+    let points: Vec<P3> = points.iter().map(|p| [p.x, p.y, p.z]).collect();
+    let triangles: Vec<[usize; 3]> = triangles.iter().map(|t| t.vertices).collect();
+    in_triangles(&points, &triangles).unwrap()
+}
+
+/// Keep: the STEP file and the STL of one part give one section (PL-01,
+/// PL-04, PL-05): the flue gas channel is 50 mm thick along z from both,
+/// with the same six loops, the same line or arc at every place, the same
+/// corners within a hundredth of a millimetre and the same radii within a
+/// thousandth, although the STL only has facets. A recogniser that cut an
+/// arc of the STL in two, took the duct's four corners for an arc, or
+/// started a loop at another corner than the STEP reader breaks it; so
+/// does a reader that mixed up millimetres and metres.
+#[test]
+fn the_channel_is_one_section_from_its_step_file_and_from_its_triangles() {
+    let exact = in_step(&read_step(STEP).unwrap()).unwrap();
+    let facets = channel_from_stl();
+    // the STEP file is read in metres, the STL is in millimetres
+    let mm = 1000.0;
+    assert!((exact.thickness.unwrap() * mm - 50.0).abs() < 1e-9);
+    assert!((facets.thickness.unwrap() - 50.0).abs() < 1e-4);
+    for found in [&exact, &facets] {
+        let n = found.plane.normal;
+        assert!(n[0].abs() < 1e-9 && n[1].abs() < 1e-9 && (n[2].abs() - 1.0).abs() < 1e-9);
+        assert!(
+            found.also.is_empty(),
+            "the channel is a section along z only"
+        );
+    }
+    assert!(exact.recognised.is_none());
+    let report = facets.recognised.as_ref().unwrap();
+    assert_eq!(
+        report.smooth, 0,
+        "every stretch of the channel is a line or an arc"
+    );
+    assert!(report.corner_error < 1e-3, "{}", report.corner_error);
+    assert_eq!(exact.loops.len(), 6);
+    assert_eq!(facets.loops.len(), exact.loops.len());
+    let (mut lines, mut arcs) = (0, 0);
+    for (a, b) in exact.loops.iter().zip(&facets.loops) {
+        assert_eq!(a.len(), b.len());
+        for (a, b) in a.iter().zip(b) {
+            let s = a.start();
+            assert!(
+                dist([s[0] * mm, s[1] * mm], b.start()) < 0.01,
+                "{a:?} and {b:?}"
+            );
+            match (a, b) {
+                (Curve::Line { .. }, Curve::Line { .. }) => lines += 1,
+                (
+                    Curve::Arc {
+                        radius: r,
+                        sweep: s,
+                        centre: c,
+                        ..
+                    },
+                    Curve::Arc {
+                        radius: q,
+                        sweep: t,
+                        centre: d,
+                        ..
+                    },
+                ) => {
+                    arcs += 1;
+                    assert!((r * mm - q).abs() < 1e-3, "radius {r} m and {q} mm");
+                    assert!((s - t).abs() < 1e-3, "sweep {s} and {t}");
+                    assert!(dist([c[0] * mm, c[1] * mm], *d) < 1e-2);
+                }
+                _ => panic!("{a:?} from the STEP file, {b:?} from the STL"),
+            }
+        }
+    }
+    assert_eq!((lines, arcs), (report.lines, report.arcs));
+    assert!(
+        (area(&exact.loops) * mm * mm - area(&facets.loops)).abs() < 1e-6 * area(&facets.loops)
+    );
+}
+
+/// Keep: the names proposed for the channel are the ones an engineer
+/// would give (PL-07): the narrow open end is `inlet`, the wide one
+/// `outlet`, the rest of the outer loop `walls`, the five equal bodies
+/// `vane_1` to `vane_5` from left to right; every proposal says why,
+/// nothing is marked as moving or confirmed, and the file written is read
+/// back as the same section. A rule that took the longest straight edge
+/// for an opening, or numbered the vanes in the order of the file, breaks
+/// it; the solver would get its inlet on a wall without any error.
+#[test]
+fn the_channel_gets_inlet_outlet_walls_and_five_vanes() {
+    let section = section_of(STEP, Units::Millimetres);
+    assert_eq!(
+        section.units,
+        Units::Metres,
+        "a STEP file is read in metres"
+    );
+    assert!(!section.confirmed);
+    section.check().unwrap();
+    let names: Vec<&str> = section.boundaries.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "inlet", "outlet", "walls", "vane_1", "vane_2", "vane_3", "vane_4", "vane_5"
+        ]
+    );
+    let curves = section.curves().unwrap();
+    let length = |name: &str| -> f64 {
+        let b = section.boundaries.iter().find(|b| b.name == name).unwrap();
+        b.edges.iter().map(|&[l, e]| curves[l][e].length()).sum()
+    };
+    assert!((length("inlet") - 0.1).abs() < 1e-9 && (length("outlet") - 0.4).abs() < 1e-9);
+    let mut last = f64::NEG_INFINITY;
+    for b in &section.boundaries {
+        assert!(b.why.is_some(), "{} has no reason", b.name);
+        assert!(!b.moving);
+        let role = match b.name.as_str() {
+            "inlet" => PatchRole::Inlet,
+            "outlet" => PatchRole::Outlet,
+            _ => PatchRole::Wall,
+        };
+        assert_eq!(b.role, role, "{}", b.name);
+        if b.name.starts_with("vane_") {
+            // one whole inner loop each, further right than the one before
+            let l = b.edges[0][0];
+            assert!(l > 0 && b.edges.len() == curves[l].len() && b.edges.iter().all(|e| e[0] == l));
+            let x = curves[l]
+                .iter()
+                .map(|c| c.start()[0])
+                .fold(f64::INFINITY, f64::min);
+            assert!(x > last);
+            last = x;
+        }
+    }
+    // the vanes are five copies of one shape
+    let round = |l: usize| curves[l].iter().map(Curve::length).sum::<f64>();
+    for l in 2..=5 {
+        assert!((round(l) - round(1)).abs() < 1e-9);
+    }
+    let text = serde_json::to_vec_pretty(&section).unwrap();
+    assert_eq!(build::read_section(&text).unwrap(), section);
+}
+
+/// Keep: the section is found in whatever plane the part lies (PL-03): an
+/// L-shaped bar turned out of the axes gives the direction it was pushed
+/// along, its thickness, six lines of the area of the L, and a plane that
+/// puts the outline back on the part. A finder that only looked along
+/// x, y and z, or built the plane with a left-handed frame (a mirrored
+/// outline has the same area), breaks it: the fixture lies in the x-y
+/// plane.
+#[test]
+fn a_part_turned_out_of_the_axes_gives_its_section() {
+    let frame = turned();
+    let origin = [0.3, -1.2, 2.5];
+    let (points, triangles) = pushed(&L_SHAPE, &frame, origin, 0.3, 1.0);
+    let found = in_triangles(&points, &triangles).unwrap();
+    assert!((found.thickness.unwrap() - 0.3).abs() < 1e-9);
+    let n = found.plane.normal;
+    let along: f64 = (0..3).map(|k| n[k] * frame[2][k]).sum();
+    assert!((along.abs() - 1.0).abs() < 1e-9, "normal {n:?}");
+    assert_eq!(found.loops.len(), 1);
+    assert_eq!(found.loops[0].len(), 6);
+    assert!(
+        found.loops[0]
+            .iter()
+            .all(|c| matches!(c, Curve::Line { .. }))
+    );
+    assert!(
+        (area(&found.loops) - 3.0).abs() < 1e-9,
+        "counter-clockwise, of the area of the L"
+    );
+    // the frame is right-handed and the outline lies on the part: every
+    // corner, put back into space at the lower or the upper face, is a
+    // corner of the part
+    let p = found.plane;
+    let cross = [
+        p.u[1] * p.v[2] - p.u[2] * p.v[1],
+        p.u[2] * p.v[0] - p.u[0] * p.v[2],
+        p.u[0] * p.v[1] - p.u[1] * p.v[0],
+    ];
+    assert!((0..3).all(|k| (cross[k] - p.normal[k]).abs() < 1e-9));
+    for c in &found.loops[0] {
+        for h in [0.0, 0.3] {
+            let q = p.global(c.start(), h);
+            let near = points
+                .iter()
+                .map(|x| (0..3).map(|k| (x[k] - q[k]).powi(2)).sum::<f64>().sqrt())
+                .fold(f64::INFINITY, f64::min);
+            assert!(near < 1e-9, "{q:?} is {near} off the part");
+        }
+    }
+}
+
+/// Keep: a part that is not one section pushed straight through is not
+/// meshed in 2D, and the reason is said (PL-01): a block whose upper face
+/// is smaller than its lower one (its sides lean), a torus and a file of
+/// several bodies are each refused in words. A finder that only compared
+/// the two flat faces' planes would take the leaning block for a plate
+/// and mesh the wrong part without any error.
+#[test]
+fn a_part_that_is_not_one_section_is_refused_with_the_reason() {
+    let (points, triangles) = pushed(&rectangle(2.0, 2.0), &AXES, [0.0; 3], 1.0, 0.5);
+    let why = refused(&stl(&points, &triangles));
+    assert!(why.contains("not one section"), "{why}");
+    let why = refused(TORUS);
+    assert!(why.contains("no flat face"), "{why}");
+    let two = include_bytes!("../../../test-fixtures/step-assemblies/two_blocks.step");
+    let why = refused(two);
+    assert!(why.contains("2 bodies"), "{why}");
+}
+
+/// Keep: only a thin part goes to the 2D mesher by itself (PL-01). A
+/// plate and a long bar are both one section; the plate is thinner than
+/// its section is wide and is thin, the bar (a straight duct, which is
+/// meant in 3D) is not, and a box is reported with its other two
+/// directions. A rule on the section alone would turn every straight duct
+/// of the 3D tests into a 2D mesh.
+#[test]
+fn a_plate_is_thin_and_a_straight_duct_is_not() {
+    let (points, triangles) = pushed(&rectangle(5.0, 4.0), &turned(), [0.0; 3], 1.0, 1.0);
+    let plate = section_of(&stl(&points, &triangles), Units::Metres);
+    assert!(
+        (plate.thickness.unwrap() - 1.0).abs() < 1e-9,
+        "the thinnest direction is taken"
+    );
+    assert!(thin(&plate).unwrap());
+    // a flat bar, thinner than wide: still one that is meshed in 2D
+    let (points, triangles) = pushed(&rectangle(1.0, 1.5), &turned(), [0.0; 3], 6.0, 1.0);
+    assert!(thin(&section_of(&stl(&points, &triangles), Units::Metres)).unwrap());
+    // a square duct, six times as long as wide
+    let (points, triangles) = pushed(&rectangle(1.0, 1.0), &turned(), [0.0; 3], 6.0, 1.0);
+    match part(&stl(&points, &triangles), Units::Metres).unwrap() {
+        Part::Section(duct, found) => {
+            assert!((duct.thickness.unwrap() - 1.0).abs() < 1e-9);
+            assert!(!thin(&duct).unwrap());
+            assert_eq!(
+                found.also.len(),
+                2,
+                "a box is a section along three directions"
+            );
+        }
+        Part::No(why) => panic!("{why}"),
+    }
+    // the thin disc of the STEP shapes: one full circle
+    let disc = section_of(DISC, Units::Metres);
+    assert!(thin(&disc).unwrap());
+    assert_eq!(disc.curve_counts(), [0, 1, 0]);
+    let names: Vec<&str> = disc.boundaries.iter().map(|b| b.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["walls"],
+        "a part without an open end has walls only"
+    );
+}
+
+fn channel() -> Section {
+    section_of(STEP, Units::Metres)
+}
+
+fn settings(text: &str) -> MeshSettings {
+    serde_json::from_str(text).unwrap()
+}
+
+/// Keep: the settings nobody gave follow from the part and the level
+/// (PL-14, UX first): the largest cell is a fixed share of the narrowest
+/// open end, each finer level has cells smaller by the square root of two,
+/// more cells on a circle and more layers, and walls get layers while
+/// open ends get none. A plan that took its sizes from the bounding box
+/// gives the 100 mm inlet of the channel two cells; no other test looks
+/// at a default.
+#[test]
+fn defaults_come_from_the_narrowest_opening_and_the_level() {
+    let section = channel();
+    let plans: Vec<_> = [Level::Coarse, Level::Medium, Level::Fine]
+        .into_iter()
+        .map(|l| plan(&section, &MeshSettings::default(), Some(l)).unwrap())
+        .collect();
+    let inlet = 0.1;
+    let across = inlet / plans[0].size.max;
+    assert!(
+        (across - across.round()).abs() < 1e-9 && across >= 8.0,
+        "{across} cells across the inlet"
+    );
+    for pair in plans.windows(2) {
+        let (coarser, finer) = (&pair[0], &pair[1]);
+        assert!((coarser.size.max / finer.size.max - 2f64.sqrt()).abs() < 1e-9);
+        assert!((coarser.size.min / finer.size.min - 2f64.sqrt()).abs() < 1e-9);
+        assert!(finer.size.per_circle > coarser.size.per_circle);
+        assert!(finer.size.across_gap > coarser.size.across_gap);
+        let count = |p: &mesh_engine::mesh2d::settings::Plan| {
+            p.layers.iter().flatten().map(|l| l.count).max()
+        };
+        assert!(count(finer) > count(coarser));
+    }
+    for p in &plans {
+        assert!(p.size.min < p.size.max);
+        for (b, l) in section.boundaries.iter().zip(&p.layers) {
+            assert_eq!(l.is_some(), b.role == PatchRole::Wall, "{}", b.name);
+        }
+        // one layer of the part's own thickness, two symmetry planes
+        assert_eq!(p.levels, [0.0, 0.05]);
+        assert_eq!(p.sides, Sides::Symmetry);
+    }
+    // the level of the settings counts when none is asked for
+    let from_file = plan(&section, &settings(r#"{"size": {"level": "fine"}}"#), None).unwrap();
+    assert_eq!(from_file.size.max, plans[2].size.max);
+}
+
+/// Keep: what the engineer sets is what the mesher gets, wall by wall
+/// (PL-09, PL-10, PL-15): sizes, layers for all walls, other layers or
+/// none on a named wall, a zone, and the layers over the thickness. A
+/// plan that read `layers.count` but not `mesh2d.walls`, or gave every
+/// wall the y+ of one, breaks it.
+#[test]
+fn settings_reach_the_plan_wall_by_wall() {
+    let section = channel();
+    let s = settings(
+        r#"{
+        "size": {"min": 0.0005, "max": 0.02},
+        "layers": {"count": 12, "first_height": 0.0002, "growth": 1.15, "none_on": ["vane_5"]},
+        "mesh2d": {
+            "walls": {"vane_1": {"count": 3, "first_height": 0.001}, "vane_2": {"count": 0}},
+            "zones": [{"shape": "wake", "behind": "vane_3", "length": 0.2, "size": 0.004},
+                      {"shape": "circle", "centre": [0.1, 0.2], "radius": 0.05, "size": 0.003}],
+            "cells_per_circle": 40, "fan_above": 45,
+            "extrude": {"layers": 6, "sides": "walls", "first_height": 0.002}
+        }}"#,
+    );
+    let p = plan(&section, &s, None).unwrap();
+    assert_eq!(
+        (p.size.max, p.size.min, p.size.per_circle),
+        (0.02, 0.0005, 40.0)
+    );
+    assert!((p.fan_above - 45f64.to_radians()).abs() < 1e-12);
+    assert_eq!(p.size.zones.len(), 2);
+    let of = |name: &str| {
+        let b = section
+            .boundaries
+            .iter()
+            .position(|b| b.name == name)
+            .unwrap();
+        p.layers[b]
+    };
+    let walls = of("walls").unwrap();
+    assert_eq!((walls.count, walls.first, walls.growth), (12, 0.0002, 1.15));
+    let one = of("vane_1").unwrap();
+    assert_eq!((one.count, one.first, one.growth), (3, 0.001, 1.15));
+    assert!(of("vane_2").is_none() && of("vane_5").is_none());
+    assert_eq!(of("vane_3"), of("walls"));
+    assert!(of("inlet").is_none());
+    assert_eq!(p.sides, Sides::Walls);
+    assert_eq!(p.levels.len(), 7);
+}
+
+/// Keep: a setting that cannot be meant is refused in words that name it
+/// (UX first): a key of the 3D meshers, a wall the section does not have
+/// (with the names it has), a first height together with a y+, and a
+/// smallest cell above the largest. A plan that passed over an unknown
+/// wall name meshes without the layers the engineer asked for and says
+/// nothing.
+#[test]
+fn settings_that_cannot_be_meant_are_refused_by_name() {
+    let section = channel();
+    let refused = |text: &str| {
+        plan(&section, &settings(text), None)
+            .unwrap_err()
+            .to_string()
+    };
+    let e = refused(r#"{"mesher": {"default": "polyhedral"}}"#);
+    assert!(e.contains("mesher") && e.contains("2D"), "{e}");
+    let e = refused(r#"{"mesh2d": {"walls": {"vane_9": {"count": 3}}}}"#);
+    assert!(
+        e.contains("vane_9") && e.contains("vane_1") && e.contains("inlet"),
+        "{e}"
+    );
+    let e = refused(r#"{"layers": {"none_on": ["blade"]}}"#);
+    assert!(e.contains("blade") && e.contains("walls"), "{e}");
+    let e = refused(
+        r#"{"layers": {"first_height": 0.001}, "mesh2d": {"y_plus": {"target": 1, "speed": 10, "fluid": "air"}}}"#,
+    );
+    assert!(e.contains("first_height") && e.contains("y_plus"), "{e}");
+    let e = refused(r#"{"mesh2d": {"y_plus": {"target": 1, "speed": 10, "fluid": "oil"}}}"#);
+    assert!(e.contains("oil") && e.contains("density"), "{e}");
+    let e = refused(r#"{"size": {"min": 0.1, "max": 0.01}}"#);
+    assert!(e.contains("size.min"), "{e}");
+    let e = refused(r#"{"mesh2d": {"extrude": {"layers": 5, "first_height": 0.001}}}"#);
+    assert!(e.contains("sides") && e.contains("walls"), "{e}");
+    let e = refused(
+        r#"{"mesh2d": {"extrude": {"layers": 2, "sides": "walls", "first_height": 0.001}}}"#,
+    );
+    assert!(e.contains("3 layers"), "{e}");
+}
+
+/// Keep: a y+ gives the first layer's height (PL-10): the height is the
+/// one whose cell centre has that y+ at the friction of a flat plate, so
+/// it doubles with the y+, falls with the speed, and for air at 10 m/s
+/// over a metre and y+ 1 it is some hundredths of a millimetre; the plan
+/// uses it in the unit of the part and reports the estimate. A formula
+/// with the cell height in place of the centre's distance is off by two,
+/// which no mesh test can see.
+#[test]
+fn a_y_plus_gives_the_first_height() {
+    let (rho, mu, u, l) = (1.2, 1.8e-5, 10.0, 1.0);
+    let (h, re) = wall_height(1.0, u, rho, mu, l);
+    assert!((re - rho * u * l / mu).abs() < 1e-6 * re);
+    // back from the height: the wall shear stress of the estimate gives
+    // the y+ at the cell centre
+    let cf = 0.026 / re.powf(1.0 / 7.0);
+    let tau = 0.5 * cf * rho * u * u;
+    let friction_speed = (tau / rho).sqrt();
+    assert!((rho * friction_speed * (0.5 * h) / mu - 1.0).abs() < 1e-12);
+    assert!(h > 2e-5 && h < 2e-4, "{h} m");
+    assert!((wall_height(2.0, u, rho, mu, l).0 - 2.0 * h).abs() < 1e-15);
+    assert!(wall_height(1.0, 2.0 * u, rho, mu, l).0 < h);
+
+    // the STL of the channel is in millimetres: the height comes in mm
+    let section = section_of(STL, Units::Millimetres);
+    let s = settings(
+        r#"{"mesh2d": {"y_plus": {"target": 30, "speed": 10, "fluid": "air", "length": 300},
+                       "walls": {"vane_1": {"y_plus": 1}}}}"#,
+    );
+    let p = plan(&section, &s, None).unwrap();
+    let of = |name: &str| {
+        let b = section
+            .boundaries
+            .iter()
+            .position(|b| b.name == name)
+            .unwrap();
+        p.layers[b].unwrap().first
+    };
+    let (metres, _) = wall_height(30.0, 10.0, 1.204, 1.825e-5, 0.3);
+    assert!(
+        (of("walls") - 1000.0 * metres).abs() < 1e-9 * of("walls"),
+        "{} mm",
+        of("walls")
+    );
+    assert!((of("vane_1") - of("walls") / 30.0).abs() < 1e-9 * of("walls"));
+    assert!(!p.y_plus.is_empty(), "the estimate is in the report");
+}
+
+/// Keep: the layers over the thickness fill it exactly (PL-34): equal
+/// ones without a first height; with one they start at that height on
+/// both sides, grow to the middle, mirror each other and still end at the
+/// thickness. Heights that do not add up leave the two side faces of the
+/// part at the wrong distance, and the volume test only runs with one
+/// layer.
+#[test]
+fn layers_over_the_thickness_fill_it_from_both_sides() {
+    let even = levels(0.05, 5, None).unwrap();
+    assert_eq!(even.len(), 6);
+    for k in 0..5 {
+        assert!((even[k + 1] - even[k] - 0.01).abs() < 1e-15);
+    }
+    for count in [3usize, 6, 9] {
+        let graded = levels(0.05, count, Some(0.001)).unwrap();
+        assert_eq!(graded.len(), count + 1);
+        assert_eq!((graded[0], graded[count]), (0.0, 0.05));
+        let steps: Vec<f64> = graded.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!((steps[0] - 0.001).abs() < 1e-9, "first step {}", steps[0]);
+        for k in 0..count {
+            assert!(
+                (steps[k] - steps[count - 1 - k]).abs() < 1e-12,
+                "not mirrored: {steps:?}"
+            );
+        }
+        for k in 0..(count - 1) / 2 {
+            assert!(
+                steps[k + 1] > steps[k],
+                "not growing to the middle: {steps:?}"
+            );
+        }
+    }
+    assert!(levels(0.05, 2, Some(0.001)).is_err());
+    assert!(levels(0.05, 5, Some(0.02)).is_err());
+}
+
+/// Keep: the 3D mesh is the 2D mesh pushed through the thickness (PL-34
+/// to PL-36): cells = 2D cells times layers, volume = area times
+/// thickness, the patches are the boundaries of the section in their
+/// order with their roles, then `front` and `back`; a boundary's patch
+/// has its 2D edges times the layers as faces, the two sides one face per
+/// 2D cell, and no face is turned inside out. An extrude that wound the
+/// lower faces like the upper ones gives cells the solver refuses; one
+/// that sent a vane's faces to `walls` loses the body the optimiser
+/// moves.
+#[test]
+fn the_mesh_pushed_through_the_thickness_keeps_cells_patches_and_volume() {
+    let section = channel();
+    for (text, layers, side) in [
+        ("{}", 1usize, PatchRole::Symmetry),
+        (
+            r#"{"mesh2d": {"extrude": {"layers": 4, "sides": "walls", "first_height": 0.004}}}"#,
+            4,
+            PatchRole::Wall,
+        ),
+    ] {
+        let p = plan(&section, &settings(text), None).unwrap();
+        let (flat, quality) = build::mesh(&section, &p).unwrap();
+        let solid = build::extrude(&section, &p, &flat).unwrap();
+        assert_eq!(solid.cell_count(), flat.cells.len() * layers);
+        assert_eq!(solid.inverted_faces(), 0);
+        assert!(solid.tangled_cells().is_empty());
+        let volume: f64 = solid.cell_volumes().iter().map(|c| c.0).sum();
+        assert!((volume - quality.area * 0.05).abs() < 1e-9 * volume);
+        assert!(solid.cell_volumes().iter().all(|c| c.0 > 0.0));
+        let names: Vec<&str> = solid.patches.iter().map(|p| p.name.as_str()).collect();
+        let mut expected: Vec<&str> = section.boundaries.iter().map(|b| b.name.as_str()).collect();
+        expected.extend(["front", "back"]);
+        assert_eq!(names, expected);
+        for (k, b) in section.boundaries.iter().enumerate() {
+            assert_eq!(solid.patches[k].role, b.role);
+            let edges = flat.boundary.iter().filter(|e| e.boundary == k).count();
+            assert_eq!(solid.patch_faces(k).len(), edges * layers, "{}", b.name);
+        }
+        for k in [names.len() - 2, names.len() - 1] {
+            assert_eq!(solid.patches[k].role, side);
+            assert_eq!(solid.patch_faces(k).len(), flat.cells.len());
+        }
+        // the front is the lower face of the part, the back the upper one
+        let z = |patch: usize| {
+            let f = solid.patch_faces(patch).start;
+            solid
+                .face(f)
+                .iter()
+                .map(|&v| solid.points[v].z)
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        assert!(z(names.len() - 2).abs() < 1e-12 && (z(names.len() - 1) - 0.05).abs() < 1e-12);
+        assert_eq!(solid.zones, ["fluid"]);
+    }
+}
+
+/// Keep: the mesh of the channel is good where it counts (PL-37 to PL-39, the
+/// maintainer's "top notch"): no folded cell, no cell below the good
+/// limit of the requirements, no triangle angle below 30 degrees, at
+/// every level and from the STEP file as from the STL. A
+/// change of the layer builder or the fill that lowers the quality of the
+/// reference part shows here before an engineer sees it in a solver.
+#[test]
+fn the_channel_mesh_is_good_at_every_level() {
+    for (section, levels) in [
+        (channel(), vec![Level::Coarse, Level::Medium, Level::Fine]),
+        (section_of(STL, Units::Millimetres), vec![Level::Coarse]),
+    ] {
+        let mut cells = 0;
+        for level in levels {
+            let p = plan(&section, &MeshSettings::default(), Some(level)).unwrap();
+            let (m, q) = build::mesh(&section, &p).unwrap();
+            assert_eq!(
+                q.quad.folded + q.triangle.folded + q.quad.poor + q.triangle.poor,
+                0
+            );
+            assert_eq!(
+                q.quad.flagged + q.triangle.flagged,
+                0,
+                "cells between the kept and the good limit"
+            );
+            // no angle below what Delaunay refinement promises at its
+            // best (Chew 1989: 30 degrees)
+            assert!(q.min_angle >= 30.0, "an angle of {} degrees", q.min_angle);
+            assert!(
+                q.quad.least > q.triangle.least.min(0.9),
+                "the layers are the better cells"
+            );
+            assert!(q.quads > 0 && q.triangles > 0);
+            assert!(m.cells.len() > cells, "a finer level has more cells");
+            cells = m.cells.len();
+        }
+    }
+}
+
+/// Keep: the names can be changed by hand and the section stays whole
+/// (PL-07, PL-08, PL-25): rename, another role, moving, join, split by
+/// connected stretches and picking one edge each leave every edge in
+/// exactly one boundary; a change that cannot be meant (a name in use, a
+/// moving inlet, a role that is not built) is refused and changes
+/// nothing. An edit that lost an edge gives a section the mesher refuses
+/// much later, far from the command that caused it.
+#[test]
+fn names_are_changed_by_hand_and_every_edge_keeps_one_boundary() {
+    let mut s = channel();
+    let names = |s: &Section| {
+        s.boundaries
+            .iter()
+            .map(|b| b.name.clone())
+            .collect::<Vec<_>>()
+    };
+    let edges = |s: &Section| s.boundaries.iter().map(|b| b.edges.len()).sum::<usize>();
+    let all = edges(&s);
+    let change = |s: &mut Section, c: Change| {
+        let r = apply(s, &c);
+        s.check().unwrap();
+        assert_eq!(edges(s), all);
+        r
+    };
+    // the walls of the channel are two stretches between the open ends
+    change(
+        &mut s,
+        Change::Split {
+            name: "walls".into(),
+        },
+    )
+    .unwrap();
+    assert_eq!(names(&s)[..4], ["inlet", "outlet", "walls_1", "walls_2"]);
+    change(
+        &mut s,
+        Change::Rename {
+            from: "walls_1".into(),
+            to: "outer_wall".into(),
+        },
+    )
+    .unwrap();
+    for k in 1..=5 {
+        change(
+            &mut s,
+            Change::Moving {
+                name: format!("vane_{k}"),
+                moving: true,
+            },
+        )
+        .unwrap();
+    }
+    assert_eq!(s.boundaries.iter().filter(|b| b.moving).count(), 5);
+    change(
+        &mut s,
+        Change::Join {
+            names: vec!["vane_1".into(), "vane_2".into()],
+            to: "front_vanes".into(),
+        },
+    )
+    .unwrap();
+    let joined = s
+        .boundaries
+        .iter()
+        .find(|b| b.name == "front_vanes")
+        .unwrap();
+    assert!(joined.moving && joined.edges.len() == 8);
+    change(
+        &mut s,
+        Change::Role {
+            name: "outlet".into(),
+            role: PatchRole::Unspecified,
+        },
+    )
+    .unwrap();
+    // one edge by a point beside it: the middle of the inlet
+    let curves = s.curves().unwrap();
+    let inlet = s
+        .boundaries
+        .iter()
+        .find(|b| b.name == "inlet")
+        .unwrap()
+        .edges[0];
+    let middle = curves[inlet[0]][inlet[1]].point(0.5);
+    change(
+        &mut s,
+        Change::Pick {
+            at: middle,
+            to: "opening".into(),
+        },
+    )
+    .unwrap();
+    assert!(
+        !names(&s).contains(&"inlet".to_owned()),
+        "the inlet was one edge: it is renamed whole"
+    );
+    assert_eq!(
+        s.boundaries
+            .iter()
+            .find(|b| b.name == "opening")
+            .unwrap()
+            .edges,
+        [inlet]
+    );
+
+    // refused, and nothing changes
+    let before = s.clone();
+    for c in [
+        Change::Rename {
+            from: "opening".into(),
+            to: "outer_wall".into(),
+        },
+        Change::Rename {
+            from: "nothing".into(),
+            to: "x".into(),
+        },
+        Change::Rename {
+            from: "opening".into(),
+            to: "two words".into(),
+        },
+        Change::Moving {
+            name: "opening".into(),
+            moving: true,
+        },
+        Change::Role {
+            name: "outer_wall".into(),
+            role: PatchRole::Periodic,
+        },
+        Change::Split {
+            name: "vane_3".into(),
+        },
+        Change::Join {
+            names: vec!["opening".into(), "outer_wall".into()],
+            to: "both".into(),
+        },
+    ] {
+        assert!(change(&mut s, c.clone()).is_err(), "{c:?}");
+        assert_eq!(s, before, "{c:?}");
+    }
+}

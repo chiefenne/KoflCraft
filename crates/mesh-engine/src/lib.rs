@@ -17,6 +17,7 @@ pub mod heal;
 pub mod icem;
 mod icem_curves;
 mod join;
+pub mod mesh2d;
 pub mod motion;
 pub mod patches;
 pub mod porous_housing;

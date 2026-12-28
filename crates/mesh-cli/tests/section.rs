@@ -1,0 +1,345 @@
+//! The 2D mesher from the command line (requirements section 4h): `kofl
+//! mesh` on a thin part, the section file and its names.
+
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+fn kofl(dir: &Path, args: &[&str]) -> (bool, Value) {
+    let out = Command::new(env!("CARGO_BIN_EXE_kofl"))
+        .current_dir(dir)
+        .env_remove("KOFL_JOURNAL")
+        .args(args)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout).to_string();
+    let value = serde_json::from_str(&text)
+        .unwrap_or_else(|_| json!({"text": text + &String::from_utf8_lossy(&out.stderr)}));
+    (out.status.success(), value)
+}
+
+fn fresh(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("kofl-section-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    for f in ["Flue_Gas_Channel.step", "Flue_Gas_Channel.stl"] {
+        let from = format!(
+            "{}/../../test-fixtures/flue-gas-channel/{f}",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        std::fs::copy(from, dir.join(f)).unwrap();
+    }
+    dir
+}
+
+fn read(path: PathBuf) -> Value {
+    serde_json::from_slice(
+        &std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())),
+    )
+    .unwrap()
+}
+
+fn names(v: &Value) -> Vec<String> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|n| n["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// A box of w x h x t as an STL: one solid, or each side a solid with a
+/// name.
+fn box_stl(w: f64, h: f64, t: f64, named: bool) -> String {
+    let p = |i: usize| {
+        [
+            w * (i & 1) as f64,
+            h * ((i >> 1) & 1) as f64,
+            t * ((i >> 2) & 1) as f64,
+        ]
+    };
+    let mut s = String::new();
+    if !named {
+        s += "solid part\n";
+    }
+    for (name, [a, b, c, d]) in [
+        ("inlet", [0, 4, 6, 2]),
+        ("outlet", [1, 3, 7, 5]),
+        ("wall_front", [0, 1, 5, 4]),
+        ("wall_back", [2, 6, 7, 3]),
+        ("wall_floor", [0, 2, 3, 1]),
+        ("wall_roof", [4, 5, 7, 6]),
+    ] {
+        if named {
+            s += &format!("solid {name}\n");
+        }
+        for tri in [[a, b, c], [a, c, d]] {
+            s += "facet normal 0 0 0\nouter loop\n";
+            for i in tri {
+                let v = p(i);
+                s += &format!("vertex {} {} {}\n", v[0], v[1], v[2]);
+            }
+            s += "endloop\nendfacet\n";
+        }
+        if named {
+            s += &format!("endsolid {name}\n");
+        }
+    }
+    if !named {
+        s += "endsolid part\n";
+    }
+    s
+}
+
+/// Keep: `kofl mesh PART OUT` on a thin part needs nothing else (PL-01,
+/// PL-36, PL-40, UX first): it says that it found one section and how to get the
+/// 3D mesher instead, proposes the names, and writes the mesh for the
+/// solver in metres with its report, picture, section and settings; the
+/// check beforehand names the same cell count; and meshing again with the
+/// written settings gives the same mesh. The STL of the part gives the
+/// same boundaries. A change that sent the part down the 3D route, lost a
+/// file of the bundle, or wrote settings the command cannot read back
+/// breaks it; the engine tests do not run the command.
+#[test]
+fn a_thin_part_is_meshed_in_2d_by_the_one_command() {
+    let dir = fresh("mesh");
+    let (ok, check) = kofl(&dir, &["--check", "mesh", "Flue_Gas_Channel.step", "out"]);
+    assert!(ok, "{check}");
+    let (ok, r) = kofl(&dir, &["mesh", "Flue_Gas_Channel.step", "out"]);
+    assert!(ok, "{r}");
+    assert_eq!(r["mesher"]["default"], "2d");
+    let why = r["mesher"]["why"].as_str().unwrap();
+    assert!(
+        why.contains("one section") && why.contains("--dimension 3d"),
+        "{why}"
+    );
+    assert_eq!(
+        names(&r["names"]),
+        [
+            "inlet", "outlet", "walls", "vane_1", "vane_2", "vane_3", "vane_4", "vane_5"
+        ]
+    );
+    assert!(r["next"].as_str().unwrap().contains("kofl section set"));
+    for f in [
+        "foehncraft.vtkhdf",
+        "report.json",
+        "section.json",
+        "settings.json",
+        "mesh.svg",
+        "mesh-evidence.json",
+    ] {
+        assert!(dir.join("out").join(f).is_file(), "{f} is missing");
+    }
+    let report = read(dir.join("out/report.json"));
+    assert_eq!(report["mesher"], "2d");
+    assert_eq!(report["quality"]["gate"], "passed");
+    let cells = report["mesh"]["cells"].as_u64().unwrap();
+    assert!(cells > 1000);
+    assert!(
+        check.to_string().contains(&cells.to_string()),
+        "the check does not name the {cells} cells: {check}"
+    );
+    // the part is 0.8 m wide: the mesh is in metres
+    let evidence = read(dir.join("out/mesh-evidence.json")).to_string();
+    assert!(
+        evidence.contains("front") && evidence.contains("vane_5"),
+        "{evidence}"
+    );
+
+    let settings = read(dir.join("out/settings.json"));
+    assert_eq!(settings["dimension"], "2d");
+    let (ok, again) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "again",
+            "--settings",
+            "out/settings.json",
+        ],
+    );
+    assert!(ok, "{again}");
+    assert_eq!(read(dir.join("again/report.json"))["mesh"], report["mesh"]);
+
+    let (ok, r) = kofl(&dir, &["mesh", "Flue_Gas_Channel.stl", "from-stl"]);
+    assert!(ok, "{r}");
+    assert_eq!(r["mesher"]["default"], "2d");
+    assert_eq!(names(&r["names"]).len(), 8);
+    assert_eq!(r["units"]["units"], "mm", "{}", r["units"]);
+}
+
+/// Keep: the names are the engineer's to change (PL-07, PL-08, PL-25):
+/// `kofl section propose` writes the section with a picture, `kofl
+/// section set` splits, renames and marks moving bodies into a new file
+/// without touching the first, and `kofl mesh` on that file gives a mesh
+/// with those boundaries and keeps the marks. A set that changed the file
+/// in place, or a mesh that fell back to the proposed names, breaks it;
+/// the optimiser of step 3 finds its vanes by these marks.
+#[test]
+fn names_are_changed_in_the_section_file_and_the_mesh_follows() {
+    let dir = fresh("names");
+    let (ok, r) = kofl(
+        &dir,
+        &[
+            "section",
+            "propose",
+            "Flue_Gas_Channel.step",
+            "channel.section.json",
+        ],
+    );
+    assert!(ok, "{r}");
+    assert!(
+        dir.join("channel.section.json").is_file() && dir.join("channel.section.svg").is_file(),
+        "{r}"
+    );
+    let proposed = read(dir.join("channel.section.json"));
+    assert_eq!(proposed["format"], "koflcraft.section");
+    assert_eq!(proposed["confirmed"], false);
+
+    let (ok, r) = kofl(
+        &dir,
+        &[
+            "section",
+            "set",
+            "channel.section.json",
+            "named.section.json",
+            "--split",
+            "walls",
+            "--rename",
+            "walls_1=outer_wall",
+            "--moving",
+            "vane_2",
+            "--moving",
+            "vane_3",
+            "--role",
+            "outlet=outlet",
+        ],
+    );
+    assert!(ok, "{r}");
+    assert_eq!(
+        read(dir.join("channel.section.json")),
+        proposed,
+        "the first file is not changed"
+    );
+    let named = read(dir.join("named.section.json"));
+    assert_eq!(named["confirmed"], true);
+    assert_eq!(
+        names(&named["boundaries"]),
+        [
+            "inlet",
+            "outlet",
+            "outer_wall",
+            "walls_2",
+            "vane_1",
+            "vane_2",
+            "vane_3",
+            "vane_4",
+            "vane_5"
+        ]
+    );
+    // a file is never written over, and a name must exist
+    let (ok, e) = kofl(
+        &dir,
+        &[
+            "section",
+            "set",
+            "channel.section.json",
+            "named.section.json",
+            "--moving",
+            "vane_1",
+        ],
+    );
+    assert!(!ok && e.to_string().contains("named.section.json"), "{e}");
+    let (ok, e) = kofl(
+        &dir,
+        &[
+            "section",
+            "set",
+            "channel.section.json",
+            "x.section.json",
+            "--moving",
+            "blade",
+        ],
+    );
+    assert!(
+        !ok && e.to_string().contains("blade") && !dir.join("x.section.json").exists(),
+        "{e}"
+    );
+
+    let (ok, r) = kofl(&dir, &["mesh", "named.section.json", "out"]);
+    assert!(ok, "{r}");
+    assert_eq!(r["mesher"]["default"], "2d");
+    let written = read(dir.join("out/section.json"));
+    let moving: Vec<&str> = written["boundaries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|b| b["moving"] == true)
+        .map(|b| b["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(moving, ["vane_2", "vane_3"]);
+    let evidence = read(dir.join("out/mesh-evidence.json")).to_string();
+    assert!(
+        evidence.contains("outer_wall") && evidence.contains("walls_2"),
+        "{evidence}"
+    );
+}
+
+/// Keep: `kofl mesh` goes to the 2D mesher by itself only for a part that
+/// is meant so, and the switch overrides it either way (PL-01, the
+/// maintainer's card): a thin plate is meshed in 2D; the same plate with
+/// its sides named for a 3D mesh, and a bar as thick as wide, are not;
+/// `--dimension 2d` meshes both in 2D, `--dimension 3d` keeps the plate
+/// from the 2D mesher, and a part that is no section is refused in 2D
+/// with the reason. A rule that took every straight duct for a 2D part
+/// would turn the 3D cases of existing users into 2D meshes.
+#[test]
+fn the_2d_mesher_is_taken_for_thin_parts_only_unless_asked() {
+    let dir = fresh("auto");
+    std::fs::write(dir.join("plate.stl"), box_stl(400.0, 100.0, 20.0, false)).unwrap();
+    std::fs::write(dir.join("named.stl"), box_stl(400.0, 100.0, 20.0, true)).unwrap();
+    std::fs::write(dir.join("bar.stl"), box_stl(400.0, 100.0, 100.0, false)).unwrap();
+    let mesher = |args: &[&str]| {
+        let (ok, r) = kofl(&dir, args);
+        (
+            ok,
+            r["mesher"]["default"].as_str().unwrap_or("").to_owned(),
+            r,
+        )
+    };
+    let (ok, m, r) = mesher(&["mesh", "plate.stl", "plate"]);
+    assert!(ok && m == "2d", "{r}");
+    // the two short ends of the plate are open ends
+    assert_eq!(names(&r["names"]), ["inlet", "outlet", "walls"]);
+    let (_, m, r) = mesher(&["mesh", "plate.stl", "plate-3d", "--dimension", "3d"]);
+    assert!(
+        m != "2d" && !dir.join("plate-3d/section.json").exists(),
+        "{r}"
+    );
+    let (ok, m, r) = mesher(&["mesh", "named.stl", "named"]);
+    assert!(ok && m != "2d", "{r}");
+    let (ok, m, r) = mesher(&["mesh", "named.stl", "named-2d", "--dimension", "2d"]);
+    assert!(ok && m == "2d", "{r}");
+    let (_, m, r) = mesher(&["mesh", "bar.stl", "bar"]);
+    assert!(m != "2d" && !dir.join("bar/section.json").exists(), "{r}");
+    let (ok, m, r) = mesher(&["mesh", "bar.stl", "bar-2d", "--dimension", "2d"]);
+    assert!(ok && m == "2d", "{r}");
+    assert!(
+        r["mesher"]["why"]
+            .as_str()
+            .unwrap()
+            .contains("was asked for"),
+        "{r}"
+    );
+
+    let torus = format!(
+        "{}/../../test-fixtures/step-shapes/torus.step",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::copy(torus, dir.join("torus.step")).unwrap();
+    let (ok, e) = kofl(&dir, &["mesh", "torus.step", "torus", "--dimension", "2d"]);
+    let text = e.to_string();
+    assert!(
+        !ok && text.contains("2D") && text.contains("no flat face"),
+        "{text}"
+    );
+}

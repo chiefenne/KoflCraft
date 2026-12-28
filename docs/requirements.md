@@ -472,6 +472,8 @@ Asked by the maintainer on 2026-12-28: a mesher for arbitrary 2D geometry, with 
 | 4 | Combined mode, DXF, point lists | |
 | Later | Vane metal, turning round an axis, refining from a flow result, fixed block lines | |
 
+**Step 1 is built** (2026-12-28; features `mesher-2d-section`, `mesher-2d-triangles-quad-layers` and `mesher-2d-extrude` in [status.md](status.md), with what is open; method and benchmark in `research/mesher-2d.md`). The switch of PL-01 is `--dimension 2d|3d` (card of 2026-12-28). A part counts as thin, and is meshed in 2D without being asked, when its thickness is below the narrowest width of its section.
+
 Further test outlines for steps 1 and 2, scripted with round numbers: a square with a round hole, a backward step, an airfoil with a sharp tail, a three-part wing, a plate with many holes.
 
 ### The 2D domain, its names and the command
@@ -479,10 +481,10 @@ Further test outlines for steps 1 and 2, scripted with round numbers: a square w
 | ID | Status | Requirement | Step / notes |
 |---|---|---|---|
 | PL-01 | D | **Found by itself.** `kofl mesh PART OUT` detects a solid with one constant section between two flat parallel faces, reports the section and the thickness, and meshes in 2D. A switch forces 2D or 3D. | Step 1. Card "kofl mesh finds out itself" |
-| PL-02 | D | A flat part without thickness (a face, a closed outline) is meshed in 2D too. | Step 1 |
+| PL-02 | D | A flat part without thickness (a face, a closed outline) is meshed in 2D too. | Step 1. As built: the path exists, without a test yet. |
 | PL-03 | D | The section may lie in any plane; it is turned into x-y for meshing and back for the output. | Step 1 |
-| PL-04 | D | **Inputs.** STEP and STL first; DXF and point lists (airfoil coordinates) follow. | STEP, STL: step 1. DXF, point lists: step 4 (L) |
-| PL-05 | D | A STEP part keeps its exact lines, arcs and splines. In an STL the arcs and corners are recognised from the facets, and the deviation from the facets is reported. | Step 1 |
+| PL-04 | D | **Inputs.** STEP and STL first; DXF and point lists (airfoil coordinates) follow. | STEP, STL: step 1. DXF, point lists: step 4 (L). As built in step 1: STEP and STL. |
+| PL-05 | D | A STEP part keeps its exact lines, arcs and splines. In an STL the arcs and corners are recognised from the facets, and the deviation from the facets is reported. | Step 1. As built: lines and arcs; an STL outline that is neither stays the polygon of its facets. |
 | PL-06 | D | Any number of holes, sharp and rounded corners, open ends. An outline with an open gap or with crossing lines is refused, with the place. | Step 1 |
 | PL-07 | D | **Names.** The tool proposes names on a picture: inlet, outlet, walls, and one name per inner body (`vane_1` to `vane_5` on the test part). The engineer confirms, renames, and marks the bodies that may move. | Step 1. Card "Tool proposes, you confirm" |
 | PL-08 | D | Every step is also a registered tool an agent can call, and a run can be replayed. | Step 1 (AG-01) |
@@ -494,8 +496,8 @@ Further test outlines for steps 1 and 2, scripted with round numbers: a square w
 | PL-09 | D | **Default mesh:** quad layers at the walls, triangles in the rest, joined node to node. | Step 1 |
 | PL-10 | D | Layers per wall by y+ (with a speed and a fluid) or by the first height, plus count and growth. y+ only estimates the height; KoflCraft sets no flow values. | Step 1. Card "Either y+ or first height" |
 | PL-11 | D | In a narrow gap all layers are squeezed evenly and the count stays; the report lists the places and the heights reached. | Step 1. Card "Squeeze all layers evenly" |
-| PL-12 | D | At a sharp convex tip the layers fan round the tip or split into two stacks, whichever gives the better cells. | Step 1 |
-| PL-13 | D | Layers run straight into an inlet or outlet and end on the open edge. | Step 1 |
+| PL-12 | D | At a sharp convex tip the layers fan round the tip or split into two stacks, whichever gives the better cells. | Step 1. As built: the fan; the split into two stacks is open. |
+| PL-13 | D | Layers run straight into an inlet or outlet and end on the open edge. | Step 1. As built, with one more case: where the open edge runs on along the wall (a symmetry line in front of a plate) the stack ends square and its side is shared with the triangles. |
 | PL-14 | D | Cell sizes follow from curvature and gaps, with one overall fineness level. | Step 1. Card "Automatic plus your zones" |
 | PL-15 | D | Zones with a size of their own: boxes, circles, lines, and wake zones behind bodies. A wake zone follows its body when the body moves. | Zones: step 1. Following: step 3 |
 | PL-16 | L | **Combined mode.** Regions chosen as blocks or as triangles, joined node to node; inside a triangle region triangles are merged into quads where that gives better cells. | Step 4. Card "Both" |
@@ -532,7 +534,7 @@ Further test outlines for steps 1 and 2, scripted with round numbers: a square w
 | ID | Status | Requirement | Step / notes |
 |---|---|---|---|
 | PL-34 | D | The 2D mesh is extruded by one layer or by many over the thickness; triangles become prisms, quads hexahedra. | Step 1. Card "One layer or many, with end walls" |
-| PL-35 | D | Front and back are symmetry planes, a periodic pair, or walls with fine layers of their own. | Step 1 |
+| PL-35 | D | Front and back are symmetry planes, a periodic pair, or walls with fine layers of their own. | Step 1. As built: symmetry planes or walls; the periodic pair is open. |
 | PL-36 | D | Default for a part found to be 2D: one layer with symmetry on both sides; the message names the switch for the full thickness. | Step 1. Card "One layer, symmetry both sides" |
 | PL-37 | D | Quality limits as BS-31: smallest scaled Jacobian 0.4 and above is good, 0.2 to 0.4 is kept and flagged, below 0.2 goes to the backup (free quads, or a remesh for a moved design). | Card "Same limits as the 3D blocks" |
 | PL-38 | D | Folded cells are always refused. Non-orthogonality, skewness and growth are reported as FoehnCraft measures them. | Step 1 |
