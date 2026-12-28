@@ -238,7 +238,7 @@ fn oriented(
 
 /// A loop resampled to points about `h` apart at equal arc length between
 /// its sharp corners (which stay).
-fn resample((points, corner, given): Resampled, h: f64) -> Result<Resampled, String> {
+fn resample((points, corner, given): Resampled, h: f64, least: usize) -> Result<Resampled, String> {
     let n = points.len();
     let length = |i: usize| norm(sub(points[(i + 1) % n], points[i]));
     let mut breaks: Vec<usize> = (0..n).filter(|&i| corner[i]).collect();
@@ -269,7 +269,7 @@ fn resample((points, corner, given): Resampled, h: f64) -> Result<Resampled, Str
             quarters.push(if q == 0 { given[from] } else { None });
         }
     }
-    if out.len() < 8 {
+    if out.len() < least {
         return Err("the section is too small to lay a field into".into());
     }
     Ok((out, sharp, quarters))
@@ -345,7 +345,8 @@ impl Outline {
         let (mut points, mut sharp, mut rounded) = (Vec::new(), Vec::new(), Vec::new());
         let mut first = vec![0];
         for (k, (lap, _)) in loops.into_iter().enumerate() {
-            let (p, s, r) = resample(lap, h).map_err(|e| {
+            // a body may be as small as a box with a point at each corner
+            let (p, s, r) = resample(lap, h, if k == 0 { 8 } else { 4 }).map_err(|e| {
                 if k == 0 {
                     e
                 } else {
