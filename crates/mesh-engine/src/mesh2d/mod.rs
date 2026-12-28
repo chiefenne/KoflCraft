@@ -7,6 +7,7 @@
 //! names is a file of its own, `koflcraft.section`, which the engineer
 //! edits through the `section.*` tools and `kofl mesh` reads.
 
+pub mod blocks;
 pub mod build;
 pub mod detect;
 pub mod edit;

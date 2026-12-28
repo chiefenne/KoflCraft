@@ -35,6 +35,7 @@ pub mod curve;
 pub mod fill;
 pub mod layers;
 pub mod outline;
+pub mod proposal;
 pub mod quads;
 pub mod quality;
 pub mod recognise;

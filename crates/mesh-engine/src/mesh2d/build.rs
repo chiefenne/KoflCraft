@@ -533,6 +533,9 @@ pub fn report(
 pub struct Written {
     pub report: Value,
     pub files: Vec<String>,
+    /// The blocks of a mesh of quads in a few numbers, when it has blocks
+    /// (`blocks.json` and `blocks.svg` are among the files then).
+    pub blocks: Option<Value>,
 }
 
 /// Everything a 2D build is given beside the section.
@@ -562,6 +565,9 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
     }
     let cells = solid.cell_zone.len();
     let report = report(section, plan, &flat, &q, cells, made.as_ref());
+    let blocks = made
+        .as_ref()
+        .and_then(|m| super::blocks::proposed(section, &flat, m, &report));
     if section.units != Units::Metres {
         solid.scale(section.units.metres());
     }
@@ -607,6 +613,15 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
     bundle
         .stream("mesh.svg", |w| w.write_all(picture.as_bytes()))
         .map_err(fail)?;
+    if let Some(blocks) = &blocks {
+        let json_blocks = serde_json::to_vec_pretty(&blocks.file).map_err(serial)?;
+        bundle
+            .stream("blocks.json", |w| w.write_all(&json_blocks))
+            .map_err(fail)?;
+        bundle
+            .stream("blocks.svg", |w| w.write_all(blocks.picture.as_bytes()))
+            .map_err(fail)?;
+    }
     bundle
         .stream(out.handoff.file_name(), |w| {
             out.handoff.write(&solid, &algorithm, w)
@@ -617,7 +632,62 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
         .stream(crate::handoff::MESH_EVIDENCE, |w| w.write_all(&evidence))
         .map_err(fail)?;
     let files = bundle.finish().into_iter().map(|f| f.0).collect();
-    Ok(Written { report, files })
+    Ok(Written {
+        report,
+        files,
+        blocks: blocks.map(|b| b.summary),
+    })
+}
+
+/// The blocks of a mesh of quads as a proposal, and no mesh (PL-22): the
+/// section is meshed as [`generate`] meshes it, so the proposal is what
+/// that makes with the same plan, and only `blocks.json`, `blocks.svg`
+/// and the section with its names (`section.json`) are written. The
+/// report of the mesh that was tried is returned and not written. A part
+/// that keeps no block has no proposal: an error says why.
+pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Written, EngineError> {
+    section.check()?;
+    let (flat, q, made) = mesh_reported(section, plan)?;
+    let cells = flat.cells.len() * (plan.levels.len() - 1);
+    let report = report(section, plan, &flat, &q, cells, made.as_ref());
+    let blocks = made
+        .as_ref()
+        .and_then(|m| super::blocks::proposed(section, &flat, m, &report));
+    let Some(blocks) = blocks else {
+        let why = match made.as_ref().and_then(|m| m.backup.as_ref()) {
+            Some(why) => format!("no block of this part can be kept: {why}"),
+            None => "the inside is not meshed in blocks".to_owned(),
+        };
+        return Err(EngineError::new(
+            ErrorCode::GenerationFailed,
+            format!(
+                "there are no blocks to propose: {why}. kofl mesh without --plan meshes the part with free quads in the inside"
+            ),
+        ));
+    };
+    let fail = crate::handoff::stream_error;
+    let serial = |e: serde_json::Error| EngineError::new(ErrorCode::SerializationFailed, e);
+    let json_section = serde_json::to_vec_pretty(section).map_err(serial)?;
+    let json_blocks = serde_json::to_vec_pretty(&blocks.file).map_err(serial)?;
+    let mut bundle = out
+        .dir
+        .bundle(out.name)
+        .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
+    bundle
+        .stream("section.json", |w| w.write_all(&json_section))
+        .map_err(fail)?;
+    bundle
+        .stream("blocks.json", |w| w.write_all(&json_blocks))
+        .map_err(fail)?;
+    bundle
+        .stream("blocks.svg", |w| w.write_all(blocks.picture.as_bytes()))
+        .map_err(fail)?;
+    let files = bundle.finish().into_iter().map(|f| f.0).collect();
+    Ok(Written {
+        report,
+        files,
+        blocks: Some(blocks.summary),
+    })
 }
 
 /// A window of the mesh as a picture, for a closer look.

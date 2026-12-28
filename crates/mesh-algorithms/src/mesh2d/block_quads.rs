@@ -41,7 +41,7 @@ use std::collections::{HashMap, HashSet};
 use super::blocks::{Grid, Kind, Layout, Left};
 use super::centreline::{Axis, Marks, Options as AxisOptions};
 use super::layers::{Layered, Piece, Strip};
-use super::quads::{self, Blocks, Flagged, Pairing, Region, Report};
+use super::quads::{self, Block, Blocks, Flagged, Pairing, Pattern, Region, Report};
 use super::size::SizeField;
 use super::{
     BoundaryEdge, CellKind, Loop, Mesh2, Options, Outline, P2, Refusal, add, cross, dist, dot,
@@ -227,6 +227,11 @@ struct Joined {
     /// For every cell of the layers: the wall nodes its two columns stand
     /// under.
     under: Vec<[usize; 2]>,
+    /// The node of the mesh for every node of the grid of the blocks.
+    of_grid: Vec<usize>,
+    /// The first cell of the blocks: they follow the layers in the order
+    /// of the grid.
+    blocks_from: usize,
 }
 
 /// Why the layers and the blocks cannot be joined, and the wall nodes of
@@ -938,6 +943,7 @@ fn join(
         nodes.push(p);
         growth.push(0.0);
     }
+    let blocks_from = cells.len();
     for (cell, &of) in grid.cells.iter().zip(&grid.stretch) {
         cells.push(cell.iter().map(|&v| new_of[v]).collect());
         kinds.push(CellKind::Fill);
@@ -971,6 +977,8 @@ fn join(
         pieces,
         stretch,
         under,
+        of_grid: new_of,
+        blocks_from,
     })
 }
 
@@ -1116,6 +1124,14 @@ struct Finished {
     /// size, each with its region.
     filled: Vec<([P2; 3], usize)>,
     regions: usize,
+    /// Of every cell at twice the size before the free quads: the first
+    /// of the cells it was split into (four for a quad, each with a corner
+    /// of the cell as its first node, in the order of the corners).
+    first: Vec<usize>,
+    /// The node of the mesh for every node at twice the size.
+    of_coarse: Vec<usize>,
+    /// The node of the mesh on the middle of an edge at twice the size.
+    middle: HashMap<(usize, usize), usize>,
 }
 
 /// Fill what the cells of a mesh leave open with triangles of the sizes
@@ -1180,7 +1196,24 @@ fn finish(joined: &Joined, coarse: &Options, loops: &[Loop]) -> Result<Finished,
     // every cell: a quad gave four, a triangle three, in the order of the
     // cells at twice the size
     let mut origin = Vec::with_capacity(fine.cells.len());
+    let mut first = Vec::with_capacity(made);
+    let mut of_coarse = vec![usize::MAX; mesh.nodes.len()];
+    let mut middle = HashMap::new();
     for (cell, &source) in paired.cells.iter().zip(&paired.source) {
+        // the cell split at corner k: that corner, the middle of the side
+        // to the next corner, the centre, the middle of the side before
+        let at = origin.len();
+        if source < made {
+            first.push(at);
+        }
+        let n = cell.len();
+        for k in 0..n {
+            of_coarse[cell[k]] = fine.cells[at + k][0];
+            middle.insert(
+                quads::key(cell[k], cell[(k + 1) % n]),
+                fine.cells[at + k][1],
+            );
+        }
         let of = if source >= made {
             Origin::Free(region_of[source - made])
         } else if let Some(stretch) = joined.stretch[source] {
@@ -1202,6 +1235,9 @@ fn finish(joined: &Joined, coarse: &Options, loops: &[Loop]) -> Result<Finished,
         origin,
         filled,
         regions,
+        first,
+        of_coarse,
+        middle,
     })
 }
 
@@ -1248,6 +1284,78 @@ fn folded_stretches(grid: &Grid, nodes: &[P2]) -> Vec<(usize, P2)> {
     found
 }
 
+/// The blocks of the grid as they lie in the finished mesh: their sides
+/// along its edges, their cells among its cells.
+fn blocks_in(grid: &Grid, layout: &Layout, joined: &Joined, finished: &Finished) -> Vec<Block> {
+    let mesh = &finished.mesh;
+    // a side at twice the size as nodes of the mesh, with the nodes on the
+    // middles of its edges
+    let side = |nodes: &[usize]| -> Vec<usize> {
+        let mut out = Vec::with_capacity(2 * nodes.len());
+        for (k, &v) in nodes.iter().enumerate() {
+            let here = joined.of_grid[v];
+            if k > 0
+                && let Some(&m) = finished
+                    .middle
+                    .get(&quads::key(joined.of_grid[nodes[k - 1]], here))
+            {
+                out.push(m);
+            }
+            out.push(finished.of_coarse[here]);
+        }
+        out
+    };
+    let back = |mut nodes: Vec<usize>| {
+        nodes.reverse();
+        nodes
+    };
+    grid.blocks
+        .iter()
+        .map(|block| {
+            let [bottom, top, left, right] = &block.sides;
+            let [columns, rows] = block.counts();
+            let mut sides = [side(bottom), side(right), back(side(top)), back(side(left))];
+            let mut area = 0.0;
+            for nodes in &sides {
+                for pair in nodes.windows(2) {
+                    area += cross(mesh.nodes[pair[0]], mesh.nodes[pair[1]]);
+                }
+            }
+            if area < 0.0 {
+                // the other way round, the bottom still first: bottom
+                // from right to left, left, top, right from top to bottom
+                let [bottom, right, top, left] = sides;
+                sides = [back(bottom), back(left), back(top), back(right)];
+            }
+            let quads: Vec<usize> = (0..columns * rows)
+                .flat_map(|cell| {
+                    let first = finished.first[joined.blocks_from + block.first + cell];
+                    first..first + 4
+                })
+                .collect();
+            let least = quads
+                .iter()
+                .map(|&q| {
+                    let points: Vec<P2> = mesh.cells[q].iter().map(|&v| mesh.nodes[v]).collect();
+                    quality::scaled_jacobian(&points)
+                })
+                .fold(f64::INFINITY, f64::min);
+            Block {
+                stretch: block.stretch,
+                pattern: match layout.stretches[block.stretch].kind {
+                    Kind::Along => Pattern::Along,
+                    Kind::Across { .. } | Kind::Stem { .. } => Pattern::Across,
+                },
+                part: block.part,
+                cells: [2 * columns, 2 * rows],
+                sides,
+                quads,
+                least,
+            }
+        })
+        .collect()
+}
+
 /// The mesh from blocks, or why there is none.
 ///
 /// The blocks are tried stretch by stretch. A stretch that cannot be
@@ -1285,7 +1393,7 @@ fn blocked(
     let mut flagged: Vec<Flagged>;
     // the stretches that were laid folded and are in order by untangling
     let mut untangled: HashSet<usize> = HashSet::new();
-    let finished = loop {
+    let (joined, finished) = loop {
         if grid.cells.is_empty() {
             return Err(no_blocks(&taken));
         }
@@ -1435,7 +1543,7 @@ fn blocked(
         }
         if failing.is_empty() {
             flagged = worst.into_values().collect();
-            break finished;
+            break (joined, finished);
         }
         for (stretch, q, at) in failing {
             let why = if q <= 0.0 {
@@ -1461,6 +1569,7 @@ fn blocked(
             .unwrap_or(std::cmp::Ordering::Equal)
     });
 
+    let laid = blocks_in(&grid, &layout, &joined, &finished);
     // the regions of free quads: what they are, and why the blocks were
     // given up there
     let mesh = finished.mesh;
@@ -1572,6 +1681,7 @@ fn blocked(
             across: kept(&|k| matches!(k, Kind::Across { .. })),
             stems: kept(&|k| matches!(k, Kind::Stem { .. })),
             flagged,
+            laid,
         }),
         regions,
         backup: None,

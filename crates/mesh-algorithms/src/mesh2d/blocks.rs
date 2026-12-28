@@ -864,6 +864,44 @@ pub struct Grid {
     pub free_from: usize,
     /// The stretch each cell belongs to.
     pub stretch: Vec<usize>,
+    /// The blocks the cells were laid in.
+    pub blocks: Vec<Block>,
+}
+
+/// Which block of its stretch a block is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    /// Beside the wall on the left of the centre line (a): between that
+    /// wall and the centre line of an along stretch, or along that wall
+    /// of an across stretch.
+    WallA,
+    /// The same beside the wall on the right (b).
+    WallB,
+    /// The block of an across stretch that has the centre line as its
+    /// diagonal.
+    Kite,
+}
+
+/// One block of a [`Grid`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub stretch: usize,
+    pub part: Part,
+    /// Its first cell among the cells of the grid. The cells follow
+    /// column by column: the cell in column i and row j is
+    /// `first + i * rows + j`.
+    pub first: usize,
+    /// The nodes on its sides: bottom and top from left to right, then
+    /// left and right from bottom to top. A side has one node more than
+    /// cells.
+    pub sides: [Vec<usize>; 4],
+}
+
+impl Block {
+    /// Its columns and its rows of cells.
+    pub fn counts(&self) -> [usize; 2] {
+        [self.sides[0].len() - 1, self.sides[2].len() - 1]
+    }
 }
 
 /// What names a station for the nodes on it: a junction or rounded end
@@ -984,6 +1022,9 @@ struct Builder<'a> {
     held: Vec<bool>,
     cells: Vec<[usize; 4]>,
     stretch: Vec<usize>,
+    blocks: Vec<Block>,
+    /// Which block of the current stretch is laid next.
+    part: Part,
     centres: HashMap<Key, usize>,
     walls: HashMap<usize, usize>,
     feet: HashMap<(Key, usize), usize>,
@@ -1339,6 +1380,12 @@ impl Builder<'_> {
                 cell.swap(1, 3);
             }
         }
+        self.blocks.push(Block {
+            stretch: self.current,
+            part: self.part,
+            first,
+            sides: [bottom.to_vec(), top.to_vec(), left.to_vec(), right.to_vec()],
+        });
         Ok(())
     }
 
@@ -1446,6 +1493,7 @@ impl Builder<'_> {
                 let top = self.line(top_first, &centre_points, top_last, false);
                 for (side, points) in wall_points.iter().enumerate() {
                     let bottom = self.line(radius[0][side][0], points, radius[1][side][0], true);
+                    self.part = if side == 0 { Part::WallA } else { Part::WallB };
                     self.block(&bottom, &top, &radius[0][side], &radius[1][side])?;
                 }
             }
@@ -1534,6 +1582,7 @@ impl Builder<'_> {
                         .collect();
                     let edge_points = self.divide(&beside, cells)?;
                     edge[side] = self.line(centre, &edge_points, radius[1][side][low], false);
+                    self.part = if side == 0 { Part::WallA } else { Part::WallB };
                     self.block(
                         &bottom,
                         &edge[side],
@@ -1544,6 +1593,7 @@ impl Builder<'_> {
                 // the kite: from the centre of the narrow end to the
                 // centre of the wide end
                 let (low_a, low_b) = (levels[0][0], levels[0][1]);
+                self.part = Part::Kite;
                 self.block(
                     &edge[0],
                     &radius[1][1][low_b..],
@@ -1617,6 +1667,8 @@ impl Layout {
             held: Vec::new(),
             cells: Vec::new(),
             stretch: Vec::new(),
+            blocks: Vec::new(),
+            part: Part::WallA,
             centres: HashMap::new(),
             walls: HashMap::new(),
             feet: HashMap::new(),
@@ -1644,11 +1696,13 @@ impl Layout {
                     continue;
                 }
                 let built = builder.cells.len();
+                let blocks = builder.blocks.len();
                 let Err(why) = builder.stretch(index) else {
                     continue;
                 };
                 builder.cells.truncate(built);
                 builder.stretch.truncate(built);
+                builder.blocks.truncate(blocks);
                 skip[index] = true;
                 let at = why.at;
                 left.push(Left {
@@ -1680,6 +1734,16 @@ impl Layout {
             cells: builder.cells.iter().map(|c| c.map(|v| new_of[v])).collect(),
             free_from: builder.held.iter().filter(|&&h| h).count(),
             stretch: builder.stretch,
+            blocks: builder
+                .blocks
+                .into_iter()
+                .map(|mut block| {
+                    for v in block.sides.iter_mut().flatten() {
+                        *v = new_of[*v];
+                    }
+                    block
+                })
+                .collect(),
         };
         if left.iter().any(|l| l.stretch.is_some()) {
             // the nodes of what was not built
@@ -1733,12 +1797,17 @@ impl Grid {
     pub fn without(&mut self, out: &[bool]) {
         let mut cells = Vec::with_capacity(self.cells.len());
         let mut stretch = Vec::with_capacity(self.cells.len());
+        let gone = |of: usize| out.get(of).copied().unwrap_or(false);
+        // where a cell that stays is among the cells that stay
+        let mut cell_of = Vec::with_capacity(self.cells.len());
         for (cell, &of) in self.cells.iter().zip(&self.stretch) {
-            if !out.get(of).copied().unwrap_or(false) {
+            cell_of.push(cells.len());
+            if !gone(of) {
                 cells.push(*cell);
                 stretch.push(of);
             }
         }
+        self.blocks.retain(|block| !gone(block.stretch));
         let mut used = vec![false; self.nodes.len()];
         for cell in &cells {
             for &v in cell {
@@ -1759,6 +1828,12 @@ impl Grid {
         }
         for cell in &mut cells {
             *cell = cell.map(|v| new_of[v]);
+        }
+        for block in &mut self.blocks {
+            block.first = cell_of[block.first];
+            for v in block.sides.iter_mut().flatten() {
+                *v = new_of[*v];
+            }
         }
         self.nodes = nodes;
         self.cells = cells;
