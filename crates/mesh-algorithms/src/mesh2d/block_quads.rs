@@ -996,19 +996,32 @@ pub struct Inside {
 /// The region [`mesh`] lays its blocks in, with its corners: what a
 /// layout of another kind has to fill to be measured against them.
 pub fn inside(outline: &Outline, options: &Options) -> Result<Inside, Refusal> {
+    inside_with_size(outline, options).map(|(inside, _)| inside)
+}
+
+/// The region [`mesh`] lays its blocks in ([`inside`]) and the size of a
+/// cell at every place of it, at twice the size asked: the cells the
+/// blocks are laid with.
+pub fn inside_with_size(
+    outline: &Outline,
+    options: &Options,
+) -> Result<(Inside, SizeField), Refusal> {
     let prepared = outline::prepare(outline)?;
     let (coarse, firsts, _) = quads::twice(options);
-    let (layered, _) = super::rings(&prepared, &coarse, &firsts, 2.0, quads::FAN)?;
+    let (layered, size) = super::rings(&prepared, &coarse, &firsts, 2.0, quads::FAN)?;
     let core = core(&layered, &prepared.loops)?;
     let loops = layered
         .core
         .iter()
         .map(|ring| ring.iter().map(|&v| layered.nodes[v]).collect())
         .collect();
-    Ok(Inside {
-        loops,
-        sharp: core.marks.sharp,
-    })
+    Ok((
+        Inside {
+            loops,
+            sharp: core.marks.sharp,
+        },
+        size,
+    ))
 }
 
 /// The blocks of the inside at twice the size, as [`mesh`] lays them,

@@ -1202,6 +1202,25 @@ pub enum Start {
     Corner(usize),
 }
 
+/// How close a line of the field has to come to a singular point or to a
+/// sharp corner to end there, in mesh sizes of the field. Without (0) a
+/// line runs on to the wall, and a line whose first step would leave the
+/// section ends where it meets the wall, not at its own corner.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Catch {
+    pub point: f64,
+    pub corner: f64,
+}
+
+impl Default for Catch {
+    fn default() -> Self {
+        Self {
+            point: 2.0,
+            corner: 1.0,
+        }
+    }
+}
+
 /// A line of the field from a singular point or a corner.
 #[derive(Clone, Debug)]
 pub struct Separatrix {
@@ -1397,8 +1416,9 @@ impl Field {
     }
 
     /// Where the step from `p` (inside) to `q` (outside) meets the wall,
-    /// as an arc length.
-    fn wall_hit(&self, p: P2, q: P2) -> (f64, P2) {
+    /// as an arc length; `after` leaves out the wall at `p` itself (a
+    /// share of the step) for a step that starts on the wall.
+    fn wall_hit(&self, p: P2, q: P2, after: f64) -> (f64, P2) {
         let m = &self.mesh;
         let d = sub(q, p);
         let mut best: Option<(f64, f64)> = None;
@@ -1411,7 +1431,7 @@ impl Field {
             }
             let t = cross(sub(a, p), e) / det;
             let u = cross(sub(a, p), d) / det;
-            if (-1e-9..=1.0 + 1e-9).contains(&u) && t >= -1e-9 && best.is_none_or(|(s, _)| t < s) {
+            if (-1e-9..=1.0 + 1e-9).contains(&u) && t >= after && best.is_none_or(|(s, _)| t < s) {
                 best = Some((
                     t,
                     m.outline.arc[i]
@@ -1428,10 +1448,12 @@ impl Field {
     }
 
     /// Follow the field from `from` in the direction `dir` (step 4).
-    fn trace(&self, start: Start, from: P2, dir: P2) -> Separatrix {
+    fn trace(&self, start: Start, from: P2, dir: P2, catch: Catch) -> Separatrix {
         let m = &self.mesh;
         let step = 0.5 * m.h;
-        let capture = 2.0 * m.h;
+        let capture = catch.point * m.h;
+        // lines that are not caught say where they really meet the wall
+        let free = catch.corner <= 0.0;
         let own = match start {
             Start::Singular(i) => i,
             Start::Corner(_) => NONE,
@@ -1450,7 +1472,12 @@ impl Field {
         // a line longer than this goes round and round
         let limit = 4.0 * self.perimeter();
         if self.angle(p, hint).is_none() {
-            let (arc, at) = self.wall_hit(from, p);
+            let after = if free && matches!(start, Start::Corner(_)) {
+                1e-6
+            } else {
+                -1e-9
+            };
+            let (arc, at) = self.wall_hit(from, p, after);
             points.push(at);
             return Separatrix {
                 start,
@@ -1469,13 +1496,13 @@ impl Field {
             hint = t;
             let middle = add(p, mul(d1, 0.5 * step));
             let Some((d2, _)) = self.direction_from(middle, d1, hint) else {
-                let (arc, at) = self.wall_hit(p, add(p, mul(d1, step)));
+                let (arc, at) = self.wall_hit(p, add(p, mul(d1, step)), -1e-9);
                 points.push(at);
                 break End::Wall(arc);
             };
             let next = add(p, mul(d2, step));
             if self.angle(next, hint).is_none() {
-                let (arc, at) = self.wall_hit(p, next);
+                let (arc, at) = self.wall_hit(p, next, -1e-9);
                 points.push(at);
                 break End::Wall(arc);
             }
@@ -1492,7 +1519,10 @@ impl Field {
             }
             // within a mesh size: no cell fits between the line and the
             // corner
-            if let Some(&(i, c)) = corners.iter().find(|(_, c)| norm(sub(p, *c)) < m.h) {
+            if let Some(&(i, c)) = corners
+                .iter()
+                .find(|(_, c)| norm(sub(p, *c)) < catch.corner * m.h)
+            {
                 points.push(p);
                 points.push(c);
                 break End::Wall(m.outline.arc[i]);
@@ -1505,6 +1535,12 @@ impl Field {
     /// The lines of the field from its singular points and from the
     /// corners that need one (step 4).
     pub fn separatrices(&self) -> Vec<Separatrix> {
+        self.separatrices_with(Catch::default())
+    }
+
+    /// The lines of the field, each ended at a singular point or a sharp
+    /// corner it comes as close to as `catch` says.
+    pub fn separatrices_with(&self, catch: Catch) -> Vec<Separatrix> {
         let m = &self.mesh;
         let mut lines = Vec::new();
         for (i, s) in self.singular.iter().enumerate() {
@@ -1525,7 +1561,7 @@ impl Field {
             let count = 4 - s.index;
             for k in 0..count.max(0) {
                 let phi = 4.0 / count as f64 * (c + k as f64 * FRAC_PI_2);
-                lines.push(self.trace(Start::Singular(i), s.at, unit(phi)));
+                lines.push(self.trace(Start::Singular(i), s.at, unit(phi), catch));
             }
         }
         for i in 0..m.wall {
@@ -1537,7 +1573,7 @@ impl Field {
             let open = PI - self.wall.turn[i];
             for k in 1..=count {
                 let a = self.wall.raw[i] + open * k as f64 / (count + 1) as f64;
-                lines.push(self.trace(Start::Corner(i), m.outline.point(i), unit(a)));
+                lines.push(self.trace(Start::Corner(i), m.outline.point(i), unit(a), catch));
             }
         }
         lines
@@ -1558,6 +1594,12 @@ impl Field {
     /// angle of its wall.
     pub fn quarter_turns(&self) -> &[i32] {
         &self.wall.offset
+    }
+
+    /// The quarter turns a layout takes at each wall point: +1, 0 or −1
+    /// at a corner (a sharp one or one put on the wall), 0 elsewhere.
+    pub fn corner_turns(&self) -> &[i32] {
+        &self.wall.quarter
     }
 
     /// The layout of the section (step 5).
