@@ -402,14 +402,14 @@ gaps = "Binary MSH open; the block mesher still hands over foehncraft.vtu; the m
 id = "openfoam"
 title = "OpenFOAM polyMesh export (FC-03)"
 requirements = ["FC-03"]
-grade = "unverified"
-how = "Written for every mesh type from the hand-off mesh, with patch types and cellZones; boundary ranges tile the faces"
+grade = "partial"
+how = "Written from the hand-off mesh, with patch types and cellZones; boundary ranges tile the faces. The acceptance run has two programs read the box fixtures: OpenFOAM's checkMesh calls each `Mesh OK` with the same points, faces, cells, patches and volume, and `foehn mesh` finds the same counts, volume and patch areas"
 tests = [
   "crates/mesh-io/src/handoff.rs::polymesh_boundary_tiles_the_faces",
   "tests/export_roundtrip.rs::openfoam_files_parse_as_a_conforming_partition",
 ]
-commands = []
-gaps = "No independent reader in tests or CI; the box round trip is an ignored test"
+commands = ["cargo m1 --require-foehn --require-openfoam"]
+gaps = "Offered for box meshes only (`kofl export`); a mesh of `kofl mesh` has no polyMesh"
 
 [[feature]]
 id = "registry"
