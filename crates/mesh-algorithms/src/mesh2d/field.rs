@@ -16,7 +16,8 @@ use std::f64::consts::{FRAC_PI_2, PI};
 
 use super::P2;
 use super::block_quads::Inside;
-use crate::block::cross_field::{Field, Hole, Options};
+use crate::block::cross_field::{Field, Hole, Options, Singular};
+use crate::block::propose::NEAR_WALL;
 
 fn area(p: &[P2]) -> f64 {
     let n = p.len();
@@ -255,9 +256,110 @@ fn boxed(points: &[P2]) -> (Vec<P2>, Vec<usize>) {
     (corners, vec![0, 1, 2, 3])
 }
 
+/// A singular point of the field closer to a wall than this many cells
+/// of the mesh there is a corner on that wall ([`of`]): a block between
+/// the point and the wall would have no room for a cell.
+pub const ROOM: f64 = 1.0;
+
+/// The most rounds in which [`of`] takes points of the field onto the
+/// walls.
+const MOST_ROUNDS: usize = 8;
+
+/// The point of a loop nearest to `p`: the edge it lies on, the point
+/// and its distance.
+fn nearest(points: &[P2], p: P2) -> (usize, P2, f64) {
+    let n = points.len();
+    (0..n)
+        .map(|i| {
+            let (a, d) = (points[i], sub(points[(i + 1) % n], points[i]));
+            let w = sub(p, a);
+            let t = ((w[0] * d[0] + w[1] * d[1]) / (d[0] * d[0] + d[1] * d[1])).clamp(0.0, 1.0);
+            let foot = [a[0] + t * d[0], a[1] + t * d[1]];
+            (i, foot, norm(sub(p, foot)))
+        })
+        .min_by(|a, b| a.2.total_cmp(&b.2))
+        .unwrap_or((0, p, f64::INFINITY))
+}
+
+/// The walls a field is laid on: every loop as the wall layers left it,
+/// as the field gets it ([`sharpened`]: its points and the corners
+/// among them), and the corners that were put on it for points of the
+/// field (a point of the loop with its quarter turns).
+pub struct Walls<'a> {
+    pub given: &'a [Vec<P2>],
+    pub loops: &'a [(Vec<P2>, Vec<usize>)],
+    pub onto: &'a [Vec<(usize, i32)>],
+}
+
+/// The singular points of a field that go onto a wall, the closest
+/// first: which point, its loop and the point of the loop that becomes
+/// the corner.
+///
+/// A point where five blocks meet goes onto the wall nearest to it when
+/// it is closer than [`ROOM`] cells (a cell is as long as the edge of
+/// the loop there, as the wall layers left it: the mesh at twice the
+/// size) or closer than the field tells from the wall (`resolved`,
+/// [`NEAR_WALL`] mesh sizes of the field). The corner is the point of
+/// the loop nearest to its place on the wall; three blocks meet the
+/// wall there, each with a third of the half turn. A point whose corner
+/// would lie within that reach of another corner of the loop (one of
+/// the part, or one put there for a closer point) stays in the flow.
+/// So does a point where three blocks meet: on a wall that does not
+/// turn, its one block would have a corner of a half turn, and where
+/// the wall turns within a few cells [`sharpened`] has made the corner.
+pub fn without_room(walls: &Walls, singular: &[Singular], resolved: f64) -> Vec<[usize; 3]> {
+    // how close, the reach, which point, its loop, the point of the loop
+    let mut close: Vec<(f64, f64, [usize; 3])> = Vec::new();
+    for (which, s) in singular.iter().enumerate() {
+        if s.index >= 0 {
+            continue;
+        }
+        let Some((k, (edge, foot, distance))) = (0..walls.loops.len())
+            .map(|k| (k, nearest(&walls.loops[k].0, s.at)))
+            .min_by(|a, b| a.1.2.total_cmp(&b.1.2))
+        else {
+            continue;
+        };
+        let given = &walls.given[k];
+        let at = nearest(given, foot).0;
+        let cell = norm(sub(given[(at + 1) % given.len()], given[at]));
+        let reach = (ROOM * cell).max(resolved);
+        if distance < reach {
+            let points = &walls.loops[k].0;
+            let next = (edge + 1) % points.len();
+            let v = if norm(sub(points[edge], foot)) <= norm(sub(points[next], foot)) {
+                edge
+            } else {
+                next
+            };
+            close.push((distance, reach, [which, k, v]));
+        }
+    }
+    close.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out: Vec<[usize; 3]> = Vec::new();
+    for (_, reach, [which, k, v]) in close {
+        let points = &walls.loops[k].0;
+        let clear = |c: usize| norm(sub(points[c], points[v])) > reach;
+        let taken = out.iter().filter(|o| o[1] == k).all(|o| clear(o[2]));
+        if walls.loops[k].1.iter().all(|&c| clear(c))
+            && walls.onto[k].iter().all(|e| clear(e.0))
+            && taken
+        {
+            out.push([which, k, v]);
+        }
+    }
+    out
+}
+
 /// The cross field of the inside of a part: the loop that holds the most
 /// area is its outline, every other loop a body in it. Tight roundings
 /// are corners of the field ([`sharpened`]).
+///
+/// A singular point the field then leaves with no room for a cell
+/// between it and a wall ([`without_room`]) is taken onto that wall: a
+/// point of the loop becomes a corner of the layout where the wall
+/// itself does not turn, with three blocks at the wall. The field is
+/// laid again from the points that stay, until no such point is left.
 pub fn of(inside: &Inside, o: &Options) -> Result<Field, String> {
     let outer = (0..inside.loops.len())
         .max_by(|&a, &b| {
@@ -282,15 +384,45 @@ pub fn of(inside: &Inside, o: &Options) -> Result<Field, String> {
         .zip(&inside.sharp)
         .map(|(points, sharp)| sharpened(points, sharp, h))
         .collect();
-    let holes: Vec<Hole<'_>> = (0..loops.len())
-        .filter(|&k| k != outer)
-        .map(|k| Hole {
-            points: &loops[k].0,
-            corners: &loops[k].1,
-            rounded: &[],
-        })
-        .collect();
-    Field::with_holes(&loops[outer].0, &loops[outer].1, &[], &holes, o)
+    // the field with these corners on the walls: from a start, or from
+    // the points of the field before that stay in the flow
+    let lay = |onto: &[Vec<(usize, i32)>], stay: Option<&[Singular]>| {
+        let holes: Vec<Hole<'_>> = (0..loops.len())
+            .filter(|&k| k != outer)
+            .map(|k| Hole {
+                points: &loops[k].0,
+                corners: &loops[k].1,
+                rounded: &onto[k],
+            })
+            .collect();
+        let (points, corners) = (&loops[outer].0, &loops[outer].1);
+        match stay {
+            Some(stay) => Field::with_points(points, corners, &onto[outer], &holes, stay, o),
+            None => Field::with_holes(points, corners, &onto[outer], &holes, o),
+        }
+    };
+    let mut onto: Vec<Vec<(usize, i32)>> = vec![Vec::new(); loops.len()];
+    let mut field = lay(&onto, None)?;
+    for _ in 0..MOST_ROUNDS {
+        let walls = Walls {
+            given: &inside.loops,
+            loops: &loops,
+            onto: &onto,
+        };
+        let go = without_room(&walls, &field.singular, NEAR_WALL * field.mesh_size());
+        if go.is_empty() {
+            break;
+        }
+        let mut stay: Vec<Singular> = Vec::new();
+        for (which, s) in field.singular.iter().enumerate() {
+            match go.iter().find(|g| g[0] == which) {
+                Some(&[_, k, v]) => onto[k].push((v, s.index)),
+                None => stay.push(*s),
+            }
+        }
+        field = lay(&onto, Some(&stay))?;
+    }
+    Ok(field)
 }
 
 #[cfg(test)]
@@ -417,6 +549,114 @@ mod tests {
         assert!(same_loop(&got, &want), "{got:?}");
         assert_eq!(corners, vec![0, 1, 2, 3]);
         assert!(upper(right) < 0.5 * upper(left), "narrow at the thin end");
+    }
+
+    /// A square from the origin with `side` edges of `edge` on each
+    /// side, counter-clockwise, and its four corners.
+    fn square(side: usize, edge: f64) -> (Vec<P2>, Vec<usize>) {
+        let l = side as f64 * edge;
+        let mut points = Vec::new();
+        for (from, along) in [
+            ([0.0, 0.0], [1.0, 0.0]),
+            ([l, 0.0], [0.0, 1.0]),
+            ([l, l], [-1.0, 0.0]),
+            ([0.0, l], [0.0, -1.0]),
+        ] {
+            for k in 0..side {
+                let t = k as f64 * edge;
+                points.push([from[0] + t * along[0], from[1] + t * along[1]]);
+            }
+        }
+        (points, vec![0, side, 2 * side, 3 * side])
+    }
+
+    /// Keeps: which points of a field go onto a wall. In a square of ten
+    /// cells a side with a square body (cells half as long), of eight
+    /// points only three go: the one 0.25 below the body, onto the point
+    /// of the body nearest to it, the one 0.3 above the lower wall, and
+    /// the one 0.4 from the right wall, onto the 15th point of the
+    /// square although the 14th point of the body is taken. The others
+    /// stay: one that wants the same wall point as a closer
+    /// one, one 1.5 cells from the wall, one whose place on the wall is
+    /// a cell from a corner of the square, one where three blocks meet,
+    /// and one 0.6 below the body (more than a cell of the body,
+    /// although less than a cell of the square). A field that resolves
+    /// 1.6 around a point takes the one 1.5 from the wall too, and then
+    /// none at the body, whose corners are all within that reach. Where
+    /// the wall layers left the square in cells of a quarter, the points
+    /// 0.3 and 0.4 from its walls have room.
+    /// Breaks when: the limit of [`ROOM`] cells is not applied or is
+    /// taken from the loop as the field gets it and not as the layers
+    /// left it, the cell is that of another loop than the nearest, a
+    /// point of three blocks goes onto a wall, two points get one wall
+    /// point or the further one gets it, a corner is put within reach of
+    /// a corner of the part or of one put there before, a corner on one
+    /// loop keeps a point off another loop, the reach of the field is
+    /// left out, or the
+    /// corner is not the point of the loop nearest to the place on the
+    /// wall.
+    /// No other test sees it: on the test outlines only the counts of
+    /// points and lines depend on these rules, and no point there has a
+    /// corner or a second point within its reach.
+    #[test]
+    fn a_point_with_no_room_for_a_cell_goes_onto_the_wall() {
+        let (outline, corners) = square(10, 1.0);
+        // the body, clockwise, in cells of a half
+        let (mut body, _) = square(4, 0.5);
+        for p in &mut body {
+            *p = [4.0 + p[1], 4.0 + p[0]];
+        }
+        let loops = [
+            (outline.clone(), corners),
+            (body.clone(), vec![0, 4, 8, 12]),
+        ];
+        let given = [outline, body];
+        let onto = [Vec::new(), Vec::new()];
+        let at = |x: f64, y: f64, index: i32| Singular { at: [x, y], index };
+        let singular = [
+            at(5.2, 0.6, -1),
+            at(4.9, 0.3, -1),
+            at(7.0, 1.5, -1),
+            at(9.3, 0.4, -1),
+            at(2.0, 0.5, 1),
+            at(5.1, 3.75, -1),
+            at(5.0, 3.4, -1),
+            at(9.6, 4.6, -1),
+        ];
+        let walls = Walls {
+            given: &given,
+            loops: &loops,
+            onto: &onto,
+        };
+        // the point of the body at (5, 4) is its 14th, that of the
+        // square at (5, 0) its 5th
+        assert_eq!(loops[1].0[14], [5.0, 4.0]);
+        assert_eq!(
+            without_room(&walls, &singular, 0.0),
+            vec![[5, 1, 14], [1, 0, 5], [7, 0, 15]]
+        );
+        assert_eq!(
+            without_room(&walls, &singular, 1.6),
+            vec![[1, 0, 5], [7, 0, 15], [2, 0, 7]]
+        );
+        // a corner put there before counts like a corner of the part
+        let before = [vec![(6, -1)], Vec::new()];
+        let walls = Walls {
+            onto: &before,
+            ..walls
+        };
+        assert_eq!(
+            without_room(&walls, &singular, 0.0),
+            vec![[5, 1, 14], [7, 0, 15]]
+        );
+        // the square as the layers left it: in cells of a quarter
+        let fine = [square(40, 0.25).0, given[1].clone()];
+        let walls = Walls {
+            given: &fine,
+            loops: &loops,
+            onto: &onto,
+        };
+        assert_eq!(without_room(&walls, &singular, 0.0), vec![[5, 1, 14]]);
     }
 
     /// Keeps: a corner stays the corner it is, marked or not, also where

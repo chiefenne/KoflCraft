@@ -1,13 +1,14 @@
 //! The cross field as a second layout of the inside of a 2D part,
 //! measured against the blocks along the centre lines (PL-19, ALG-16;
-//! research/mesher-2d.md, step 2 part 3b).
+//! research/mesher-2d.md, step 2 parts 3b to 3d).
 //!
 //! Both get the same region: what the wall layers leave, at twice the
 //! size, with its corners (`block_quads::inside`). The field
 //! (`mesh2d::field::of`) takes every rounding it does not resolve as
-//! corners on the wall and gives the singular points a layout along it
-//! would have in the flow: the inner nodes where three or five blocks
-//! meet. Measured on the six test outlines: the fewest such nodes any quad
+//! corners on the wall, puts a place where five blocks meet onto the
+//! wall where a cell has no room between, and gives the singular points
+//! a layout along it would have in the flow: the inner nodes where three
+//! or five blocks meet. Measured on the six test outlines: the fewest such nodes any quad
 //! mesh has, the nodes and the blocks of the centre-line layout with the
 //! time of its whole mesh, and of the field the corners that send lines,
 //! the singular points with how many lie within three of its mesh sizes
