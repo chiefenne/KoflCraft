@@ -117,6 +117,10 @@ pub struct Edge {
     pub nodes: [usize; 2],
     pub points: Vec<P2>,
     pub on: On,
+    /// From where to where it runs: on a line the lengths along the line
+    /// from its start, on a wall the arc lengths (the second is the
+    /// smaller one where the edge runs over the start of its loop).
+    pub span: [f64; 2],
 }
 
 /// A face with four corners: its four sides counter-clockwise, each the
@@ -592,6 +596,7 @@ impl Patches {
                     nodes: [n0, n1],
                     points,
                     on: On::Line(number),
+                    span: [s0, s1],
                 });
             }
             number += 1;
@@ -616,6 +621,7 @@ impl Patches {
                     nodes: [a.1, b.1],
                     points: outline.between(a.0, b.0),
                     on: On::Wall(k),
+                    span: [a.0, b.0],
                 });
             }
         }
@@ -1064,6 +1070,7 @@ mod tests {
                     nodes: [4 * k + i, 4 * k + (i + 1) % 4],
                     points: vec![ring[i], ring[(i + 1) % 4]],
                     on: On::Wall(k),
+                    span: [i as f64, (i + 1) as f64],
                 });
             }
         }
@@ -1100,6 +1107,7 @@ mod tests {
                 nodes: [body, outline],
                 points: vec![at(body), at(outline)],
                 on: On::Line(number),
+                span: [0.0, 1.0],
             });
         }
         let found = faces(8, &linked, 0.1).expect("four faces");
