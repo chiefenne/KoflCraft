@@ -640,7 +640,9 @@ For a part that is one section pushed straight through a thickness.
 without names, takes the 2D route when the part is thinner than its
 section is wide, and says so; `--dimension 2d` and `--dimension 3d`
 decide by hand. A STEP file gives the lines and arcs of the outline
-exactly; in an STL arcs are found again in the facets.
+exactly; in an STL arcs are found again in the facets. A drawing without
+thickness (flat triangles, one flat face of a STEP file) is meshed the
+same way, one largest cell thick or `mesh2d.extrude.thickness`.
 
 1. **Names.** Open ends become `inlet` (the narrowest) and `outlet`, the
    rest of the outline `walls`, holes `tube`, `vane_1` … or `body`. The

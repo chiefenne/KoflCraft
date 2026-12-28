@@ -1113,8 +1113,9 @@ The answer's `mesher.why` says what was found and names the switch.
 is not is refused with the reason (a face that is neither flat nor along
 the push, several bodies in one file). `--dimension 3d` keeps the 3D
 meshers. A flat part without thickness (a face in a STEP file, flat
-triangles) is its own section; the mesh is then one largest cell thick,
-or `mesh2d.extrude.thickness`.
+triangles) is its own section; `mesher.why` says so, and the mesh is then
+one largest cell thick, or `mesh2d.extrude.thickness`
+([recipe 320](recipes/2d.md#flat-face)).
 
 A STEP file gives the lines and arcs of the outline exactly. In an STL the
 outline is a polygon: runs of four or more corners on one circle become

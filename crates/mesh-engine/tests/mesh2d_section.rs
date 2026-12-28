@@ -677,6 +677,64 @@ fn the_mesh_pushed_through_the_thickness_keeps_cells_patches_and_volume() {
     }
 }
 
+/// Keep: a flat part without thickness is its own section (PL-02): flat
+/// triangles in any plane give the outline that the solid pushed from them
+/// gives, with no thickness, and so does one flat face in a STEP file; the
+/// part counts as thin, and its mesh is one largest cell thick with a note
+/// that names the setting, its volume the area times that thickness. A
+/// finder that looked for two flat faces only would refuse the drawing of
+/// a part that has no thickness yet; a plan that took the missing
+/// thickness as zero would push the mesh into nothing. No other test gives
+/// the finder a part without thickness.
+#[test]
+fn a_flat_part_without_thickness_is_its_own_section() {
+    // one flat face in a STEP file, across x: 2 wide (along y), 1 high
+    let sheet = mesh_step::solids::step_file(&[], &[("plate", [0.3, 0.0, 0.0], [0.3, 2.0, 1.0])]);
+    let face = section_of(sheet.as_bytes(), Units::Metres);
+    assert_eq!(face.thickness, None);
+    assert!((face.plane.normal[0].abs() - 1.0).abs() < 1e-12);
+    assert!((face.plane.origin[0] - 0.3).abs() < 1e-12);
+    assert_eq!(face.loops.len(), 1);
+    assert!((area(&face.curves().unwrap()) - 2.0).abs() < 1e-9);
+    assert!(thin(&face).unwrap());
+
+    let frame = turned();
+    let origin = [0.3, -0.2, 0.5];
+    let (solid_points, solid_triangles) = pushed(&L_SHAPE, &frame, origin, 0.25, 1.0);
+    let n = L_SHAPE.len();
+    // the lower face alone, wound as the fan of `pushed` winds its upper one
+    let fan: Vec<[usize; 3]> = (1..n - 1).map(|i| [0, i, i + 1]).collect();
+    let flat = section_of(&stl(&solid_points[..n], &fan), Units::Metres);
+    let solid = section_of(&stl(&solid_points, &solid_triangles), Units::Metres);
+    assert_eq!(flat.thickness, None);
+    assert!(solid.thickness.is_some_and(|t| (t - 0.25).abs() < 1e-9));
+    assert_eq!(flat.loops.len(), 1);
+    assert_eq!(flat.loops[0].len(), L_SHAPE.len());
+    let (a, b) = (
+        area(&flat.curves().unwrap()),
+        area(&solid.curves().unwrap()),
+    );
+    assert!((a - 3.0).abs() < 1e-9 && (a - b).abs() < 1e-9, "{a} {b}");
+    assert!(thin(&flat).unwrap());
+
+    let p = plan(&flat, &MeshSettings::default(), None).unwrap();
+    let thickness = p.levels[p.levels.len() - 1];
+    assert!((thickness - p.size.max).abs() < 1e-12 * p.size.max);
+    let names_the_key =
+        |notes: &[String]| notes.iter().any(|n| n.contains("mesh2d.extrude.thickness"));
+    assert!(names_the_key(&p.notes), "{:?}", p.notes);
+    let (mesh, quality) = build::mesh(&flat, &p).unwrap();
+    let pushed_mesh = build::extrude(&flat, &p, &mesh).unwrap();
+    assert_eq!(pushed_mesh.inverted_faces(), 0);
+    let volume: f64 = pushed_mesh.cell_volumes().iter().map(|c| c.0).sum();
+    assert!((volume - quality.area * thickness).abs() < 1e-9 * volume);
+    // with a thickness of its own in the settings
+    let own = settings(r#"{"mesh2d": {"extrude": {"thickness": 0.4}}}"#);
+    let p = plan(&flat, &own, None).unwrap();
+    assert!((p.levels[p.levels.len() - 1] - 0.4).abs() < 1e-12);
+    assert!(!names_the_key(&p.notes), "{:?}", p.notes);
+}
+
 /// Keep: the mesh of the channel is good where it counts (PL-37 to PL-39, the
 /// maintainer's "top notch"): no folded cell, no cell below the good
 /// limit of the requirements, no triangle angle below 30 degrees, at

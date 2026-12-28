@@ -1,0 +1,58 @@
+solid plate
+facet normal 0 0 1
+outer loop
+vertex 0 0 0
+vertex 200 0 0
+vertex 120 30 0
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 0 0 0
+vertex 120 30 0
+vertex 80 30 0
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 200 0 0
+vertex 200 100 0
+vertex 120 70 0
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 200 0 0
+vertex 120 70 0
+vertex 120 30 0
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 200 100 0
+vertex 0 100 0
+vertex 80 70 0
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 200 100 0
+vertex 80 70 0
+vertex 120 70 0
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 0 100 0
+vertex 0 0 0
+vertex 80 30 0
+endloop
+endfacet
+facet normal 0 0 1
+outer loop
+vertex 0 100 0
+vertex 80 30 0
+vertex 80 70 0
+endloop
+endfacet
+endsolid plate

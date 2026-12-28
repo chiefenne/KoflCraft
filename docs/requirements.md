@@ -481,7 +481,7 @@ Further test outlines for steps 1 and 2, scripted with round numbers: a square w
 | ID | Status | Requirement | Step / notes |
 |---|---|---|---|
 | PL-01 | D | **Found by itself.** `kofl mesh PART OUT` detects a solid with one constant section between two flat parallel faces, reports the section and the thickness, and meshes in 2D. A switch forces 2D or 3D. | Step 1. Card "kofl mesh finds out itself" |
-| PL-02 | D | A flat part without thickness (a face, a closed outline) is meshed in 2D too. | Step 1. As built: the path exists, without a test yet. |
+| PL-02 | D | A flat part without thickness (a face, a closed outline) is meshed in 2D too. | Step 1. As built: flat triangles in an STL and one flat face in a STEP file, in any plane; the mesh is one largest cell thick unless `mesh2d.extrude.thickness` is set. |
 | PL-03 | D | The section may lie in any plane; it is turned into x-y for meshing and back for the output. | Step 1 |
 | PL-04 | D | **Inputs.** STEP and STL first; DXF and point lists (airfoil coordinates) follow. | STEP, STL: step 1. DXF, point lists: step 4 (L). As built in step 1: STEP and STL. |
 | PL-05 | D | A STEP part keeps its exact lines, arcs and splines. In an STL the arcs and corners are recognised from the facets, and the deviation from the facets is reported. | Step 1. As built: lines and arcs; an STL outline that is neither stays the polygon of its facets. |

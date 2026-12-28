@@ -22,3 +22,5 @@ toml.workspace = true
 [dev-dependencies]
 # the made-up topologies of the split tests that need the engine's grid
 mesh-blocking = { workspace = true, features = ["fixtures"] }
+# the flat sheet of the 2D section test, written as a STEP file
+mesh-step.workspace = true

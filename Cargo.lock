@@ -446,6 +446,7 @@ dependencies = [
  "mesh-io",
  "mesh-porous",
  "mesh-quality",
+ "mesh-step",
  "serde",
  "serde_json",
  "sha2",
