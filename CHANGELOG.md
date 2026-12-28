@@ -8,7 +8,7 @@ Nothing yet.
 
 | Version | Milestone | Highlights |
 |---|---|---|
-| 1.1.1 (2026-12-29) | Fixes to 1.1.0 | The quick start's pipe junction meshes without a settings file; opening layers and layers beside a symmetry plane no longer stop the mesh (`MESH006`) or keep it running without end; the same input gives the same file; OpenFOAM's own `checkMesh` reads the OpenFOAM export; repaired links in the docs. |
+| 1.1.1 (2026-12-29) | Fixes to 1.1.0 | The quick start's pipe junction meshes without a settings file; opening layers and layers beside a symmetry plane no longer stop the mesh (`MESH006`) or keep it running without end; the same input gives the same file; OpenFOAM's own `checkMesh` reads the OpenFOAM export; the Gmsh file of a mesh from an STL is in metres throughout; repaired links in the docs. |
 | 1.1.0 (2026-12-27) | M5b, B4 and KE3 in work | Released with MurmelCraft 1.1.0 and FoehnCraft 2.4.0. `kofl heal` finds and repairs broken STLs; an STL is in millimetres and its mesh in metres; the heat exchanger meshes at default sizes with half the memory and a hand-off five times as fast; every zone of a STEP assembly held to its CAD volume, contacts on spheres; far fewer steep cells at swept tubes and plates; ducts with sharp edges of any angle; automatic blocks for round T-junctions and swept-back wheel passages with wall layers; closing valves in motion bundles (format 0.4); a quick start. |
 | 1.0.0 (2026-12-24) | M5b first stages, B4 in work | STEP assemblies as one mesh of fluids and solids with shared contacts on the exact CAD faces, thin plates and tube walls as swept prisms, a table of regions; the flow space of metal parts found from their openings (`kofl flow`); automatic rough blocking of pipes, parts of revolution, sectors and vaned wheel passages with your confirm; several materials in block meshes and a finned pipe solved by FoehnCraft; periodic pairs; porous structures in housings; Fluent part meshes connected, ICEM CFD blockings imported; feature lines, heal checks and repairs; a bill of materials with every download. **From 1.0 on, every 1.x version reads the files that 1.0.0 reads.** |
 | 0.6.0 (2026-12-08) | Block-dominant meshing, block grids on CAD | Variational block grid as default (B0, B1), block nodes sliding on cylinders, STL walls and exact STEP faces with kept or relaxed edges (B2, `step.inspect`), a hand-made all-hexahedra template of a 4-valve engine head with ports (B3) and a 3.5x faster smoother; no tangled cells (CORE-09), walls of surfaces of revolution at every position (CORE-10); motion bundles from mesh files and STLs with an epoch planner (KE2), crank offset; rotor and stator zones (MD-01, MD-02, MD-05). |
@@ -23,7 +23,9 @@ Nothing yet.
 ## 1.1.1 (2026-12-29) – pipe junctions with size sources, and an export OpenFOAM has read
 
 **In one paragraph.** KoflCraft 1.1.1 holds only fixes to 1.1.0; it reads
-and writes the same files. A pipe junction like the one of the quick start
+and writes the same files. The Gmsh file (`mesh.msh`) of a mesh from an STL
+mixed metres and millimetres in 1.1.0: write it again if you use it. A pipe
+junction like the one of the quick start
 no longer needs a settings file, and size sources near its openings, its
 symmetry plane or its rounded edge no longer stop the mesh. Two runs with
 the same input now give the same file.
@@ -44,6 +46,7 @@ the same input now give the same file.
 
 ### Export
 
+- **The Gmsh file of a mesh from an STL is right again.** Since STL files are read in millimetres (1.1.0), `mesh.msh` (`--gmsh`) of a polyhedral mesh mixed both units: its nodes were in metres, the points added inside the cells still in millimetres. FoehnCraft and other readers refused it or saw cells turned inside out. All points are in metres now. The mesh for FoehnCraft (`foehncraft.vtkhdf`) was never affected; with `--units m` the Gmsh file was not either.
 - **OpenFOAM export checked by OpenFOAM.** The acceptance run has OpenFOAM's own `checkMesh` read the `polyMesh` of every box fixture (`cargo m1 --require-openfoam`): each must end with `Mesh OK` and show the points, faces, cells, patches and volume of KoflCraft's summary. The export is still offered for box meshes only.
 
 ### Docs

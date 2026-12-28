@@ -44,8 +44,8 @@ airfoil. The earlier Manifold slideshow is on the
 
 > **Status: release 1.1.1 (tag `v1.1.1`).** 1.1.1 repairs 1.1.0: pipe
 > junctions with size sources, opening layers or a symmetry plane mesh
-> where they stopped, and the OpenFOAM export is read by OpenFOAM's own
-> `checkMesh`. New in 1.1.0: broken STLs
+> where they stopped, the Gmsh file of a mesh from an STL is in metres
+> throughout, and the OpenFOAM export is read by OpenFOAM's own `checkMesh`. New in 1.1.0: broken STLs
 > healed (`kofl heal`), STL files in millimetres, large STEP assemblies with
 > half the memory and every zone held to its CAD volume, contacts on
 > spheres, blocks proposed for round T-junctions and wheel passages with
