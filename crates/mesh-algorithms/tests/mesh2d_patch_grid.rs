@@ -204,6 +204,62 @@ fn a_strip_gets_the_cells_its_places_ask_for() {
     assert!((last - 0.8).abs() < 0.03, "the last cell is {last} long");
 }
 
+/// Keeps: an edge of the patches has a node where a line of the field
+/// crosses it, so the two sides of a patch have their nodes at the same
+/// lines of the field and the lines of the grid do not lean. A
+/// staircase with a lower step 0.7 high and cells of 0.5: the line that
+/// runs west from the lower step stops at (2, 0.7), and traced on it
+/// crosses the left wall at (0, 0.7). The strip below it gets one cell
+/// (it asks for 1.4), the strip above it three (2.6). The left wall
+/// from the floor to the upper step has four cells with its nodes at
+/// 0.7 and at the two thirds of what is left above, as the edges on the
+/// other side of the square have them: all cells are rectangles.
+/// Breaks when: the nodes of an edge are spread along the whole edge by
+/// the sizes asked alone (nodes at 0.5, 1 and 1.5 against 0.7, 1.13 and
+/// 1.57 on the other side: the lines of the grid lean), the pieces of
+/// an edge are taken in the wrong order, or a piece takes a share of
+/// the edge that is not its length.
+/// No other test sees it: on the staircase of the other tests every
+/// piece asks for the same cells for its length, so the nodes fall on
+/// the same places either way, and on the test outlines only the worst
+/// cell is held.
+#[test]
+fn an_edge_has_a_node_where_a_line_of_the_field_crosses_it() {
+    let outline = [
+        [0.0, 0.0],
+        [6.0, 0.0],
+        [6.0, 0.7],
+        [4.0, 0.7],
+        [4.0, 2.0],
+        [2.0, 2.0],
+        [2.0, 3.0],
+        [0.0, 3.0],
+    ];
+    let field =
+        Field::new(&outline, &[0, 1, 2, 3, 4, 5, 6, 7], &Options::default()).expect("the field");
+    let laid =
+        patch_grid::lay(&field, &|_| 0.5, &patch_grid::Options::default()).expect("the cells");
+    assert_eq!(laid.patches.patches.len(), 5);
+    assert_eq!((laid.empty, laid.raised), (0, 0));
+    assert_eq!(cells_between(&laid, [2.0, 0.0], [2.0, 0.7]), 1);
+    assert_eq!(cells_between(&laid, [2.0, 0.7], [2.0, 2.0]), 3);
+    assert_eq!(cells_between(&laid, [0.0, 0.0], [0.0, 2.0]), 4);
+    for x in [0.0, 2.0] {
+        for y in [0.7, 0.7 + 1.3 / 3.0, 0.7 + 2.6 / 3.0] {
+            assert!(
+                laid.grid
+                    .nodes
+                    .iter()
+                    .any(|p| (p[0] - x).hypot(p[1] - y) < 1e-9),
+                "no node at {x}, {y}"
+            );
+        }
+    }
+    assert_eq!(faults(&laid.grid, &field, 1e-9), Vec::<String>::new());
+    let (least, _) = laid.grid.least(0.4);
+    assert!(least > 0.999, "a cell that is no rectangle: {least}");
+}
+
 /// Keeps: an edge of the patches whose strips all ask for no cell gets
 /// one, and with it every edge the strip crosses. Two inner corners 0.3
 /// apart sideways and 0.6 along the lines keep both their lines with
@@ -250,7 +306,7 @@ const GRIDS: [(&str, usize, usize, f64); 5] = [
     ("cylinder in a duct", 8, 178, 0.8),
     ("backward step", 4, 341, 0.6),
     ("airfoil", 8, 614, 0.45),
-    ("plate with holes", 48, 738, 0.25),
+    ("plate with holes", 48, 738, 0.5),
 ];
 
 /// The outline whose lines are no layout (research/mesher-2d.md, part 3e).
@@ -382,13 +438,16 @@ fn has_node(grid: &Grid, p: P2) -> bool {
 /// over its whole length (its first node lies three quarters of the
 /// move above the line).
 /// With cells of 0.25 the edge from the middle of the rounding to
-/// (2, 3) has four cells, two on the half rounding and two on the
-/// straight piece: the cells go to the pieces by what they ask for.
+/// (2, 3) has four cells: the node nearest to the end of the rounding
+/// is moved onto it, and the two after it keep their shares of the way
+/// that is left, so one cell lies on the half rounding and three of 0.2
+/// on the straight piece.
 /// Breaks when: the nodes on a wall keep the place the field gave them,
 /// an edge on a wall keeps the points of the field's wall (its nodes
 /// lie on the straight piece to the corner), the points that must have
-/// a node are left out of the spacing, the cells of an edge all go to
-/// its first piece, or a line keeps its old end.
+/// a node are left out of the spacing, the nodes beside one that was
+/// moved onto such a point stay where they were (cells of 0.14 and
+/// 0.23 beside each other), or a line keeps its old end.
 /// No other test sees it: the test outlines are held as whole meshes,
 /// where a node off its loop is one refusal among many; the places are
 /// fixed by hand only here.
@@ -469,7 +528,7 @@ fn the_wall_nodes_of_the_cells_lie_on_the_loops_of_the_inside() {
     let finer = patch_grid::lay_on(&field, &walls, &|_| 0.25, &patch_grid::Options::default())
         .expect("the cells");
     assert_eq!(cells_between(&finer, middle, [2.0, 3.0]), 4);
-    for at in [ring[8], [2.0, 2.4], [2.0, 2.7]] {
+    for at in [[2.0, 2.4], [2.0, 2.6], [2.0, 2.8]] {
         assert!(has_node(&finer.grid, at), "no node at {at:?}");
     }
 }
@@ -598,7 +657,7 @@ const MESHES: [(&str, usize, usize, f64); 5] = [
     ("cylinder in a duct", 8, 1544, 0.75),
     ("backward step", 3, 2690, 0.5),
     ("airfoil", 8, 3833, 0.28),
-    ("plate with holes", 56, 12488, 0.28),
+    ("plate with holes", 56, 12488, 0.5),
 ];
 
 /// Keeps: the patches of the cross field are blocks like those along
