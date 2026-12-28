@@ -1131,3 +1131,110 @@ points beside bodies are corners on their rings.
   `settings.json` that picks one (`alternatives` of `blocks.json`).
 - **Time**: the field is 5 to 250 times slower than the whole block
   mesh; its mesh is even and does not get finer near bodies.
+
+## Step 2, part 3c: tight roundings are corners of the field
+
+Part 3b left four of the six outlines without a field: its singular
+points lay closer to a wall than its mesh resolves. This part takes
+those points onto the wall as corners before the field is laid, by the
+shape of the wall alone.
+
+### Method
+
+Derived here. That the singular points of a layout may be moved onto
+the boundary where that makes the layout simpler is the freedom Lyon,
+Campen & Kobbelt 2021 use ("Quad layouts via constrained T-mesh
+quantization"); the rule below is this module's own.
+
+`mesh2d::field::sharpened` prepares every loop of the inside for a
+field with the mesh size h (the length of all loops over the wall
+points of the field):
+
+- **Tight points.** At a point of the loop the wall turns by the angle
+  t between its two edges. The point lies on a rounding the field does
+  not resolve when the shorter edge over t, the radius the wall turns
+  within, is less than three mesh sizes. Part 3b gives the reason for a
+  limit of this kind: the singular point beside a rounding of radius r
+  lies 0.13 r off it, and the start of the field loses it when the wall
+  turns by 45° or more from one wall point of the field to the next.
+- **Stretches.** Tight points side by side with an edge as short
+  between them (shorter than three mesh sizes times the turn of one of
+  the two), or less than a mesh size apart along the wall, are one
+  stretch: the fan the wall layers leave round a corner of the part, the
+  end of a vane, the fan round a trailing edge and the nose of an
+  airfoil. Two roundings with a long straight edge between them stay
+  two.
+- **Corners.** A stretch that turns by Θ makes q = Θ / 90° quarter
+  turns, rounded. It is replaced by the q corners of the polygon around
+  it: the first side runs on along the wall before the stretch, the last
+  along the wall after it, and the q − 1 sides between, each turned by
+  Θ / q against the one before, touch the stretch. A fan of 90° becomes
+  the corner where the layer tops of its two sides meet, a half-round
+  end the two corners of a square end. A stretch that makes no quarter
+  turn stays as it is.
+- **Corners of the part** (a turn of more than 50° at one point, more
+  than a sector of a fan) are corners as they are and never part of a
+  stretch.
+- **Small bodies.** A loop that is tight all the way round becomes the
+  box around it, along its longer direction. A body may have as few as
+  four wall points in the field (the outline needs eight).
+
+The field then sees walls it resolves and corners that make whole
+quarter turns, which is what it was built for.
+
+### Measured on the six outlines (ALG-16)
+
+`cargo run --release -p mesh-algorithms --example mesh2d_cross_field`,
+400 wall points, against the blocks along the centre lines:
+
+| Outline | Fewest | Centre lines: nodes | blocks | time | Field: corners with lines | points in the flow | lines | time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| channel | 20 | 22 | 75 | 0.27 s | 20 | 2 | 48 | 1.3 s |
+| cylinder in a duct | 4 | 4 | 24 | 0.02 s | 0 | 4 | 20 | 3.4 s |
+| backward step | 0 | 4 | 12 | 0.06 s | 1 | 0 | 2 | 0.1 s |
+| airfoil | 2 | 11 | 18 | 0.16 s | 4 | 0 | 8 | 1.7 s |
+| plate with holes | 36 | 32 | 100 | 0.11 s | 0 | 36 | 180 | 1.1 s |
+| three-element wing | 6 | 92 | 28 | 1.1 s | 12 | 0 | 24 | 1.4 s |
+
+Every outline has a field, and every line ends on a wall or at a point.
+
+- **Backward step**: two lines from the corner of the step, one across
+  the duct and one along it: the three blocks of a hand blocking.
+- **Airfoil**: four corners on the ring, two at the trailing edge and
+  two at the nose, and eight lines from them to the box: the H-grid
+  round the ring of wall layers. No point in the flow.
+- **Wing**: the same for each of the three elements. The slat and the
+  flap are smaller than the mesh of the field and are taken as boxes.
+  Lines of neighbouring elements run side by side to the far field.
+- **Channel**: four corners on each vane; their lines run down the duct
+  to the outlet side by side, twelve of them. One point of five blocks
+  and one of three are left at the bend, each within three mesh sizes of
+  the wall.
+- **Cylinder and plate** are as in part 3b: their rings are wider than
+  three mesh sizes in radius, so they stay round and the points beside
+  them stay in the flow, 0.13 radii off the ring.
+
+Outcome so far: the field now gives on the step, the airfoil and the
+wing the lines a hand blocking has, which the centre lines do not
+(their blocks follow the middle of the flow, not the corners of the
+bodies). **The centre lines stay the layout that is proposed** until
+the lines are blocks with cells that can be measured.
+
+### What part 3c leaves open
+
+- **Which roundings are tight depends on the mesh of the field.** With
+  1,200 wall points the ends of the channel's vanes are resolved, stay
+  round and get their points in the flow (20 in place of 2), in 155 s.
+  The limit should follow the size of the cells at the wall, not the
+  wall points of the field.
+- **Points beside a resolved rounding** (the cylinder, the bend of the
+  channel) are still in the flow, closer to the wall than a cell: they
+  have to be moved onto the ring as corners after the field is laid, as
+  `block::propose::field_corners` does for a sweep section.
+- **A round body that is tight all the way round** gets a box along the
+  axes, not along the field there.
+- **The layout**: lines side by side (the wing, the outlet of the
+  channel) have to be joined or ended on one another, and the faces of
+  the lines made into four-sided patches (`Field::layout` refuses
+  holes); then the blocks joined to the wall layers, the cells
+  measured, and the pick.

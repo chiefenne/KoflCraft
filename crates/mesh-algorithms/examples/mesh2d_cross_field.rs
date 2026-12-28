@@ -4,14 +4,15 @@
 //!
 //! Both get the same region: what the wall layers leave, at twice the
 //! size, with its corners (`block_quads::inside`). The field
-//! (`mesh2d::field::of`) gives the singular points a
-//! layout along it would have: the inner nodes where three or five blocks
+//! (`mesh2d::field::of`) takes every rounding it does not resolve as
+//! corners on the wall and gives the singular points a layout along it
+//! would have in the flow: the inner nodes where three or five blocks
 //! meet. Measured on the six test outlines: the fewest such nodes any quad
 //! mesh has, the nodes and the blocks of the centre-line layout with the
-//! time of its whole mesh, and the singular points of the field with how
-//! many lie within three of its mesh sizes of a wall, the lines that
-//! leave them and its time. A field is refused when the points its start
-//! finds do not add up to what the corners and holes call for.
+//! time of its whole mesh, and of the field the corners that send lines,
+//! the singular points with how many lie within three of its mesh sizes
+//! of a wall, the lines and its time. A field is refused when the points
+//! its start finds do not add up to what the corners and holes call for.
 //!
 //! Run: `cargo run --release -p mesh-algorithms --example mesh2d_cross_field [-- DIR] [points N]`
 //! The table goes to stdout; with DIR, a picture of every field there
@@ -25,7 +26,7 @@
 use std::fmt::Write as _;
 use std::time::Instant;
 
-use mesh_algorithms::block::cross_field::{End, Field, Hole, Options};
+use mesh_algorithms::block::cross_field::{End, Field, Hole, Options, Start};
 use mesh_algorithms::mesh2d::{P2, block_quads, field};
 
 #[path = "../../../test-fixtures/outlines2d.rs"]
@@ -175,9 +176,9 @@ fn main() {
         ..Options::default()
     };
     println!(
-        "| Outline | Loops | Fewest | Centre lines: nodes | blocks | time | Field: points | within 3 mesh sizes of a wall | lines (open) | time |"
+        "| Outline | Loops | Fewest | Centre lines: nodes | blocks | time | Field: corners with lines | points | within 3 mesh sizes of a wall | lines (open) | time |"
     );
-    println!("|---|---:|---:|---:|---:|---:|---|---:|---|---:|");
+    println!("|---|---:|---:|---:|---:|---:|---:|---|---:|---|---:|");
     for (name, outline, options) in outlines::cases() {
         let start = Instant::now();
         let blocks = block_quads::mesh(&outline, &options);
@@ -195,7 +196,7 @@ fn main() {
         let inside = match block_quads::inside(&outline, &options) {
             Ok(inside) => inside,
             Err(e) => {
-                println!("| {name} | | {centre} | no inside: {} | | | |", e.message);
+                println!("| {name} | | {centre} | | no inside: {} | | | |", e.message);
                 continue;
             }
         };
@@ -211,8 +212,18 @@ fn main() {
                     .count();
                 let lines = f.separatrices();
                 let open = lines.iter().filter(|l| l.end == End::Open).count();
+                let mut corners: Vec<usize> = lines
+                    .iter()
+                    .filter_map(|l| match l.start {
+                        Start::Corner(i) => Some(i),
+                        Start::Singular(_) => None,
+                    })
+                    .collect();
+                corners.sort_unstable();
+                corners.dedup();
                 format!(
-                    "{} | {near} | {} ({open}) | {seconds:.1} s",
+                    "{} | {} | {near} | {} ({open}) | {seconds:.1} s",
+                    corners.len(),
                     f.singular.len(),
                     lines.len()
                 )
@@ -220,11 +231,11 @@ fn main() {
             // the sum found and the sum wanted are at the end of the reason
             Err(e) => match e.rsplit_once("(singular points of total index ") {
                 Some((_, sums)) => format!(
-                    "refused: index {} | | | {seconds:.1} s",
+                    "| refused: index {} | | | {seconds:.1} s",
                     sums.trim_end_matches(')')
                         .replace(" where the corners call for ", " found, wanted ")
                 ),
-                None => format!("refused: {e} | | | {seconds:.1} s"),
+                None => format!("| refused: {e} | | | {seconds:.1} s"),
             },
         };
         println!("| {name} | {} | {centre} | {row} |", inside.loops.len());
