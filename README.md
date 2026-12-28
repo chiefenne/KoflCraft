@@ -194,12 +194,13 @@ combination matrices) is in the
   block --plan` proposes the blocks of ducts, closed coils, parts of
   revolution and their sectors, stepped chambers and vaned wheel passages;
   you look at the picture and confirm ([recipes](docs/recipes/block.md)).
-- **2D parts (step 1 of four, partial).** A thin part that is one section
-  of a constant thickness, as STEP or STL, is found and meshed in 2D by
-  `kofl mesh`: triangles with quad layers at the walls (kept in narrow
-  gaps, fans at sharp corners), names proposed for inlet, outlet, walls and
-  vanes, layers by y+, zones, pushed through the thickness for FoehnCraft
-  ([recipes](docs/recipes/2d.md)).
+- **2D parts (step 1 of four and the first part of step 2, partial).** A
+  thin part that is one section of a constant thickness, as STEP or STL,
+  is found and meshed in 2D by `kofl mesh`: triangles with quad layers at
+  the walls (kept in narrow gaps, fans at sharp corners), or quads only
+  with `--cells quads` (free quads; blocks are the next part), names
+  proposed for inlet, outlet, walls and vanes, layers by y+, zones, pushed
+  through the thickness for FoehnCraft ([recipes](docs/recipes/2d.md)).
 - **Porous structures (partial).** TPMS lattices and honeycombs, graded
   across the part and joined into a housing as one closed solid
   ([docs/porous.md](docs/porous.md)).

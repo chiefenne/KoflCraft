@@ -29,10 +29,24 @@ pub enum Dimension {
     Three,
 }
 
+/// `mesh2d.cells`: the cells of the section.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum Cells {
+    /// Triangles, with quad layers at the walls (the default).
+    #[default]
+    Triangles,
+    /// Quads only (PL-17): quad layers at the walls, quads in the rest.
+    Quads,
+}
+
 /// The object `mesh2d` of the settings.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct Mesh2dSettings {
+    /// `triangles` (the default) or `quads`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<Cells>,
     /// The layers of single boundaries, by name; they replace `layers`
     /// there. `count: 0` grows none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -171,6 +185,7 @@ pub struct ExtrudeSettings {
 #[derive(Clone, Debug)]
 pub struct Plan {
     pub level: Level,
+    pub cells: Cells,
     pub size: SizeOptions,
     /// The layers of each boundary of the section.
     pub layers: Vec<Option<LayerSpec>>,
@@ -667,6 +682,7 @@ pub fn plan(
     );
     Ok(Plan {
         level,
+        cells: m.cells.unwrap_or_default(),
         size,
         layers,
         fan_above: fan_above.to_radians(),

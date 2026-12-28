@@ -23,7 +23,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl diag codes
   kofl info
   kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json|PART.section.json NEW_OUTPUT_DIR
-            [--settings FILE] [--patches FILE] [--dimension 2d|3d]
+            [--settings FILE] [--patches FILE] [--dimension 2d|3d] [--cells triangles|quads]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--units mm|cm|m|in] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
             [--resolution coarse|normal|fine] [--space NAME] [--plan] [--confirm]
@@ -91,6 +91,8 @@ triangles with quad layers at its walls, pushed through the thickness
 (one layer of cells with a symmetry plane on either side unless
 mesh2d.extrude says otherwise). The answer says so; `--dimension 3d`
 meshes the part in 3D, `--dimension 2d` the section of a thicker part.
+`--cells quads` makes quads only in a 2D part: quad layers at the walls
+and free quads in the rest, hexahedra over the thickness.
 The names of the boundaries are proposed (inlet, outlet, walls, vane_1
 ...); `kofl section propose` writes them as a section file with a
 picture to look at first, `kofl section set` renames them, sets roles
@@ -765,6 +767,7 @@ fn mesh_input(
                     "--units" => ("units", json!(value)),
                     "--handoff" => ("handoff", json!(value)),
                     "--dimension" => ("dimension", json!(value)),
+                    "--cells" => ("cells", json!(value)),
                     _ => return Err(usage()),
                 };
                 (key, value, tail)

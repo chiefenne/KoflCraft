@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use mesh_engine::mesh2d::edit::{self, Change};
-use mesh_engine::mesh2d::settings::{Dimension, Plan, Sides};
+use mesh_engine::mesh2d::settings::{Cells, Dimension, Plan, Sides};
 use mesh_engine::mesh2d::{self, Part, SECTION_FORMAT, Section, build};
 use mesh_engine::settings::{self, MeshSettings};
 use mesh_engine::{Units, step_input, surface};
@@ -63,6 +63,9 @@ fn settings_of(i: &BuildInput, ctx: &Context) -> Result<MeshSettings, Diagnostic
     }
     if i.dimension.is_some() {
         s.dimension = i.dimension;
+    }
+    if i.cells.is_some() {
+        s.mesh2d.cells = i.cells;
     }
     Ok(s)
 }
@@ -144,6 +147,21 @@ fn round(x: f64) -> f64 {
 /// Whether the call is a 2D build, and if so everything it needs. `None`:
 /// the 3D meshers take it.
 pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d>, Diagnostic> {
+    let found = prepare_2d(i, ctx)?;
+    if found.is_none() && i.cells.is_some() {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            format!(
+                "--cells chooses the cells of a 2D part, and {} is meshed in 3D (--dimension 2d meshes the section of a part that has one)",
+                i.geometry
+            ),
+        )
+        .with_path(&i.geometry));
+    }
+    Ok(found)
+}
+
+fn prepare_2d(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d>, Diagnostic> {
     let is_json = has_extension(&i.geometry, "json");
     let given: Option<Section> = if is_json {
         let value: Value = json_file(ctx, &i.geometry)?;
@@ -163,7 +181,15 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d
     }
     let s = settings_of(i, ctx)?;
     let asked = s.dimension;
-    let keys_2d = s.mesh2d != MeshSettings::default().mesh2d;
+    // the keys of the 2D mesher in the settings; the flag --cells alone
+    // is answered by `prepare`
+    let keys_2d = {
+        let mut m = s.mesh2d.clone();
+        if i.cells.is_some() {
+            m.cells = None;
+        }
+        m != MeshSettings::default().mesh2d
+    };
     // what speaks for 3D in the call itself
     let call_3d = [
         (i.patches.is_some(), "--patches"),
@@ -331,6 +357,7 @@ fn written(p: &Prepared2d) -> MeshSettings {
     s.size.level = Some(plan.level);
     s.size.max = Some(plan.size.max);
     s.size.min = Some(plan.size.min);
+    s.mesh2d.cells = Some(plan.cells);
     s.mesh2d.cells_per_circle = Some(plan.size.per_circle);
     s.mesh2d.cells_across_gap = Some(plan.size.across_gap);
     s.mesh2d.growth = Some(plan.size.growth);
@@ -401,8 +428,25 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
     } else {
         String::new()
     };
+    let (made_as, cells_note) = match p.plan.cells {
+        Cells::Triangles => (
+            "triangles with quad layers at the walls, pushed through the thickness (prisms and hexahedra)",
+            " --cells quads makes quads only.".to_owned(),
+        ),
+        Cells::Quads => {
+            let irregular = &made.report["quads"]["irregular_nodes"];
+            (
+                "quads only: quad layers at the walls and free quads in the rest, pushed through the thickness (hexahedra)",
+                format!(
+                    " The inside is filled with free quads: at {} inner nodes not four cells meet (a blocked mesh of this section needs {} such nodes at least).",
+                    irregular["total"].as_u64().unwrap_or(0),
+                    irregular["fewest_possible"].as_u64().unwrap_or(0)
+                ),
+            )
+        }
+    };
     let next = format!(
-        "Open {to}/mesh.svg to see the mesh, or {to}/{} in MurmelCraft; hand it to FoehnCraft. {names_note} {sides}{quality_note} To change the mesh, edit {to}/settings.json and run kofl mesh again with --settings.",
+        "Open {to}/mesh.svg to see the mesh, or {to}/{} in MurmelCraft; hand it to FoehnCraft. {names_note} {sides}{quality_note}{cells_note} To change the mesh, edit {to}/settings.json and run kofl mesh again with --settings.",
         out.handoff.file_name()
     );
     Ok(json!({
@@ -410,7 +454,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         "output": i.output,
         "mesher": {
             "default": "2d",
-            "made": "triangles with quad layers at the walls, pushed through the thickness (prisms and hexahedra)",
+            "made": made_as,
             "why": p.why,
         },
         "patches": p.names_from,

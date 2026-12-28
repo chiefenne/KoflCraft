@@ -87,6 +87,10 @@ pub struct BuildInput {
     /// Overrides `dimension` of the settings: `2d` or `3d` (PL-04).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimension: Option<mesh_engine::mesh2d::settings::Dimension>,
+    /// Overrides `mesh2d.cells` of the settings: `triangles` or `quads`
+    /// (PL-17). Of a 2D part only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cells: Option<mesh_engine::mesh2d::settings::Cells>,
 }
 
 /// What a build runs on.

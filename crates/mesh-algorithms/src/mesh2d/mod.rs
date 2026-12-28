@@ -21,14 +21,21 @@
 //!    size asked (Rebay 1993), and smoothed.
 //! 5. [`quality`]: the measures of the report.
 //!
+//! All quads without blocks are made from the same steps ([`quads`]): the
+//! mesh is built at twice the size, its triangles are joined in pairs, and
+//! every cell is split once; [`relax`] then smooths the inside without
+//! folding a cell.
+//!
 //! Methods and sources: `research/mesher-2d.md`.
 
 pub mod curve;
 pub mod fill;
 pub mod layers;
 pub mod outline;
+pub mod quads;
 pub mod quality;
 pub mod recognise;
+pub mod relax;
 pub mod size;
 pub mod svg;
 pub mod tree;
@@ -153,7 +160,7 @@ impl LayerSpec {
 pub enum CellKind {
     /// A quad or, at the tip of a fan, a triangle of a wall layer.
     Layer,
-    /// A triangle of the inside.
+    /// A triangle of the inside or, in an all-quad mesh, a quad of it.
     Fill,
 }
 
@@ -215,7 +222,25 @@ pub enum Placement {
 /// specification, triangles in the rest.
 pub fn mesh(outline: &Outline, options: &Options) -> Result<Mesh2, Refusal> {
     let prepared = outline::prepare(outline)?;
-    let mut sources = layers::corner_sizes(&prepared, options);
+    let firsts: Vec<Option<f64>> = options.layers.iter().map(|s| s.map(|s| s.first)).collect();
+    let (layered, inside) = rings(&prepared, options, &firsts, 1.0, layers::FAN)?;
+    fill::fill(layered, &inside, options)
+}
+
+/// The layers of an outline and the size field of what they leave.
+///
+/// `firsts` is the height of the first layer of each boundary and
+/// `longest` a factor on the wall edge it allows on a curved wall; the
+/// all-quad mesh builds its layers two at a time and splits them, so its
+/// wall edges may be twice as long here.
+pub(crate) fn rings(
+    prepared: &outline::Prepared,
+    options: &Options,
+    firsts: &[Option<f64>],
+    longest: f64,
+    fan: layers::Fan,
+) -> Result<(layers::Layered, size::SizeField), Refusal> {
+    let mut sources = layers::corner_sizes(prepared, options);
     // A curved wall under thin layers gets short edges. A wall cell is
     // straight where the wall is bent; when its edge cuts the bend by more
     // than a quarter of the first layer's height, the line between the
@@ -223,15 +248,17 @@ pub fn mesh(outline: &Outline, options: &Options) -> Result<Mesh2, Refusal> {
     // face between them, and a flow solver extrapolates across the layer
     // there. An edge of length L on a radius R cuts L L / (8 R).
     for s in &prepared.samples {
-        let boundary = outline.loops[s.loop_index].edges[s.edge].boundary;
-        if let Some(Some(spec)) = options.layers.get(boundary)
+        let boundary = prepared.loops[s.loop_index].edges[s.edge].boundary;
+        let layered = matches!(options.layers.get(boundary), Some(Some(_)));
+        if let Some(Some(first)) = firsts.get(boundary)
+            && layered
             && s.curvature != 0.0
         {
-            sources.push((s.point, (2.0 * spec.first / s.curvature.abs()).sqrt()));
+            sources.push((s.point, longest * (2.0 * first / s.curvature.abs()).sqrt()));
         }
     }
-    let field = size::SizeField::new(&prepared, &options.size, &sources);
-    let layered = layers::build(&prepared, &field, options)?;
+    let field = size::SizeField::new(prepared, &options.size, &sources);
+    let layered = layers::build_with(prepared, &field, options, fan)?;
     // the triangles follow the edges they start from
     let mut front = Vec::new();
     for ring in &layered.core {
@@ -246,5 +273,5 @@ pub fn mesh(outline: &Outline, options: &Options) -> Result<Mesh2, Refusal> {
         }
     }
     let inside = size::SizeField::inside(&front, &options.size);
-    fill::fill(layered, &inside, options)
+    Ok((layered, inside))
 }

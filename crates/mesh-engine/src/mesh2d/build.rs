@@ -1,7 +1,9 @@
 //! The 2D mesh of a section, extruded (PL-09 to PL-15, PL-34 to PL-40).
 //!
 //! The section is meshed in its plane and in its own unit: quad layers at
-//! the walls, triangles in the rest (`mesh_algorithms::mesh2d`). Pushed
+//! the walls, and triangles in the rest (`mesh_algorithms::mesh2d`) or,
+//! when `mesh2d.cells` asks for quads, quads only
+//! (`mesh_algorithms::mesh2d::quads`). Pushed
 //! through the thickness, a triangle becomes a prism and a quad a
 //! hexahedron; the boundaries of the section become the patches of the
 //! mesh, and its two sides the patches `front` (the plane of the section)
@@ -10,19 +12,29 @@
 use std::collections::HashMap;
 
 use mesh_algorithms::mesh2d::quality::{self, Grades, Quality};
-use mesh_algorithms::mesh2d::{Edge, Loop, Mesh2, Options, Outline, P2};
+use mesh_algorithms::mesh2d::{Edge, Loop, Mesh2, Options, Outline, P2, quads};
 use mesh_core::geometry::Vec3;
 use mesh_core::units::Units;
 use mesh_io::handoff::{CellFaces, HandoffMesh, Patch, patches_from_names};
 use serde_json::{Value, json};
 
-use super::settings::{Plan, Sides};
+use super::settings::{Cells, Plan, Sides};
 use super::{Section, invalid};
 use crate::patches::PatchRole;
 use crate::{EngineError, ErrorCode};
 
 /// The name of the method in the mesh's evidence.
 pub const MESH2D_ALGORITHM: &str = "mesh2d_layers_frontal_delaunay_v1";
+/// The same for quads only, the inside filled with free quads.
+pub const MESH2D_QUADS_ALGORITHM: &str = "mesh2d_layers_free_quads_v1";
+
+/// The name of the method a plan asks for.
+pub fn algorithm(plan: &Plan) -> &'static str {
+    match plan.cells {
+        Cells::Triangles => MESH2D_ALGORITHM,
+        Cells::Quads => MESH2D_QUADS_ALGORITHM,
+    }
+}
 
 /// Smoothing passes over the triangles; more change nothing.
 const SMOOTHING: usize = 3;
@@ -50,6 +62,16 @@ pub fn outline(section: &Section) -> Result<Outline, EngineError> {
 /// The 2D mesh of a section. A place where no valid mesh can be built is
 /// an error that names it (PL-06); a folded cell never leaves here.
 pub fn mesh(section: &Section, plan: &Plan) -> Result<(Mesh2, Quality), EngineError> {
+    let (mesh, measured, _) = mesh_reported(section, plan)?;
+    Ok((mesh, measured))
+}
+
+/// [`mesh`], and what the quads were made of when the plan asks for quads
+/// only.
+pub fn mesh_reported(
+    section: &Section,
+    plan: &Plan,
+) -> Result<(Mesh2, Quality, Option<quads::Report>), EngineError> {
     let options = Options {
         size: plan.size.clone(),
         layers: plan.layers.clone(),
@@ -63,7 +85,29 @@ pub fn mesh(section: &Section, plan: &Plan) -> Result<(Mesh2, Quality), EngineEr
             format!("the 2D mesh was not built: {r}"),
         )
     };
-    let mesh = mesh_algorithms::mesh2d::mesh(&outline(section)?, &options).map_err(refused)?;
+    let outline = outline(section)?;
+    let (mesh, made) = match plan.cells {
+        Cells::Triangles => (
+            mesh_algorithms::mesh2d::mesh(&outline, &options).map_err(refused)?,
+            None,
+        ),
+        Cells::Quads => {
+            let (mesh, made) = quads::mesh(&outline, &options).map_err(refused)?;
+            if let Some(cell) = mesh.cells.iter().find(|c| c.len() != 4) {
+                let at = cell.first().map_or([0.0, 0.0], |&v| mesh.nodes[v]);
+                return Err(EngineError::new(
+                    ErrorCode::ValidationFailed,
+                    format!(
+                        "the mesh of quads has a cell with {} corners at x {:.6}, y {:.6}; no mesh is written",
+                        cell.len(),
+                        at[0],
+                        at[1]
+                    ),
+                ));
+            }
+            (mesh, Some(made))
+        }
+    };
     quality::check(&mesh).map_err(refused)?;
     let measured = quality::measure(&mesh);
     if measured.quad.folded + measured.triangle.folded > 0 {
@@ -83,7 +127,7 @@ pub fn mesh(section: &Section, plan: &Plan) -> Result<(Mesh2, Quality), EngineEr
             ),
         ));
     }
-    Ok((mesh, measured))
+    Ok((mesh, measured, made))
 }
 
 /// The 2D mesh pushed through the thickness, in the unit of the section:
@@ -174,13 +218,32 @@ fn grades(g: &Grades) -> Value {
 }
 
 /// The report of a 2D mesh: lengths in the unit of the section.
-pub fn report(section: &Section, plan: &Plan, mesh: &Mesh2, q: &Quality, cells: usize) -> Value {
+pub fn report(
+    section: &Section,
+    plan: &Plan,
+    mesh: &Mesh2,
+    q: &Quality,
+    cells: usize,
+    made: Option<&quads::Report>,
+) -> Value {
     let curves = section.curves().unwrap_or_default();
+    // the layers as they were built
+    let changed =
+        |boundary: usize| made.and_then(|m| m.layers.iter().find(|c| c.boundary == boundary));
     let boundaries: Vec<Value> = section
         .boundaries
         .iter()
         .zip(&plan.layers)
-        .map(|(b, layers)| {
+        .enumerate()
+        .map(|(index, (b, layers))| {
+            let asked = changed(index).map(|c| {
+                json!({
+                    "count": c.asked.count,
+                    "growth": c.asked.growth,
+                    "height": c.asked.total(),
+                })
+            });
+            let layers = changed(index).map(|c| c.built).or(*layers);
             let length: f64 = b
                 .edges
                 .iter()
@@ -193,12 +256,18 @@ pub fn report(section: &Section, plan: &Plan, mesh: &Mesh2, q: &Quality, cells: 
                 "moving": b.moving,
                 "edges": b.edges.len(),
                 "length": length,
-                "layers": layers.as_ref().map(|l| json!({
-                    "count": l.count,
-                    "first_height": l.first,
-                    "growth": l.growth,
-                    "height": l.total(),
-                })),
+                "layers": layers.as_ref().map(|l| {
+                    let mut value = json!({
+                        "count": l.count,
+                        "first_height": l.first,
+                        "growth": l.growth,
+                        "height": l.total(),
+                    });
+                    if let Some(asked) = &asked {
+                        value["asked"] = asked.clone();
+                    }
+                    value
+                }),
                 "why": b.why,
             })
         })
@@ -244,10 +313,61 @@ pub fn report(section: &Section, plan: &Plan, mesh: &Mesh2, q: &Quality, cells: 
             squeezed.len()
         ));
     }
+    if let Some(made) = made {
+        // one note for all boundaries with the same change
+        let mut changes: Vec<(&quads::LayerChange, Vec<String>)> = Vec::new();
+        for c in &made.layers {
+            let who = name(c.boundary).unwrap_or_default();
+            match changes
+                .iter_mut()
+                .find(|(other, _)| other.asked == c.asked && other.built == c.built)
+            {
+                Some((_, names)) => names.push(who),
+                None => changes.push((c, vec![who])),
+            }
+        }
+        for (c, names) in changes {
+            notes.push(format!(
+                "{}: {} layers at a growth of {:.4} in place of {} at {}: quads are built two layers at a time, so an odd count gets one layer more, at the same first height{}",
+                names.join(", "),
+                c.built.count,
+                c.built.growth,
+                c.asked.count,
+                c.asked.growth,
+                if (c.built.total() - c.asked.total()).abs() <= 1e-9 * c.asked.total() {
+                    " and the same thickness"
+                } else {
+                    ""
+                }
+            ));
+        }
+    }
+    let quads = made.map(|m| {
+        json!({
+            "method": "free quads",
+            "triangle_pairs": m.pairs,
+            "single_triangles": m.singles,
+            "irregular_nodes": {
+                "total": m.irregular.total(),
+                "three_cells": m.irregular.three,
+                "five_cells": m.irregular.five,
+                "other": m.irregular.other,
+                "fewest_possible": m.least_irregular,
+            },
+            "smoothing": {
+                "steps": m.smoothing.iterations,
+                "kept": m.smoothing.kept,
+                "least_before": m.smoothing.least_before,
+                "least_after": m.smoothing.least_after,
+            },
+        })
+    });
     let layers = plan.levels.len() - 1;
     json!({
         "mesher": "2d",
-        "algorithm": MESH2D_ALGORITHM,
+        "algorithm": algorithm(plan),
+        "cells": plan.cells,
+        "quads": quads,
         "units": section.units.name(),
         "section": {
             "source": section.source,
@@ -325,7 +445,7 @@ pub struct Output<'a> {
 /// (`section.json`) and the picture `mesh.svg`.
 pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Written, EngineError> {
     section.check()?;
-    let (flat, q) = mesh(section, plan)?;
+    let (flat, q, made) = mesh_reported(section, plan)?;
     let mut solid = extrude(section, plan, &flat)?;
     let inverted = solid.inverted_faces();
     if inverted > 0 {
@@ -337,7 +457,7 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
         ));
     }
     let cells = solid.cell_zone.len();
-    let report = report(section, plan, &flat, &q, cells);
+    let report = report(section, plan, &flat, &q, cells, made.as_ref());
     if section.units != Units::Metres {
         solid.scale(section.units.metres());
     }
@@ -351,7 +471,8 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
         .dir
         .bundle(out.name)
         .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
-    let algorithm = [("koflcraft_algorithm", MESH2D_ALGORITHM.to_string())];
+    let method = algorithm(plan);
+    let algorithm = [("koflcraft_algorithm", method.to_string())];
     if out.paraview {
         bundle
             .stream("volume.vtu", |w| {
@@ -380,7 +501,7 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
             out.handoff.write(&solid, &algorithm, w)
         })
         .map_err(fail)?;
-    let evidence = crate::handoff::evidence(&solid, MESH2D_ALGORITHM, bundle.files())?;
+    let evidence = crate::handoff::evidence(&solid, method, bundle.files())?;
     bundle
         .stream(crate::handoff::MESH_EVIDENCE, |w| w.write_all(&evidence))
         .map_err(fail)?;

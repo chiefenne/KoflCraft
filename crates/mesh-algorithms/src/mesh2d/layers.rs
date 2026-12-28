@@ -57,11 +57,28 @@ pub struct Corner {
     pub fan_sectors: usize,
 }
 
+/// Where a boundary edge of the mesh lies on its curve: the loop and the
+/// edge of the prepared outline, and the parameters of its two nodes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Piece {
+    pub loop_index: usize,
+    pub edge: usize,
+    pub t: [f64; 2],
+}
+
 /// The outline with its layers, ready for the triangles.
 pub struct Layered {
     pub nodes: Vec<P2>,
     pub cells: Vec<Vec<usize>>,
     pub boundary: Vec<BoundaryEdge>,
+    /// Where each boundary edge lies on its curve, in the order of
+    /// `boundary`.
+    pub pieces: Vec<Piece>,
+    /// Per node: the growth of the stack it belongs to when it is a layer
+    /// node above its wall, 0 for every other node. A node that is put on
+    /// a column between two layers needs it (the all-quad mesh splits
+    /// every cell once).
+    pub growth: Vec<f64>,
     /// The loops around what is left, the material on the left.
     pub core: Vec<Vec<usize>>,
     pub squeezed: Vec<Squeezed>,
@@ -426,10 +443,38 @@ pub fn corner_sizes(prepared: &Prepared, options: &Options) -> Vec<(P2, f64)> {
     out
 }
 
+/// How a fan at a sharp convex corner is divided.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Fan {
+    /// The sectors are as wide at the top as the size asked there,
+    /// between these two angles (radians).
+    pub sector: [f64; 2],
+    /// No sector is narrower than `sector[0]`: the count is rounded down
+    /// where it would be. A fan has two sectors at least.
+    pub keep_narrowest: bool,
+}
+
+/// The fan of the mesh of triangles and quad layers: sectors of 10° to
+/// 30°.
+pub const FAN: Fan = Fan {
+    sector: [0.174_532_925_199_432_95, 0.523_598_775_598_298_8],
+    keep_narrowest: false,
+};
+
 pub fn build(
     prepared: &Prepared,
     field: &SizeField,
     options: &Options,
+) -> Result<Layered, Refusal> {
+    build_with(prepared, field, options, FAN)
+}
+
+/// [`build`] with the fans divided as `fan` says.
+pub fn build_with(
+    prepared: &Prepared,
+    field: &SizeField,
+    options: &Options,
+    fan: Fan,
 ) -> Result<Layered, Refusal> {
     let spec_of = |boundary: usize| -> Option<LayerSpec> {
         options
@@ -578,8 +623,11 @@ pub fn build(
                         // a fan: its sectors as wide at the top as the
                         // size asked there, between 10° and 30°
                         let across = field.at(base) / spec.total() + field.rate;
-                        let step = across.clamp(10f64.to_radians(), 30f64.to_radians());
-                        let sectors = ((-turn / step).ceil() as usize).max(2);
+                        let step = across.clamp(fan.sector[0], fan.sector[1]);
+                        let mut sectors = ((-turn / step).ceil() as usize).max(2);
+                        if fan.keep_narrowest && -turn / (sectors as f64) < fan.sector[0] {
+                            sectors = ((-turn / fan.sector[0]).floor() as usize).max(2);
+                        }
                         for i in 0..=sectors {
                             let dir = turned(left(t_in), turn * i as f64 / sectors as f64);
                             columns.push(column(Path::Straight { dir, stretch: 1.0 }, spec, i > 0));
@@ -812,8 +860,10 @@ pub fn build(
 
     // the nodes and cells of the layers
     let mut nodes: Vec<P2> = Vec::new();
+    let mut growth: Vec<f64> = Vec::new();
     let mut cells: Vec<Vec<usize>> = Vec::new();
     let mut boundary: Vec<BoundaryEdge> = Vec::new();
+    let mut pieces: Vec<Piece> = Vec::new();
     let mut squeezed = Vec::new();
     // the stack on an edge without layers, at its start and at its end:
     // its top node and the parameter of the edge there
@@ -837,10 +887,12 @@ pub fn build(
             } else {
                 column.push(nodes.len());
                 nodes.push(c.base);
+                growth.push(0.0);
             }
             for k in 1..=count {
                 column.push(nodes.len());
                 nodes.push(c.point(k, 1.0, loops, li));
+                growth.push(c.spec.growth);
             }
             ids.push(column);
         }
@@ -857,10 +909,21 @@ pub fn build(
             }
             if !shared {
                 // the wall piece lies on the edge of its first column
-                let on = chain.columns[i].boundary;
+                let (from, to) = (&chain.columns[i], &chain.columns[j]);
                 boundary.push(BoundaryEdge {
                     nodes: [ids[i][0], ids[j][0]],
-                    boundary: on,
+                    boundary: from.boundary,
+                });
+                // the next column stands on this edge, or at its end
+                let end = if to.edge == from.edge && to.t > from.t {
+                    to.t
+                } else {
+                    1.0
+                };
+                pieces.push(Piece {
+                    loop_index: li,
+                    edge: from.edge,
+                    t: [from.t, end],
                 });
             }
         }
@@ -874,15 +937,25 @@ pub fn build(
                 let on = loops[li].edges[edge].boundary;
                 let reach = (stretch * c.height(count, 1.0) / loops[li].edges[edge].curve.length())
                     .min(1.0);
+                let length = loops[li].edges[edge].curve.length();
+                let at = |k: usize| {
+                    let t = (stretch * c.height(k, 1.0) / length).min(1.0);
+                    if from_start { t } else { 1.0 - t }
+                };
                 for k in 0..count {
-                    let pair = if from_start {
-                        [ids[i][k], ids[i][k + 1]]
+                    let (pair, t) = if from_start {
+                        ([ids[i][k], ids[i][k + 1]], [at(k), at(k + 1)])
                     } else {
-                        [ids[i][k + 1], ids[i][k]]
+                        ([ids[i][k + 1], ids[i][k]], [at(k + 1), at(k)])
                     };
                     boundary.push(BoundaryEdge {
                         nodes: pair,
                         boundary: on,
+                    });
+                    pieces.push(Piece {
+                        loop_index: li,
+                        edge,
+                        t,
                     });
                 }
                 if from_start {
@@ -1039,6 +1112,11 @@ pub fn build(
                     nodes: [before, id],
                     boundary: on,
                 });
+                pieces.push(Piece {
+                    loop_index: li,
+                    edge: e,
+                    t: [ts[k - 1], t],
+                });
                 ring.push(id);
                 before = id;
             }
@@ -1053,10 +1131,13 @@ pub fn build(
         }
         core.push(ring);
     }
+    growth.resize(nodes.len(), 0.0);
     Ok(Layered {
         nodes,
         cells,
         boundary,
+        pieces,
+        growth,
         core,
         squeezed,
         corners,

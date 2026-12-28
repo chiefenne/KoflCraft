@@ -298,6 +298,7 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
         core,
         squeezed,
         corners,
+        ..
     } = layered;
     let mut kinds = vec![CellKind::Layer; cells.len()];
     let mut min = [f64::INFINITY; 2];
