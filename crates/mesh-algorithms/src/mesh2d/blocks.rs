@@ -722,20 +722,22 @@ impl Layout {
     /// The number of blocks: two for an along stretch, three for an across
     /// stretch, one where that starts at a sharp corner.
     pub fn blocks(&self) -> usize {
-        self.stretches
-            .iter()
-            .map(|s| match s.kind {
-                Kind::Along => 2,
-                Kind::Stem { .. } => 0,
-                Kind::Across { .. } => {
-                    if s.levels[0] == [0, 0] || s.levels[1] == [0, 0] {
-                        1
-                    } else {
-                        3
-                    }
+        self.stretches.iter().map(Self::blocks_of).sum()
+    }
+
+    /// The number of blocks of one stretch.
+    pub fn blocks_of(stretch: &Stretch) -> usize {
+        match stretch.kind {
+            Kind::Along => 2,
+            Kind::Stem { .. } => 0,
+            Kind::Across { .. } => {
+                if stretch.levels[0] == [0, 0] || stretch.levels[1] == [0, 0] {
+                    1
+                } else {
+                    3
                 }
-            })
-            .sum()
+            }
+        }
     }
 
     /// A picture of the blocks: the boundary, the centre lines, and the
@@ -1554,11 +1556,60 @@ impl Builder<'_> {
     }
 }
 
+/// A place that [`Layout::grid_where_possible`] leaves without blocks.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Left {
+    /// The stretch that has no blocks; none for a place that no stretch
+    /// covers.
+    pub stretch: Option<usize>,
+    pub why: Refusal,
+}
+
 impl Layout {
     /// The quad mesh of the blocks, before any smoothing: the nodes on the
     /// boundary and on the radii at the ends of the stretches are shared,
-    /// the inside of every block is interpolated from its sides.
+    /// the inside of every block is interpolated from its sides. Refused
+    /// as a whole when one stretch cannot be built.
     pub fn grid(&self, size: &dyn Fn(P2) -> f64) -> Result<Grid, Refusal> {
+        let (grid, left) = self.grid_where_possible(size);
+        match left.into_iter().next() {
+            Some(first) => Err(first.why),
+            None => Ok(grid),
+        }
+    }
+
+    /// The stretches that lie against the line of a stem: those with an
+    /// end at the junction the stem runs to.
+    fn beside_stem(&self, stem: usize) -> Vec<usize> {
+        let stretch = &self.stretches[stem];
+        let Kind::Stem { up } = stretch.kind else {
+            return Vec::new();
+        };
+        let Tip::Junction(vertex) = self.axis.branches[stretch.branch].tips[usize::from(up)] else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for (index, other) in self.stretches.iter().enumerate() {
+            if index == stem {
+                continue;
+            }
+            let branch = &self.axis.branches[other.branch];
+            let last = branch.stations.len() - 1;
+            let at_junction = (other.from == 0 && branch.tips[0] == Tip::Junction(vertex))
+                || (other.to == last && branch.tips[1] == Tip::Junction(vertex));
+            if at_junction {
+                out.push(index);
+            }
+        }
+        out
+    }
+
+    /// The grid of [`Layout::grid`] with every stretch that can be built,
+    /// and what is left without blocks: a stretch that cannot be built,
+    /// the stretches that lie against a stem that cannot be built, and a
+    /// rounded end. The blocks beside such a place end at their own sides;
+    /// what lies between them is for another mesher to fill.
+    pub fn grid_where_possible(&self, size: &dyn Fn(P2) -> f64) -> (Grid, Vec<Left>) {
         let mut builder = Builder {
             layout: self,
             size,
@@ -1572,20 +1623,48 @@ impl Layout {
             radii: HashMap::new(),
             current: 0,
         };
+        let mut left: Vec<Left> = Vec::new();
         for branch in &self.axis.branches {
             if let Some(Tip::Round(v)) = branch.tips.iter().find(|tip| matches!(tip, Tip::Round(_)))
             {
-                return Err(Refusal::new(
-                    "a rounded end of the region has no blocks yet",
-                    Some(self.axis.vertices[*v].centre),
-                ));
+                left.push(Left {
+                    stretch: None,
+                    why: Refusal::new(
+                        "a rounded end of the region has no blocks yet",
+                        Some(self.axis.vertices[*v].centre),
+                    ),
+                });
             }
         }
+        let mut skip = vec![false; self.stretches.len()];
         // the stems first: the blocks beside them lie against their lines
         for stems in [true, false] {
             for (index, stretch) in self.stretches.iter().enumerate() {
-                if matches!(stretch.kind, Kind::Stem { .. }) == stems {
-                    builder.stretch(index)?;
+                if matches!(stretch.kind, Kind::Stem { .. }) != stems || skip[index] {
+                    continue;
+                }
+                let built = builder.cells.len();
+                let Err(why) = builder.stretch(index) else {
+                    continue;
+                };
+                builder.cells.truncate(built);
+                builder.stretch.truncate(built);
+                skip[index] = true;
+                let at = why.at;
+                left.push(Left {
+                    stretch: Some(index),
+                    why,
+                });
+                for other in self.beside_stem(index) {
+                    if !std::mem::replace(&mut skip[other], true) {
+                        left.push(Left {
+                            stretch: Some(other),
+                            why: Refusal::new(
+                                "the blocks lie against a stem that cannot be built",
+                                at,
+                            ),
+                        });
+                    }
                 }
             }
         }
@@ -1596,12 +1675,17 @@ impl Layout {
         for (new, &old) in order.iter().enumerate() {
             new_of[old] = new;
         }
-        Ok(Grid {
+        let mut grid = Grid {
             nodes: order.iter().map(|&v| builder.nodes[v]).collect(),
             cells: builder.cells.iter().map(|c| c.map(|v| new_of[v])).collect(),
             free_from: builder.held.iter().filter(|&&h| h).count(),
             stretch: builder.stretch,
-        })
+        };
+        if left.iter().any(|l| l.stretch.is_some()) {
+            // the nodes of what was not built
+            grid.without(&skip);
+        }
+        (grid, left)
     }
 
     /// The area of the region.
@@ -1644,6 +1728,44 @@ impl Layout {
 }
 
 impl Grid {
+    /// Take out the cells of the stretches marked in `out`, and the nodes
+    /// that no cell is left at. The order of the nodes stays.
+    pub fn without(&mut self, out: &[bool]) {
+        let mut cells = Vec::with_capacity(self.cells.len());
+        let mut stretch = Vec::with_capacity(self.cells.len());
+        for (cell, &of) in self.cells.iter().zip(&self.stretch) {
+            if !out.get(of).copied().unwrap_or(false) {
+                cells.push(*cell);
+                stretch.push(of);
+            }
+        }
+        let mut used = vec![false; self.nodes.len()];
+        for cell in &cells {
+            for &v in cell {
+                used[v] = true;
+            }
+        }
+        let mut new_of = vec![usize::MAX; self.nodes.len()];
+        let mut nodes = Vec::with_capacity(self.nodes.len());
+        let mut free_from = 0;
+        for (v, &p) in self.nodes.iter().enumerate() {
+            if used[v] {
+                new_of[v] = nodes.len();
+                nodes.push(p);
+                if v < self.free_from {
+                    free_from += 1;
+                }
+            }
+        }
+        for cell in &mut cells {
+            *cell = cell.map(|v| new_of[v]);
+        }
+        self.nodes = nodes;
+        self.cells = cells;
+        self.stretch = stretch;
+        self.free_from = free_from;
+    }
+
     /// The area the cells cover.
     pub fn area(&self) -> f64 {
         self.cells

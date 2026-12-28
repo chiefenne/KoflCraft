@@ -45,8 +45,8 @@ pub enum Cells {
 #[serde(rename_all = "snake_case")]
 pub enum Quads {
     /// In blocks along the centre lines of the inside (PL-19); free
-    /// quads where the blocks cannot be made or miss the quality limit
-    /// (PL-17). The default.
+    /// quads only in the places where a block cannot be made or misses
+    /// the quality limit (PL-17). The default.
     #[default]
     Blocks,
     /// Free quads, without trying blocks.

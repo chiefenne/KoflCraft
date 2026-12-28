@@ -439,7 +439,26 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             let irregular = &quads["irregular_nodes"];
             let total = irregular["total"].as_u64().unwrap_or(0);
             let fewest = irregular["fewest_possible"].as_u64().unwrap_or(0);
-            if quads["method"] == "blocks" {
+            if quads["method"] == "blocks and free quads" {
+                let free = &quads["free_quads"];
+                let places = free["regions"].as_array().map_or(0, Vec::len);
+                (
+                    "quads only: quad layers at the walls, blocks along the centre lines of the rest and free quads where the blocks fail, pushed through the thickness (hexahedra)",
+                    format!(
+                        " The inside is meshed in {} blocks; {} free quads, {:.1} % of the area, tinted in {to}/mesh.svg: {}. At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
+                        quads["blocks"]["count"].as_u64().unwrap_or(0),
+                        if places == 1 {
+                            "1 place has".to_owned()
+                        } else {
+                            format!("{places} places have")
+                        },
+                        100.0 * free["share_of_area"].as_f64().unwrap_or(0.0),
+                        free["regions"][0]["why"]
+                            .as_str()
+                            .unwrap_or("see quads.free_quads in report.json")
+                    ),
+                )
+            } else if quads["method"] == "blocks" {
                 (
                     "quads only: quad layers at the walls and blocks along the centre lines of the rest, pushed through the thickness (hexahedra)",
                     format!(

@@ -99,8 +99,34 @@ pub struct Report {
     /// The blocks of the inside, when it was meshed in blocks
     /// ([`super::block_quads`]).
     pub blocks: Option<Blocks>,
-    /// Why the inside has free quads though blocks were asked for.
+    /// The regions of the inside that have free quads in a mesh of
+    /// blocks, the largest first.
+    pub regions: Vec<Region>,
+    /// Why the whole inside has free quads though blocks were asked for.
     pub backup: Option<Refusal>,
+}
+
+/// A region of the inside with free quads in a mesh of blocks: the blocks
+/// could not be made there, or left a cell below the limit.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Region {
+    /// Why the blocks were given up here and where: the first reason
+    /// found.
+    pub why: Refusal,
+    /// The other reasons found here, each kind once.
+    pub also: Vec<Refusal>,
+    /// The stretches of blocks that were taken out here.
+    pub stretches: usize,
+    /// Its quads: their numbers among the cells of the mesh.
+    pub cells: Vec<usize>,
+    pub area: f64,
+    /// Its share of the area of the whole mesh.
+    pub share: f64,
+    /// The least scaled Jacobian of its quads.
+    pub least: f64,
+    /// The box round it.
+    pub min: P2,
+    pub max: P2,
 }
 
 /// The blocks the inside was meshed in.
@@ -274,6 +300,9 @@ pub enum Pairing {
 pub(crate) struct Paired {
     pub cells: Vec<Vec<usize>>,
     pub kinds: Vec<CellKind>,
+    /// The cell of the mesh each cell is, or one of the two triangles it
+    /// was joined from.
+    pub source: Vec<usize>,
     pub pairs: usize,
     pub singles: usize,
 }
@@ -290,8 +319,12 @@ pub(crate) struct Paired {
 /// alternates from one row to the next, so the quads of two rows lean
 /// against each other and the smoothing can stand them upright. What this
 /// leaves is joined best first; a triangle without a partner stays.
-fn pair(mesh: &Mesh2, pairing: Pairing) -> Paired {
-    let is_free = |ci: usize| mesh.kinds[ci] == CellKind::Fill && mesh.cells[ci].len() == 3;
+///
+/// Only the triangles from cell `from` on are joined: the cells before
+/// stay as they are (the blocks and the caps of a mesh of blocks).
+pub(crate) fn pair(mesh: &Mesh2, pairing: Pairing, from: usize) -> Paired {
+    let is_free =
+        |ci: usize| ci >= from && mesh.kinds[ci] == CellKind::Fill && mesh.cells[ci].len() == 3;
     let mut on: HashMap<(usize, usize), usize> = HashMap::new();
     for (ci, cell) in mesh.cells.iter().enumerate() {
         if is_free(ci) {
@@ -455,6 +488,7 @@ fn pair(mesh: &Mesh2, pairing: Pairing) -> Paired {
     let mut out = Paired {
         cells: Vec::with_capacity(mesh.cells.len()),
         kinds: Vec::with_capacity(mesh.cells.len()),
+        source: Vec::with_capacity(mesh.cells.len()),
         pairs: 0,
         singles: 0,
     };
@@ -462,6 +496,7 @@ fn pair(mesh: &Mesh2, pairing: Pairing) -> Paired {
         if !is_free(ci) {
             out.cells.push(cell.clone());
             out.kinds.push(mesh.kinds[ci]);
+            out.source.push(ci);
         }
     }
     for (ci, cell) in mesh.cells.iter().enumerate() {
@@ -473,6 +508,7 @@ fn pair(mesh: &Mesh2, pairing: Pairing) -> Paired {
                 out.singles += 1;
                 out.cells.push(cell.clone());
                 out.kinds.push(CellKind::Fill);
+                out.source.push(ci);
             }
             Some(other) if other > ci => {
                 if let Some((_, q, _)) = (0..3)
@@ -482,6 +518,7 @@ fn pair(mesh: &Mesh2, pairing: Pairing) -> Paired {
                     out.pairs += 1;
                     out.cells.push(q.to_vec());
                     out.kinds.push(CellKind::Fill);
+                    out.source.push(ci);
                 }
             }
             Some(_) => {}
@@ -757,7 +794,7 @@ pub fn mesh_with(
             s.first_height = s.factor * first;
         }
     }
-    let paired = pair(&mixed, pairing);
+    let paired = pair(&mixed, pairing, 0);
     let mut mesh = split(&mixed, &paired, &growth, &pieces, &prepared.loops);
     let smoothing = relax::relax(&mut mesh.nodes, &mesh.cells, mesh.free_from, STEPS);
     let report = Report {
@@ -768,6 +805,7 @@ pub fn mesh_with(
         layers,
         smoothing,
         blocks: None,
+        regions: Vec::new(),
         backup: None,
     };
     Ok((mesh, report))
@@ -891,7 +929,7 @@ mod tests {
         let columns = 12;
         let mesh = rows_of_triangles(columns, 2);
         assert_eq!(mesh.cells.len() % 2, 0);
-        let paired = pair(&mesh, Pairing::Rows);
+        let paired = pair(&mesh, Pairing::Rows, 0);
         assert_eq!((paired.pairs, paired.singles), (mesh.cells.len() / 2, 0));
         let h = 3f64.sqrt() / 2.0;
         let mut inner = 0;
@@ -926,8 +964,43 @@ mod tests {
         );
         // best first has no order among pairs that are all alike, and
         // leaves triangles single between the pairs it happened to make
-        let classical = pair(&mesh, Pairing::BestFirst);
+        let classical = pair(&mesh, Pairing::BestFirst, 0);
         assert!(classical.singles > 0, "{}", classical.singles);
+    }
+
+    /// Invariant: only the triangles from a given cell on are joined
+    /// (PL-17: the free quads of a place lie between blocks that stay as
+    /// they are). Two rows of triangles, the lower row first: joined from
+    /// the first cell of the upper row on, the lower row is left as it is,
+    /// cell by cell, and the upper row gets its quads from its own
+    /// triangles alone. A pairing that looked at every triangle would join
+    /// across the line between the two rows wherever that pair is the
+    /// better one; in a mesh of blocks the cells before are quads and
+    /// caps, so only a cap (a triangle on a fan) would show it.
+    #[test]
+    fn only_the_triangles_from_a_cell_on_are_joined() {
+        let mesh = rows_of_triangles(12, 2);
+        let h = 3f64.sqrt() / 2.0;
+        let lower = |ci: usize| mesh.cells[ci].iter().all(|&v| mesh.nodes[v][1] < 1.5 * h);
+        let from = mesh.cells.len() / 2;
+        assert!((0..from).all(lower) && !(from..mesh.cells.len()).any(lower));
+        let paired = pair(&mesh, Pairing::Rows, from);
+        assert_eq!(&paired.cells[..from], &mesh.cells[..from]);
+        assert_eq!(paired.source[..from], (0..from).collect::<Vec<_>>()[..]);
+        // a row has an odd count of triangles: one stays single
+        assert_eq!(from % 2, 1);
+        assert_eq!((paired.pairs, paired.singles), (from / 2, 1));
+        assert_eq!(paired.cells.len(), from + from / 2 + 1);
+        for (cell, &source) in paired.cells.iter().zip(&paired.source).skip(from) {
+            assert!(source >= from, "{cell:?} from {source}");
+            assert!(
+                cell.iter().all(|&v| mesh.nodes[v][1] > 0.5 * h),
+                "{cell:?} reaches into the lower row"
+            );
+        }
+        // joined from the start, the single of each row finds the other
+        let all = pair(&mesh, Pairing::Rows, 0);
+        assert_eq!((all.pairs, all.singles), (from, 0));
     }
 
     /// Invariant: the fewest nodes of three or five cells follow from

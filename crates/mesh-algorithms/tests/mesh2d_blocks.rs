@@ -269,3 +269,110 @@ fn a_blunt_corner_of_a_wall_gets_a_node() {
         "covers {covered:.6} of the region"
     );
 }
+
+/// Keep: a grid without one of its stretches is the rest as it was
+/// (PL-17: a stretch that fails is taken out, the others stay): the cells
+/// of the other stretches keep their corners, no node is left that no
+/// cell uses, and the nodes on the boundary still come first. Built where
+/// possible, a region whose stretches can all be built gets the grid of
+/// `Layout::grid`, node for node. A count of boundary nodes that is not
+/// taken anew moves free nodes among the held ones (the smoothing then
+/// leaves them where the blocks put them), and nodes that are left over
+/// reach the join as wall nodes without a cell; the mesh tests see either
+/// only as a place that fails.
+#[test]
+fn a_grid_without_a_stretch_is_the_rest_as_it_was() {
+    let corners = [[0.0, 0.0], [4.0, 0.0], [4.0, 2.0], [0.0, 2.0]];
+    let size = 0.25;
+    let axis = Axis::of(&[corners.to_vec()], &|_| size, &Options::default()).expect("centre lines");
+    let layout = Layout::of(axis, &|_| size);
+    let whole = layout.grid(&|_| size).expect("a grid of the blocks");
+    let (same, left) = layout.grid_where_possible(&|_| size);
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(
+        (&same.nodes, &same.cells, same.free_from, &same.stretch),
+        (&whole.nodes, &whole.cells, whole.free_from, &whole.stretch)
+    );
+    let on_boundary = |p: P2| {
+        p[0].abs() < 1e-9
+            || (p[0] - 4.0).abs() < 1e-9
+            || p[1].abs() < 1e-9
+            || (p[1] - 2.0).abs() < 1e-9
+    };
+    assert!(layout.stretches.len() >= 3);
+    for taken in 0..layout.stretches.len() {
+        let mut out = vec![false; layout.stretches.len()];
+        out[taken] = true;
+        let mut rest = whole.clone();
+        rest.without(&out);
+        let kept: Vec<usize> = (0..whole.cells.len())
+            .filter(|&ci| whole.stretch[ci] != taken)
+            .collect();
+        assert!(kept.len() < whole.cells.len() && !kept.is_empty());
+        assert_eq!(rest.cells.len(), kept.len());
+        let mut used = vec![false; rest.nodes.len()];
+        for (cell, &ci) in rest.cells.iter().zip(&kept) {
+            assert_eq!(
+                rest.stretch[rest.cells.iter().position(|c| c == cell).unwrap()],
+                whole.stretch[ci]
+            );
+            assert_eq!(
+                cell.map(|v| rest.nodes[v]),
+                whole.cells[ci].map(|v| whole.nodes[v])
+            );
+            for &v in cell {
+                used[v] = true;
+            }
+        }
+        assert!(used.iter().all(|&u| u), "a node without a cell");
+        for (v, &p) in rest.nodes.iter().enumerate() {
+            assert_eq!(v < rest.free_from, on_boundary(p), "node {v} at {p:?}");
+        }
+    }
+}
+
+/// Keep: a place where no block can be built is left open and named, and
+/// the stretches that can be built are built (PL-17). The centre line of
+/// a slot with a rounded end stops in the middle of the end, which has no
+/// block pattern: `Layout::grid` refuses the region, the grid built where
+/// possible covers the straight part with good cells and names the end
+/// with its place. A builder that stops at the first place without
+/// blocks leaves nothing to keep; every test outline can be built whole.
+#[test]
+fn a_rounded_end_is_left_open_and_the_rest_is_built() {
+    let mut points: Vec<P2> = vec![[0.0, 0.0], [3.0, 0.0]];
+    for k in 1..24 {
+        let a = -std::f64::consts::FRAC_PI_2 + std::f64::consts::PI * k as f64 / 24.0;
+        points.push([3.0 + 0.5 * a.cos(), 0.5 + 0.5 * a.sin()]);
+    }
+    points.extend([[3.0, 1.0], [0.0, 1.0]]);
+    let size = 0.125;
+    let axis = Axis::of(&[points.clone()], &|_| size, &Options::default()).expect("centre lines");
+    let layout = Layout::of(axis, &|_| size);
+    let refused = layout
+        .grid(&|_| size)
+        .expect_err("no blocks for the rounded end");
+    assert!(
+        refused.message.contains("rounded end"),
+        "{}",
+        refused.message
+    );
+    let (grid, left) = layout.grid_where_possible(&|_| size);
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].stretch, None);
+    assert_eq!(left[0].why.message, refused.message);
+    let at = left[0].why.at.expect("the place");
+    assert!(dist(at, [3.0, 0.5]) < 0.05, "{at:?}");
+    // the straight part: 3 of the 3.39 that the slot measures
+    let covered = grid.area();
+    assert!(covered > 2.6 && covered < 3.2, "covers {covered}");
+    assert!(grid.cells.len() >= 100, "{} cells", grid.cells.len());
+    for cell in &grid.cells {
+        let p = cell.map(|v| grid.nodes[v]);
+        assert!(scaled_jacobian(&p) >= GOOD, "a cell at {:?}", p[0]);
+        assert!(
+            p.iter().all(|q| q[0] < 3.3),
+            "a cell in the rounded end: {p:?}"
+        );
+    }
+}

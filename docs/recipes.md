@@ -16,7 +16,7 @@ its gallery entry.
 |---|---|---|
 | [Block-structured meshes](recipes/block.md) | mesh a template, smooth with wall sliding, edit a topology, split flat corners, look at the blocks coloured and exploded in MurmelCraft, let KoflCraft propose the blocks of a pipe and confirm them, take over an ICEM CFD blocking | 37, 44b, 48, 71, 76, 176, 232, 293 |
 | [Polyhedral and layered meshes](recipes/polyhedral.md) | mesh a bare STL, name walls, choose how layers end, propose patches and a FoehnCraft skeleton, refine locally, add baffles and plates, give a rotor its own cell zone, mesh a fluid and a solid in one mesh, see how the bodies of a STEP assembly touch and mesh them as regions, mesh a heat exchanger with its materials, mesh a STEP part on its exact faces | 30, 57, 60, 62, 64, 70, 146, 247, 249, 252, 254, 290, STEP |
-| [2D parts](recipes/2d.md) | mesh a thin part in 2D (triangles with quad layers), look at the proposed names and change them, mark bodies as moving, layers for a y+, zones and a wake, the real thickness with walls, a flat drawing without thickness, quads only, how the quads were made (blocks or free quads) | 319, 319b, 319c, 319d, 320, 321, 323 |
+| [2D parts](recipes/2d.md) | mesh a thin part in 2D (triangles with quad layers), look at the proposed names and change them, mark bodies as moving, layers for a y+, zones and a wake, the real thickness with walls, a flat drawing without thickness, quads only, how the quads were made (blocks or free quads), the places where a block mesh has free quads | 319, 319b, 319c, 319d, 320, 321, 323, 324 |
 | [Porous structures](recipes/porous.md) | make a TPMS or honeycomb unit cell and read its numbers; join a structure into a housing; let walls and cells change across the part | 237, 243, 271 |
 | [Meshes that move](recipes/motion.md) | write and check a motion bundle, keep the cell layers near one thickness, give a motion law, read the check report, hand over between two mesh files, change the whole mesh at an event, move a body in a mesh file of any geometry, let KoflCraft choose the meshes of a cycle | 134, 134b, 134c, 134d, 136, 136b, 140, 144 |
 
@@ -81,3 +81,4 @@ its gallery entry.
 | 320 | [Mesh a flat drawing without thickness](recipes/2d.md#flat-face) | [2D parts](recipes/2d.md) |
 | 321 | [Mesh with quads only](recipes/2d.md#quads-only) | [2D parts](recipes/2d.md) |
 | 323 | [Read how the quads were made, and compare with free quads](recipes/2d.md#quads-in-blocks) | [2D parts](recipes/2d.md) |
+| 324 | [Find the places where a block mesh has free quads](recipes/2d.md#free-quads-in-places) | [2D parts](recipes/2d.md) |

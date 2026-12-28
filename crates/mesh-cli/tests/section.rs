@@ -529,3 +529,77 @@ fn quads_only_are_asked_for_with_one_switch() {
     );
     assert!(!ok && !dir.join("bad").exists(), "{e}");
 }
+
+/// Keep: on a part where a block fails, the command says what it really
+/// made (PL-17): blocks, and free quads in the places where they fail,
+/// with the count of the places, their share of the area, the reason and
+/// the picture that shows them; the report lists the place and the
+/// evidence names the method of such a mesh. An answer that knows only
+/// "blocks" and "free quads" tells the engineer that the inside is filled
+/// with free quads when nine tenths of it are blocks, and the tools that
+/// write the answer could drop the places without any report being wrong:
+/// the engine test reads the report and the files and never the answer of
+/// the command, and the channel of the test above has no such place.
+#[test]
+fn the_answer_names_the_places_with_free_quads() {
+    let dir = fresh("places");
+    // a dead-end slot of 300 x 100 with a half circle at its end: the
+    // rounded end has no block pattern
+    let slot = format!(
+        "{}/../../test-fixtures/slot-rounded-end/slot.stl",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    std::fs::copy(slot, dir.join("slot.stl")).unwrap();
+
+    let (ok, r) = kofl(&dir, &["mesh", "slot.stl", "out", "--cells", "quads"]);
+    assert!(ok, "{r}");
+    assert_eq!(r["mesher"]["default"], "2d");
+    let made = r["mesher"]["made"].as_str().unwrap();
+    assert!(
+        made.contains("blocks") && made.contains("free quads where the blocks fail"),
+        "{made}"
+    );
+    let next = r["next"].as_str().unwrap();
+    assert!(
+        next.contains("1 place has free quads")
+            && next.contains("% of the area")
+            && next.contains("out/mesh.svg")
+            && next.contains("a rounded end of the region has no blocks yet")
+            && !next.contains("filled with free quads")
+            && !next.contains("tried first"),
+        "{next}"
+    );
+    let report = read(dir.join("out/report.json"));
+    assert_eq!(report["mesh"]["triangles"], 0);
+    assert_eq!(report["quality"]["gate"], "passed");
+    let quads = &report["quads"];
+    assert_eq!(quads["method"], "blocks and free quads");
+    assert!(quads["backup"].is_null(), "{quads}");
+    assert!(quads["blocks"]["count"].as_u64().unwrap() > 0);
+    let regions = quads["free_quads"]["regions"].as_array().unwrap();
+    assert_eq!(regions.len(), 1, "{regions:?}");
+    // the place is the rounded end and nothing else: its box starts
+    // where the straight part ends, and it is a small part of the area
+    let from = regions[0]["from"][0].as_f64().unwrap();
+    let to = regions[0]["to"][0].as_f64().unwrap();
+    assert!(from > 280.0 && to > 340.0 && to <= 350.0, "{from} {to}");
+    let share = quads["free_quads"]["share_of_area"].as_f64().unwrap();
+    assert!(share > 0.02 && share < 0.15, "{share}");
+    assert_eq!(regions[0]["share_of_area"].as_f64(), Some(share));
+    // the answer gives the share of the report
+    assert!(
+        next.contains(&format!("{:.1} % of the area", 100.0 * share)),
+        "{next}"
+    );
+    let evidence = read(dir.join("out/mesh-evidence.json")).to_string();
+    assert!(
+        evidence.contains("mesh2d_layers_centre_line_blocks_free_quads_v1"),
+        "{evidence}"
+    );
+    let picture = std::fs::read_to_string(dir.join("out/mesh.svg")).unwrap();
+    assert!(
+        picture.contains("free quads where the blocks fail"),
+        "the picture has no legend for the free quads"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

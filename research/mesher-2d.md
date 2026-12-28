@@ -700,3 +700,175 @@ more than it has corners.
   block do not fit together), and what part 2a refuses.
 - The cross field as rival, the proposal, its alternative and the editing
   (PL-19, PL-22, PL-23) are parts 3 and 4. No proof; no flow solved.
+
+## Step 2, part 2c as built: free quads only where a block fails
+
+`mesh_algorithms::mesh2d::block_quads::mesh` no longer gives the blocks of
+a whole part up when one of them fails (PL-17, PL-21). The blocks are tried
+stretch by stretch: a stretch that cannot be built, cannot be joined to the
+wall layers, or leaves a cell below the limit is taken out, and what the
+blocks leave open is filled with the free quads of part 1 between the
+blocks that stay. The report lists every such place with its reason, where
+it is, its cells and its share of the area (`Report::regions`), and
+`svg::svg_with` tints the cells. Built from the papers named below and
+from the parts before; no source of another mesher was read.
+
+### Method
+
+1. **Blocks where they can be built.** `Layout::grid_where_possible` builds
+   the grid stretch by stretch (the stems first). A stretch that cannot be
+   built is left out with its reason, and with it the stretches that lie
+   against a stem that cannot be built. A rounded end, which has no block
+   pattern yet, is left open in place of refusing the region. The blocks
+   beside such a place end at their own sides.
+2. **Blocks that are laid folded are untangled.** At twice the cell size a
+   stretch can be thinner than its cells and is laid with folded cells (the
+   fan of blocks above the slat of the wing, 167 cells with a scaled
+   Jacobian down to -1). The grid is then untangled by the minimiser of the
+   smoothing with the continuation of Garanzha et al. 2021
+   (`relax::untangle`): the energy of a corner with the Jacobian J against
+   a square corner of the cell's size is
+   E = tr(JᵀJ) / χ(det J, ε) + λ (det² J + 1) / χ(det J, ε) with
+   χ(D, ε) = (D + √(ε² + D²)) / 2. With ε above zero a folded corner
+   (det J < 0) has a finite energy and a slope that unfolds it; ε starts
+   from the worst corner and shrinks after every round of the minimiser, by
+   the rule of the paper, until no corner is folded and the barrier is
+   thin. A folded cell has no area to take its size from, so it gets
+   √(¼ (s₀ + s₂)(s₁ + s₃)) from its four sides. The nodes on the boundary
+   stay, and so do the nodes round a place without blocks: nothing lies
+   there yet that keeps the blocks out, and blocks pulled into it leave an
+   opening whose edges cross. A stretch that stays folded is taken out.
+3. **Join where the blocks are.** `join` no longer needs the blocks to
+   cover the inside. A side of a block whose two nodes are wall nodes
+   covers the piece of the boundary of the inside between them; the layer
+   columns under that piece are rebuilt under the wall nodes of the blocks
+   as in part 2b. Every other node of that boundary keeps the column the
+   layer builder gave it, and a wall node of a block within 0.45 cells of
+   such a node is moved onto it. A refusal of the join now names the wall
+   nodes it is about, and the stretches that use them are taken out.
+4. **Fill what is open.** The openings are found from the cells alone
+   (`fill_open`): a side of a cell without a cell across it that is no edge
+   of the outline, and an edge of the outline without a cell. These edges
+   are closed chains with the opening on their left. They are filled by the
+   frontal Delaunay fill of step 1 (`fill::triangles`, now also for chains
+   of loose edges, with the even-odd rule over all of them as the inside),
+   at the sizes of the edges the triangles start from, so the free quads
+   are as fine as the blocks beside them. The triangles that hang together
+   are one region. If a side is still open after the fill, the mesh is
+   refused with the place.
+5. **Pair, split, smooth, measure, repeat.** The triangles are joined in
+   pairs (`quads::pair` from the first triangle on, so the cells of the
+   blocks and the caps stay), every cell is split once and the inside is
+   smoothed, as in parts 1 and 2b. Every cell of a block is measured: a
+   stretch with a folded cell or one below 0.2 is taken out and the steps
+   3 to 5 run again with what is left; a stretch that was laid folded must
+   be good (0.4) after untangling, or it goes the same way. Cells between
+   0.2 and 0.4 of other stretches are listed as before. The free quads are
+   reported with their least scaled Jacobian and are not a reason to give
+   anything up.
+6. **The whole part** still gets free quads (`Report::backup`) when no
+   block is left, or for what cannot be made local yet (below).
+
+### Benchmark: what to do with blocks that are laid folded (ALG-16)
+
+`cargo run --release -p mesh-algorithms --example mesh2d_block_quads -- sizes`.
+Classical side: take the stretches with a folded cell out and fill their
+place with free quads at once. Candidate from the graphics literature:
+untangle first (Garanzha, Kaporin, Kudryavtseva, Protais, Ray and Sokolov,
+*Foldover-free maps in 50 lines of code*, ACM Trans. Graph. 40(4), 2021),
+with two rules for what stays: every untangled stretch above 0.2, or only
+those that come out good. Six outlines at five largest cell sizes (0.5, 0.71,
+1, 1.41 and 2 times the one of the tests), 90 meshes, all of them valid
+meshes of quads. In 26 of the 30 cases no stretch fails and the three ways
+give the same mesh; these are the four where they differ:
+
+| Outline, largest cell | Blocks laid folded | Quads | Least | Flagged cells | Irregular nodes | Blocks | Free quads: places, share of the area | Time |
+|---|---|---:|---:|---:|---:|---:|---|---:|
+| channel, x 2 | untangled, kept when good | 7,792 | 0.527 | 0 | 24 | 71 | 0 | 0.7 s |
+| | untangled and kept | 7,792 | 0.527 | 0 | 24 | 71 | 0 | 0.7 s |
+| | free quads at once | 7,651 | 0.505 | 0 | 42 | 68 | 1, 5.1 % | 0.3 s |
+| wing, x 1 | untangled, kept when good | 11,401 | 0.415 | 0 | 92 | 28 | 2, 0.8 % | 2.0 s |
+| | untangled and kept | 12,144 | 0.249 | 11 | 65 | 31 | 1, 1.5 % | 1.5 s |
+| | free quads at once | 10,869 | 0.374 | 3 | 115 | 26 | 2, 6.9 % | 0.6 s |
+| wing, x 1.41 | untangled, kept when good | 10,884 | 0.405 | 0 | 88 | 28 | 2, 0.8 % | 1.9 s |
+| | untangled and kept | 11,625 | 0.226 | 26 | 63 | 31 | 1, 1.5 % | 1.4 s |
+| | free quads at once | 10,381 | 0.400 | 1 | 112 | 26 | 2, 7.2 % | 0.5 s |
+| wing, x 2 | untangled, kept when good | 10,080 | 0.314 | 2 | 63 | 32 | 1, 0.6 % | 1.1 s |
+| | untangled and kept | 10,080 | 0.314 | 2 | 63 | 32 | 1, 0.6 % | 1.1 s |
+| | free quads at once | 9,771 | 0.402 | 0 | 91 | 30 | 1, 6.2 % | 0.5 s |
+
+The wing with free quads everywhere has 8,176 quads, a worst cell of 0.540
+and 280 irregular nodes. At 0.5 and 0.71 times the size the wing is meshed
+in blocks alone (36 blocks, worst cell 0.50 and 0.45, 32 and 31 irregular
+nodes).
+
+**Outcome.** Untangling is kept, with the rule that an untangled stretch
+stays only when it comes out good (the maintainer's choice by card,
+2026-12-28). Untangling saves blocks: the coarse channel keeps all of
+them with a better worst cell than with free quads in the folded place,
+and on the wing the area in free quads falls from about 7 % to 1 % or
+less, with 20 to 50 fewer irregular nodes. Kept as they come, untangled
+blocks can be poor: the thin fan above the slat stays at 0.25 and 0.23
+with 11 and 26 flagged cells, and the last smoothing of the whole mesh is
+dropped there because it makes that cell worse. Taking that stretch out
+costs 3 blocks and about 25 irregular nodes and leaves no cell below 0.4
+at the two sizes where it folds. The price of untangling is time: 2 to 4
+times that of free quads at once on the parts that fold, nothing on the
+others. At twice the size the wing has 2 cells at 0.31 in a stretch that
+was not laid folded; they are listed as flagged, as in part 2b.
+
+The wing of the six outlines, as it is built now, against part 2b:
+
+| Outline | Inside | Quads | Least | Mean | Irregular nodes (3 / 5 / other) | Fewest | Blocks | Free quads |
+|---|---|---:|---:|---:|---|---:|---:|---|
+| three-element wing | blocks, free quads where they fail | 11,401 | 0.415 | 0.944 | 92 (49 / 40 / 3) | 6 | 28 | 2 places, 0.8 % of the area |
+| | free (part 2b gave the wing this) | 8,176 | 0.540 | 0.961 | 280 (148 / 123 / 9) | | | everywhere |
+
+The two places: the region under the main element that no block covers
+(371 quads, 0.6 % of the area, least 0.62), and the fan above the slat
+(286 quads, 0.15 %, least 0.42). The other five outlines have the numbers
+of part 2b in every column, and their pictures are byte for byte those of
+part 2b.
+
+A rounded end, through the command (`kofl mesh slot.stl OUT --cells quads`
+on `test-fixtures/slot-rounded-end`, a dead-end slot of 300 x 100 with a
+half circle at its end): 703 cells in 4 blocks, free quads in the end on
+8.8 % of the area, 8 irregular nodes, worst cell 0.77. With free quads
+everywhere, as part 2b meshed it: 685 cells, 23 irregular nodes, worst
+cell 0.75. FoehnCraft reads the mesh as valid, as it does the three
+meshes of the flue gas channel, which are those of part 2b (8,140, 14,468
+and 24,980 cells).
+
+### Refining the centre lines and trying again (PL-21): tried, not built
+
+PL-21 asked for a second try with a finer sampling of the centre lines
+when a blocking folds. Measured before building it: with 6, 8 and 12
+points per cell on the boundary in place of 4 (`centreline::Options::pieces`),
+the wing at the three sizes and the coarse channel have the same stretches
+laid folded and the same place without blocks. The meshes are not better
+for it: the wing at 1.41 times the size with 8 points has 13,924 quads in
+place of 10,884 and 10.4 % of its area in free quads in place of 0.8 %.
+The folds come from the shape
+of the blocks (a fan thinner than its cells), not from the sampling. The
+second try is left out by the maintainer's choice (card, 2026-12-28);
+untangling is what is tried before free quads.
+
+### What part 2c leaves open
+
+- **The place without blocks under the wing is a gap of the layout.** Two
+  stems end side by side at a junction that was joined from two close
+  ones, and no stretch lies between them. It appears at the test size and
+  coarser, not at 0.5 and 0.71 times the size. The free quads fill it; the
+  layout should not leave it.
+- **Layers that end with their side open to the inside** (a wall that runs
+  on into an edge without layers) still give the whole part free quads:
+  the side of the stack is not a place a block can be taken out of.
+- **A rounded end** gets free quads. A block pattern for it (a half disc)
+  would keep it in blocks.
+- **A wall without layers that turns from a line into an arc** has a mark
+  at the joint; a block without a node there is taken out with its whole
+  stretch (a slot without layers keeps 15 % of its area in blocks).
+- **Reasons.** A region names the first reason found and lists the others
+  once each; it does not say which stretch each belongs to.
+- Block borders, the cross field as rival, the proposal and the editing
+  are open as after part 2b. No proof; no flow solved.
