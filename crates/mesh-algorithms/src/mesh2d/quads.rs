@@ -225,6 +225,22 @@ pub fn irregular(mesh: &Mesh2) -> Irregular {
     out
 }
 
+/// How the triangles are joined in pairs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Pairing {
+    /// Within the rows the frontal fill lays, then best first, then
+    /// along chains of pairs between two single triangles. The method in
+    /// use.
+    #[default]
+    Rows,
+    /// The pairs that give the best quads first (Borouchaki and Frey
+    /// 1998): the classical method the rows were measured against
+    /// (ALG-16, research/mesher-2d.md).
+    BestFirst,
+    /// Best first, then along chains: what the chains alone are worth.
+    BestFirstChains,
+}
+
 /// The cells of a mesh with its triangles of the inside joined in pairs.
 struct Paired {
     cells: Vec<Vec<usize>>,
@@ -245,7 +261,7 @@ struct Paired {
 /// alternates from one row to the next, so the quads of two rows lean
 /// against each other and the smoothing can stand them upright. What this
 /// leaves is joined best first; a triangle without a partner stays.
-fn pair(mesh: &Mesh2) -> Paired {
+fn pair(mesh: &Mesh2, pairing: Pairing) -> Paired {
     let is_free = |ci: usize| mesh.kinds[ci] == CellKind::Fill && mesh.cells[ci].len() == 3;
     let mut on: HashMap<(usize, usize), usize> = HashMap::new();
     for (ci, cell) in mesh.cells.iter().enumerate() {
@@ -293,7 +309,12 @@ fn pair(mesh: &Mesh2) -> Paired {
     };
     let mut partner: Vec<Option<usize>> = vec![None; mesh.cells.len()];
     let mut order: Vec<usize> = (0..mesh.cells.len())
-        .filter(|&ci| is_free(ci) && steps[ci] != FAR && steps[ci].is_multiple_of(2))
+        .filter(|&ci| {
+            pairing == Pairing::Rows
+                && is_free(ci)
+                && steps[ci] != FAR
+                && steps[ci].is_multiple_of(2)
+        })
         .collect();
     order.sort_by_key(|&ci| (steps[ci], ci));
     for ci in order {
@@ -357,7 +378,7 @@ fn pair(mesh: &Mesh2) -> Paired {
     let mut seen = vec![usize::MAX; mesh.cells.len()];
     let mut came: Vec<(usize, usize)> = vec![(0, 0); mesh.cells.len()];
     for start in 0..mesh.cells.len() {
-        if !is_free(start) || partner[start].is_some() {
+        if pairing == Pairing::BestFirst || !is_free(start) || partner[start].is_some() {
             continue;
         }
         let mut queue = VecDeque::from([start]);
@@ -680,6 +701,15 @@ fn split(mesh: &Mesh2, paired: &Paired, growth: &[f64], pieces: &[Piece], loops:
 /// Mesh an outline with quads only: quad layers at the boundaries that
 /// have a layer specification, free quads in the rest.
 pub fn mesh(outline: &Outline, options: &Options) -> Result<(Mesh2, Report), Refusal> {
+    mesh_with(outline, options, Pairing::Rows)
+}
+
+/// [`mesh`] with the triangles joined as `pairing` says.
+pub fn mesh_with(
+    outline: &Outline,
+    options: &Options,
+    pairing: Pairing,
+) -> Result<(Mesh2, Report), Refusal> {
     let prepared = outline::prepare(outline)?;
     let (coarse, firsts, layers) = twice(options);
     let (layered, inside) = super::rings(&prepared, &coarse, &firsts, 2.0, FAN)?;
@@ -692,7 +722,7 @@ pub fn mesh(outline: &Outline, options: &Options) -> Result<(Mesh2, Report), Ref
             s.first_height = s.factor * first;
         }
     }
-    let paired = pair(&mixed);
+    let paired = pair(&mixed, pairing);
     let mut mesh = split(&mixed, &paired, &growth, &pieces, &prepared.loops);
     let smoothing = relax::relax(&mut mesh.nodes, &mesh.cells, mesh.free_from, STEPS);
     let report = Report {
@@ -824,7 +854,7 @@ mod tests {
         let columns = 12;
         let mesh = rows_of_triangles(columns, 2);
         assert_eq!(mesh.cells.len() % 2, 0);
-        let paired = pair(&mesh);
+        let paired = pair(&mesh, Pairing::Rows);
         assert_eq!((paired.pairs, paired.singles), (mesh.cells.len() / 2, 0));
         let h = 3f64.sqrt() / 2.0;
         let mut inner = 0;
@@ -857,6 +887,10 @@ mod tests {
             inner >= 2 * (columns - 6),
             "{inner} quads away from the ends"
         );
+        // best first has no order among pairs that are all alike, and
+        // leaves triangles single between the pairs it happened to make
+        let classical = pair(&mesh, Pairing::BestFirst);
+        assert!(classical.singles > 0, "{}", classical.singles);
     }
 
     /// Invariant: the fewest nodes of three or five cells follow from

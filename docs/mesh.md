@@ -1092,6 +1092,7 @@ symmetry plane on either side unless you ask for more.
 ```sh
 kofl mesh channel.step mesh                    # found to be 2D; the answer says so
 kofl mesh channel.stl mesh-m --level medium    # the same from triangles
+kofl mesh channel.step quads --cells quads     # quads only: hexahedra for the solver
 kofl mesh duct.step section --dimension 2d     # the section of a part that is not thin
 kofl mesh plate.stl mesh-3d --dimension 3d     # a thin part in 3D after all
 ```
@@ -1186,6 +1187,7 @@ y of a zone are the coordinates in the plane of the section.
     "y_plus": { "target": 1, "speed": 10, "fluid": "air" },
     "zones":  [ { "shape": "wake", "behind": "vane_3", "direction": [0, -1],
                   "length": 0.2, "size": 0.004 } ],
+    "cells": "triangles",
     "cells_per_circle": 34, "cells_across_gap": 6, "growth": 1.2,
     "fan_above": 60,
     "extrude": { "layers": 1, "sides": "symmetry" }
@@ -1203,6 +1205,7 @@ y of a zone are the coordinates in the plane of the section.
 | `mesh2d.walls.NAME` | `count`, `first_height`, `growth` or `y_plus` of one boundary; `count: 0` grows none; a boundary that is no wall gets layers when it is named here | the values of `layers` |
 | `mesh2d.y_plus` | the first height from a y+: `target` (for every wall without its own), `speed` in m/s, and `fluid` (`air` or `water` at 20 °C) or `density` and `viscosity`; `length` is the run of the flow along the wall | not used |
 | `mesh2d.zones` | zones with their own cell size: `box` (`min`, `max`), `circle` (`centre`, `radius`), `line` (`from`, `to`, `width`), `wake` (`behind` a boundary, along `direction`, default +x, for `length`; `width` defaults to 1.5 times the body); each with `size` | none |
+| `mesh2d.cells` | `triangles` (with quad layers at the walls) or `quads` (quads only, [below](#quads-only)); `--cells` | `triangles` |
 | `mesh2d.cells_per_circle` | cells on a full circle: the size at a curved wall | 24, 34, 48 by level |
 | `mesh2d.cells_across_gap` | cells across a gap between two walls, beside their layers | 4, 6, 8 by level |
 | `mesh2d.growth` | the factor from one cell to the next, away from small cells | 1.2 |
@@ -1221,7 +1224,8 @@ Keys of the 3D meshers (`mesher`, `shells`, `zones`, `domains`,
 `size.sources`, `layers.yield_on`, `layers.openings`, `resolution`,
 `advanced`) are refused by name for a 2D part, and so are `--patches`,
 `--mesher`, `--plan` and `--confirm`. `mesh2d` with a part that is meshed
-in 3D is refused too, with the reason why the part is not 2D.
+in 3D is refused too, with the reason why the part is not 2D, and so is
+`--cells`.
 
 ### What the layers do
 
@@ -1250,6 +1254,48 @@ in 3D is refused too, with the reason why the part is not 2D.
   against the first cell. This costs cells at small radii when a y+ of 1
   is asked.
 
+### Quads only
+
+```sh
+kofl mesh channel.step quads --cells quads
+```
+
+`--cells quads`, or `"mesh2d": { "cells": "quads" }` in the settings, gives
+a mesh without triangles: quad layers at the walls as before and quads in
+the rest, hexahedra when pushed through the thickness. Sizes, layers, zones,
+names and the extrude are set as for the mixed mesh.
+
+The quads of the inside are **free quads**: they follow no blocks. The mesh
+is built at twice the size, its triangles are joined in pairs along the
+rows they lie in, and every cell is split once, which leaves quads only on
+any outline. The inside is then smoothed without folding a cell.
+
+- **The layers are the ones asked for**: first height, growth and count,
+  with every wall node on its curve. They are built two at a time, so an
+  **odd count gets one layer more**, at the same first height and the same
+  thickness (a smaller growth: 5 layers at 1.2 become 6 at 1.086). The
+  report says so in `notes` and gives both under the boundary's `layers`
+  (`asked` beside what was built). Ask for an even count to get exactly
+  your numbers.
+- **A sharp corner into the flow keeps its fan.** The cells at the tip are
+  kites, with sectors of 30° to 45°, so their scaled Jacobian is 0.5 to
+  0.71.
+- **Irregular nodes.** Away from the walls the quads come in rows only
+  where the triangles did, and many inner nodes have three or five cells
+  in place of four. `quads.irregular_nodes` in the report counts them and
+  gives beside them the fewest any quad mesh of the section could have
+  (`fewest_possible`: 20 for the flue gas channel, which gets 253 at
+  `coarse`). Meshes from blocks, the next step, are measured by that
+  number.
+- The quads next to the layers are as long as the wall edges and as high.
+  With few layers the step from the last layer to them is larger than with
+  triangles (`quality.max_area_ratio`); more layers or a larger growth
+  close it.
+
+The flue gas channel gets 7,428, 13,259 and 22,844 cells at the three
+levels (11,242, 19,802 and 36,034 with triangles), every cell at a scaled
+Jacobian of 0.53 or more.
+
 ### What the report says
 
 `report.json` of a 2D mesh (`"mesher": "2d"`), lengths in the unit of the
@@ -1259,6 +1305,8 @@ part:
 | --- | --- |
 | `section` | plane, thickness, loops, where the outline came from (`recognised` for an STL), and every boundary with name, role, `moving`, length and its layers |
 | `sizes` | the largest and smallest cell and what they were taken from (`basis`) |
+| `cells` | `triangles` or `quads`, as asked |
+| `quads` | of a mesh of quads only: the `method` (`free quads`), the pairs of triangles joined and the triangles left single before the split, `irregular_nodes` (inner nodes with three, five or another number of cells, their `total`, and the `fewest_possible` for this section) and what the smoothing did; `null` otherwise |
 | `mesh` | cells, triangles and quads in the section, the area meshed, the cells of the pushed mesh |
 | `extrude` | layers over the thickness, the sides, the thickness |
 | `quality.gate` | `passed`, `passed with flagged cells` or `poor cells` |
@@ -1279,11 +1327,16 @@ in its colour; MurmelCraft opens `foehncraft.vtkhdf`.
 
 ### Limits of this step
 
-- Triangles with quad layers only. All-quad meshes from blocks, moving
-  bodies (move, turn, reshape with the mesh following) and the combined
-  mode are the next steps (requirements PL-16 to PL-33).
+- Quads only means free quads everywhere: blocks, their proposal and
+  their editing are not built yet (requirements PL-18 to PL-23), so the
+  quads of the inside are not structured and have many irregular nodes.
+  Moving bodies (move, turn, reshape with the mesh following) and the
+  combined mode are later steps (PL-16, PL-25 to PL-33).
+- A mesh of quads only takes an even count of layers; an odd count gets
+  one more.
 - A sharp tip gets a fan; the split into two stacks is not built. The
-  thin first cells of a fan reach a skewness of 0.8 to 0.9.
+  thin first cells of a fan reach a skewness of 0.8 to 0.9 in the mixed
+  mesh.
 - `front` and `back` are symmetry planes or walls; a periodic pair is not
   built, and neither are periodic or interface roles in the section.
 - One fluid region. Names of an STL with several named solids, or of a

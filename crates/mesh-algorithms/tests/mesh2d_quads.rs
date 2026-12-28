@@ -335,3 +335,31 @@ fn the_fan_at_a_sharp_tip_is_made_of_good_kites() {
         assert!(value >= 0.5 - 1e-9, "a cell at the tip: {value}");
     }
 }
+
+/// Keep: the pairing in use is no worse than the classical one (ALG-16,
+/// research/mesher-2d.md). Joined within the rows of the frontal fill and
+/// then along chains, the triangles leave at most two thirds of the nodes
+/// where not four cells meet that joining best first leaves, on every
+/// test outline, at a mean scaled Jacobian that is as good. A change of
+/// the pairing that loses this is a step back to the classical method;
+/// the other tests only ask for valid, good cells, which both give.
+#[test]
+fn joining_in_rows_and_chains_is_no_worse_than_best_first() {
+    for (name, outline, options) in cases() {
+        let measured = |pairing| {
+            let (m, report) = quads::mesh_with(&outline, &options, pairing)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            (report.irregular.total(), quality::measure(&m).quad.mean)
+        };
+        let (classical, classical_mean) = measured(quads::Pairing::BestFirst);
+        let (rows, rows_mean) = measured(quads::Pairing::Rows);
+        assert!(
+            3 * rows <= 2 * classical,
+            "{name}: {rows} irregular nodes against {classical}"
+        );
+        assert!(
+            rows_mean >= classical_mean - 0.002,
+            "{name}: mean {rows_mean} against {classical_mean}"
+        );
+    }
+}
