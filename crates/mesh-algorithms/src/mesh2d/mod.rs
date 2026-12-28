@@ -32,6 +32,7 @@ pub mod block_quads;
 pub mod blocks;
 pub mod centreline;
 pub mod curve;
+pub mod field;
 pub mod fill;
 pub mod layers;
 pub mod outline;

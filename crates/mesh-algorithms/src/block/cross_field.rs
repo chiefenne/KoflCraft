@@ -41,6 +41,23 @@
 //! 5. *Layout.* The lines and the wall form a planar graph; its faces are
 //!    the patches, and each must have four corners.
 //!
+//! **Holes** (bodies in the flow; [`Field::with_holes`], derived here on
+//! the method above, `research/mesher-2d.md`): the field and its singular
+//! points, not yet a layout. The section lies to the left of every wall,
+//! the outline counter-clockwise and each hole clockwise, and the mesh
+//! leaves the holes out. The count becomes 4 (1 − holes) − Σm over the
+//! corners of all loops. θ is no single-valued function there: round a
+//! hole it grows by K = 4 + Σm of the hole's corners quarter turns, so
+//! θ = Σ (k_j/4) arg(x − a_j) + Σ (K_h/4) arg(x − c_h) + H with a fixed
+//! point c_h inside each hole and H harmonic and single-valued. A cross
+//! is the same after a quarter turn, so the wall of a hole gives θ up to
+//! a whole number of quarter turns against the outline: with the
+//! harmonic measure of each hole the field energy is a quadratic form in
+//! these numbers, and the ones of least energy are taken, for the places
+//! the singular points end at. Round a round body in a wide section the
+//! four points of index −¼ lie at (13/5)^(1/8) = 1.127 radii from its
+//! middle.
+//!
 //! Sources (papers only, no code read): N. Kowalski, F. Ledoux, P. Frey,
 //! "A PDE based approach to multidomain partitioning and quadrilateral
 //! meshing", Proc. 21st International Meshing Roundtable, 2012; H. J.
@@ -128,10 +145,13 @@ pub struct Singular {
 
 /// The triangulation of a section.
 struct Mesh {
-    /// The wall points, counter-clockwise, then the inner points.
+    /// The wall points (the outline counter-clockwise, then the holes
+    /// clockwise), then the inner points.
     points: Vec<P2>,
     wall: usize,
     outline: Outline,
+    /// A point inside each hole.
+    holes: Vec<P2>,
     tris: Vec<[usize; 3]>,
     /// The triangle across the edge opposite each corner.
     nbr: Vec<[usize; 3]>,
@@ -171,14 +191,16 @@ fn segment_distance(p: P2, a: P2, b: P2) -> f64 {
     norm(sub(p, add(a, mul(d, t))))
 }
 
-/// The loop resampled to about `count` points at equal arc length between
-/// its sharp corners (which stay), counter-clockwise.
-fn resample(
+/// A loop the way the field wants it round: the outline counter-clockwise,
+/// a hole clockwise, so the section lies to the left of either; with its
+/// corners and the quarter turns given to its rounded ones, and its
+/// length.
+fn oriented(
     outline: &[P2],
     corners: &[usize],
     rounded: &[(usize, i32)],
-    count: usize,
-) -> Result<Resampled, String> {
+    hole: bool,
+) -> Result<(Resampled, f64), String> {
     let n = outline.len();
     if n < 3 {
         return Err("a section needs at least three points".into());
@@ -198,16 +220,27 @@ fn resample(
     }
     let area = signed_area(&points);
     if area == 0.0 || !area.is_finite() {
-        return Err("the section has no area".into());
+        return Err(if hole {
+            "a hole of the section has no area".into()
+        } else {
+            "the section has no area".into()
+        });
     }
-    if area < 0.0 {
+    if (area < 0.0) != hole {
         points.reverse();
         corner.reverse();
         given.reverse();
     }
     let length = |i: usize| norm(sub(points[(i + 1) % n], points[i]));
     let perimeter: f64 = (0..n).map(length).sum();
-    let h = perimeter / count.max(8) as f64;
+    Ok(((points, corner, given), perimeter))
+}
+
+/// A loop resampled to points about `h` apart at equal arc length between
+/// its sharp corners (which stay).
+fn resample((points, corner, given): Resampled, h: f64) -> Result<Resampled, String> {
+    let n = points.len();
+    let length = |i: usize| norm(sub(points[(i + 1) % n], points[i]));
     let mut breaks: Vec<usize> = (0..n).filter(|&i| corner[i]).collect();
     let cornered = !breaks.is_empty();
     if !cornered {
@@ -246,8 +279,19 @@ fn resample(
 /// rounded corners.
 type Resampled = (Vec<P2>, Vec<bool>, Vec<Option<i32>>);
 
-/// A section's wall: its outline counter-clockwise, resampled at about
-/// equal arc length between the sharp corners, which stay.
+/// A hole of a section: a closed loop inside its outline (either way
+/// round), with its sharp and its rounded corners as for the outline.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Hole<'a> {
+    pub points: &'a [P2],
+    pub corners: &'a [usize],
+    pub rounded: &'a [(usize, i32)],
+}
+
+/// A section's wall: its outline counter-clockwise and its holes
+/// clockwise (the section to the left of each), one loop after the other,
+/// resampled at about equal arc length between the sharp corners, which
+/// stay.
 #[derive(Clone, Debug)]
 pub struct Outline {
     pub points: Vec<P2>,
@@ -256,9 +300,12 @@ pub struct Outline {
     /// The quarter turns of a rounded corner: a corner of the layout where
     /// the wall itself does not turn at one point.
     pub rounded: Vec<Option<i32>>,
-    /// The arc length along the wall at each point; one more entry, the
-    /// perimeter.
+    /// The arc length along the wall at each point, the loops laid end to
+    /// end; one more entry, the length of all loops.
     pub arc: Vec<f64>,
+    /// The first point of each loop (the outline, then the holes); one
+    /// more entry, the number of points.
+    pub first: Vec<usize>,
 }
 
 impl Outline {
@@ -277,20 +324,84 @@ impl Outline {
         rounded: &[(usize, i32)],
         count: usize,
     ) -> Result<Self, String> {
-        let (points, sharp, rounded) = resample(outline, corners, rounded, count)?;
-        let n = points.len();
-        let mut arc = vec![0.0; n + 1];
-        for i in 0..n {
-            arc[i + 1] = arc[i] + norm(sub(points[(i + 1) % n], points[i]));
+        Self::with_holes(outline, corners, rounded, &[], count)
+    }
+
+    /// The outline and the holes of a section, resampled to about `count`
+    /// points on all loops together.
+    pub fn with_holes(
+        outline: &[P2],
+        corners: &[usize],
+        rounded: &[(usize, i32)],
+        holes: &[Hole<'_>],
+        count: usize,
+    ) -> Result<Self, String> {
+        let mut loops = vec![oriented(outline, corners, rounded, false)?];
+        for hole in holes {
+            loops.push(oriented(hole.points, hole.corners, hole.rounded, true)?);
         }
-        Ok(Self {
+        let length: f64 = loops.iter().map(|l| l.1).sum();
+        let h = length / count.max(8) as f64;
+        let (mut points, mut sharp, mut rounded) = (Vec::new(), Vec::new(), Vec::new());
+        let mut first = vec![0];
+        for (k, (lap, _)) in loops.into_iter().enumerate() {
+            let (p, s, r) = resample(lap, h).map_err(|e| {
+                if k == 0 {
+                    e
+                } else {
+                    "a hole of the section is too small to lay a field round it".to_string()
+                }
+            })?;
+            points.extend(p);
+            sharp.extend(s);
+            rounded.extend(r);
+            first.push(points.len());
+        }
+        let n = points.len();
+        let mut out = Self {
             points,
             sharp,
             rounded,
-            arc,
-        })
+            arc: vec![0.0; n + 1],
+            first,
+        };
+        for i in 0..n {
+            out.arc[i + 1] = out.arc[i] + norm(sub(out.points[out.next(i)], out.points[i]));
+        }
+        Ok(out)
     }
 
+    /// The loop a wall point lies on: 0 the outline, then the holes.
+    pub fn loop_of(&self, i: usize) -> usize {
+        self.first.partition_point(|&f| f <= i) - 1
+    }
+
+    /// The wall point after `i` on its loop.
+    pub fn next(&self, i: usize) -> usize {
+        let k = self.loop_of(i);
+        if i + 1 == self.first[k + 1] {
+            self.first[k]
+        } else {
+            i + 1
+        }
+    }
+
+    /// The wall point before `i` on its loop.
+    pub fn prev(&self, i: usize) -> usize {
+        let k = self.loop_of(i);
+        if i == self.first[k] {
+            self.first[k + 1] - 1
+        } else {
+            i - 1
+        }
+    }
+
+    /// The number of holes.
+    pub fn holes(&self) -> usize {
+        self.first.len() - 2
+    }
+
+    /// The length of all loops.
     pub fn perimeter(&self) -> f64 {
         self.arc[self.points.len()]
     }
@@ -312,41 +423,52 @@ impl Outline {
         let i = self.arc.partition_point(|&a| a <= s).clamp(1, n) - 1;
         let l = self.arc[i + 1] - self.arc[i];
         let t = if l > 0.0 { (s - self.arc[i]) / l } else { 0.0 };
-        let (a, b) = (self.point(i), self.point(i + 1));
+        let (a, b) = (self.points[i], self.points[self.next(i)]);
         add(a, mul(sub(b, a), t))
     }
 
-    /// The wall from arc length `a` on to `b` (round the end of the loop
-    /// when `b` is not after `a`).
+    /// The wall from arc length `a` on to `b` on the same loop (round the
+    /// end of the loop when `b` is not after `a`).
     pub fn between(&self, a: f64, b: f64) -> Vec<P2> {
         let n = self.points.len();
-        let perimeter = self.perimeter();
-        let b = if b > a { b } else { b + perimeter };
+        let at = self.arc.partition_point(|&s| s <= a);
+        let k = self.loop_of(at.clamp(1, n) - 1);
+        let (first, count) = (self.first[k], self.first[k + 1] - self.first[k]);
+        let (from, lap) = (self.arc[first], self.arc[first + count] - self.arc[first]);
+        let b = if b > a { b } else { b + lap };
         let mut path = vec![self.at_arc(a)];
-        let mut i = self.arc.partition_point(|&s| s <= a);
+        let mut i = at - first;
         loop {
-            let s = self.arc[i % n] + perimeter * (i / n) as f64;
+            let s = self.arc[first + i % count] + lap * (i / count) as f64;
             if s >= b {
                 break;
             }
-            path.push(self.point(i));
+            path.push(self.points[first + i % count]);
             i += 1;
         }
-        path.push(self.at_arc(b));
+        // one loop: `at_arc` takes the lap off itself
+        let single = self.first.len() == 2;
+        path.push(self.at_arc(if single || b < from + lap { b } else { b - lap }));
         let tiny = 1e-12 * self.spacing();
         path.dedup_by(|p, q| norm(sub(*p, *q)) < tiny);
         path
     }
 
+    /// The points of one loop: 0 the outline, then the holes.
+    pub fn lap(&self, k: usize) -> &[P2] {
+        &self.points[self.first[k]..self.first[k + 1]]
+    }
+
+    /// Inside the outline and in no hole.
     pub fn inside(&self, p: P2) -> bool {
-        inside(&self.points, p)
+        inside(self.lap(0), p) && (1..self.first.len() - 1).all(|k| !inside(self.lap(k), p))
     }
 
     /// The arc length of the wall point nearest to `p`, and their distance.
     pub fn nearest(&self, p: P2) -> (f64, f64) {
         let mut best = (0.0, f64::INFINITY);
         for i in 0..self.points.len() {
-            let (a, b) = (self.point(i), self.point(i + 1));
+            let (a, b) = (self.points[i], self.points[self.next(i)]);
             let e = sub(b, a);
             let l = dot(e, e);
             let u = if l > 0.0 {
@@ -367,7 +489,7 @@ impl Outline {
         let n = self.points.len();
         let (mut area, mut c) = (0.0, [0.0, 0.0]);
         for i in 0..n {
-            let (a, b) = (self.points[i], self.points[(i + 1) % n]);
+            let (a, b) = (self.points[i], self.points[self.next(i)]);
             let w = cross(a, b);
             area += w;
             c = add(c, mul(add(a, b), w));
@@ -381,9 +503,10 @@ impl Mesh {
         outline: &[P2],
         corners: &[usize],
         rounded: &[(usize, i32)],
+        holes: &[Hole<'_>],
         count: usize,
     ) -> Result<Self, String> {
-        let outline = Outline::with_rounded(outline, corners, rounded, count)?;
+        let outline = Outline::with_holes(outline, corners, rounded, holes, count)?;
         let wall = outline.points.clone();
         let nb = wall.len();
         let h = outline.spacing();
@@ -411,11 +534,11 @@ impl Mesh {
                     lo[0] + (i as f64 + 0.5 * (j % 2) as f64) * h,
                     lo[1] + j as f64 * dy,
                 ];
-                if !inside(&wall, p) {
+                if !outline.inside(p) {
                     continue;
                 }
                 let clear =
-                    (0..nb).all(|k| segment_distance(p, wall[k], wall[(k + 1) % nb]) > 0.6 * h);
+                    (0..nb).all(|k| segment_distance(p, wall[k], wall[outline.next(k)]) > 0.6 * h);
                 if clear {
                     // a point the triangulation refuses is left out
                     let _ = cdt.insert(p);
@@ -423,11 +546,14 @@ impl Mesh {
             }
         }
         for i in 0..nb {
-            cdt.constrain(CORNERS + i, CORNERS + (i + 1) % nb)?;
+            cdt.constrain(CORNERS + i, CORNERS + outline.next(i))?;
         }
         cdt.make_delaunay();
         let points: Vec<P2> = cdt.points[CORNERS..].to_vec();
         let mut tris = Vec::new();
+        // the largest triangle inside each hole: its centre is the point
+        // the hole's turn of the field is counted round
+        let mut in_hole: Vec<(f64, P2)> = vec![(0.0, [0.0; 2]); outline.holes()];
         for (t, tri) in cdt.tris.iter().enumerate() {
             if !cdt.alive[t] || tri.iter().any(|&v| v < CORNERS) {
                 continue;
@@ -435,9 +561,18 @@ impl Mesh {
             let tri = tri.map(|v| v - CORNERS);
             let [a, b, c] = tri.map(|v| points[v]);
             let centre = mul(add(add(a, b), c), 1.0 / 3.0);
-            if cross(sub(b, a), sub(c, a)) > 1e-14 * h * h && inside(&wall, centre) {
+            let twice = cross(sub(b, a), sub(c, a));
+            if twice > 1e-14 * h * h && outline.inside(centre) {
                 tris.push(tri);
+            } else if let Some(k) =
+                (0..outline.holes()).find(|&k| inside(outline.lap(k + 1), centre))
+                && twice > in_hole[k].0
+            {
+                in_hole[k] = (twice, centre);
             }
+        }
+        if in_hole.iter().any(|hole| hole.0 <= 0.0) {
+            return Err("a hole of the section is too thin to lay a field round it".into());
         }
         let mut across: HashMap<(usize, usize), (usize, usize)> = HashMap::new();
         for (t, tri) in tris.iter().enumerate() {
@@ -468,6 +603,7 @@ impl Mesh {
         Ok(Self {
             points,
             wall: nb,
+            holes: in_hole.into_iter().map(|hole| hole.1).collect(),
             outline,
             tris,
             nbr,
@@ -538,13 +674,22 @@ struct WallAngle {
     /// The angle of each wall edge, continuous along the wall but for the
     /// quarter turns taken out at sharp corners.
     edge: Vec<f64>,
-    /// The raw angle of each wall edge and the turn at each wall point.
+    /// The raw angle of each wall edge, of the edge that ends at each
+    /// wall point (the last one of its own loop at the first point of a
+    /// loop), and the turn between the two at the point.
     raw: Vec<f64>,
+    back: Vec<f64>,
     turn: Vec<f64>,
     /// Quarter turns taken out at each wall point (0 where it is smooth).
     quarter: Vec<i32>,
     /// The indices of the singular points sum to this.
     total: i32,
+    /// The quarter turns the field takes round each hole: 4 round a
+    /// smooth one, one less for every corner that points into the section.
+    hole: Vec<i32>,
+    /// The quarter turns by which the cross angle on each hole is taken
+    /// on from the angle of its wall ([`quarter_turns`]).
+    offset: Vec<i32>,
 }
 
 impl WallAngle {
@@ -552,13 +697,12 @@ impl WallAngle {
         let nb = m.wall;
         let raw: Vec<f64> = (0..nb)
             .map(|i| {
-                let d = sub(m.outline.point(i + 1), m.outline.point(i));
+                let d = sub(m.outline.points[m.outline.next(i)], m.outline.points[i]);
                 d[1].atan2(d[0])
             })
             .collect();
-        let turn: Vec<f64> = (0..nb)
-            .map(|i| wrap(raw[i] - raw[(i + nb - 1) % nb]))
-            .collect();
+        let back: Vec<f64> = (0..nb).map(|i| raw[m.outline.prev(i)]).collect();
+        let turn: Vec<f64> = (0..nb).map(|i| wrap(raw[i] - back[i])).collect();
         let quarter: Vec<i32> = (0..nb)
             .map(|i| {
                 if let Some(quarters) = m.outline.rounded[i] {
@@ -571,18 +715,45 @@ impl WallAngle {
                 }
             })
             .collect();
+        // continuous along each loop from its first edge
         let mut edge = vec![raw[0]; nb];
         for i in 1..nb {
-            edge[i] = edge[i - 1] + turn[i] - quarter[i] as f64 * FRAC_PI_2;
+            edge[i] = if m.outline.first.contains(&i) {
+                raw[i]
+            } else {
+                edge[i - 1] + turn[i] - quarter[i] as f64 * FRAC_PI_2
+            };
         }
-        let total = 4 - quarter.iter().sum::<i32>();
+        // Poincaré–Hopf: 4 (1 − holes) − Σm over all loops
+        let holes = m.outline.holes();
+        let total = 4 - 4 * holes as i32 - quarter.iter().sum::<i32>();
+        let hole = (1..=holes)
+            .map(|k| {
+                4 + quarter[m.outline.first[k]..m.outline.first[k + 1]]
+                    .iter()
+                    .sum::<i32>()
+            })
+            .collect();
         Self {
             edge,
             raw,
+            back,
             turn,
             quarter,
             total,
+            hole,
+            offset: vec![0; holes],
         }
+    }
+
+    /// The holes as points the cross angle turns round, like singular
+    /// points that stay where they are: the angle of a field along the
+    /// wall of a smooth hole turns once round it.
+    fn poles<'a>(&'a self, m: &'a Mesh) -> impl Iterator<Item = Singular> + 'a {
+        m.holes
+            .iter()
+            .zip(&self.hole)
+            .map(|(&at, &index)| Singular { at, index })
     }
 }
 
@@ -631,7 +802,7 @@ fn start(m: &Mesh, l: &Csr, mass: &[f64], wall: &WallAngle, steps: usize) -> Vec
     let mut re: Vec<Option<f64>> = vec![None; n];
     let mut im: Vec<Option<f64>> = vec![None; n];
     for i in 0..m.wall {
-        let (a, b) = (wall.raw[(i + m.wall - 1) % m.wall], wall.raw[i]);
+        let (a, b) = (wall.back[i], wall.raw[i]);
         let (za, zb) = (unit(4.0 * a), unit(4.0 * b));
         // a corner whose two walls ask for different crosses stays free
         if m.outline.sharp[i] && norm(sub(za, zb)) > 0.5 {
@@ -712,11 +883,17 @@ fn regular_part(
 ) -> Vec<f64> {
     let nb = m.wall;
     let mut edge = wall.edge.clone();
-    for point in s {
-        // arg(x − a) at the edge midpoints, continuous along the wall
+    for point in s.iter().copied().chain(wall.poles(m)) {
+        // arg(x − a) at the edge midpoints, continuous along the wall and
+        // taken on from loop to loop: a whole turn more or less on a hole
+        // is a quarter turn of the cross for each quarter of the index,
+        // which the choice of the quarter turns on the holes takes back
         let (mut last, mut sum) = (0.0, 0.0);
         for (i, e) in edge.iter_mut().enumerate() {
-            let mid = mul(add(m.outline.point(i), m.outline.point(i + 1)), 0.5);
+            let mid = mul(
+                add(m.outline.points[i], m.outline.points[m.outline.next(i)]),
+                0.5,
+            );
             let d = sub(mid, point.at);
             let a = d[1].atan2(d[0]);
             sum = if i == 0 { a } else { sum + wrap(a - last) };
@@ -727,7 +904,14 @@ fn regular_part(
     let n = m.points.len();
     let mut fixed: Vec<Option<f64>> = vec![None; n];
     for i in 0..nb {
-        fixed[i] = Some(0.5 * (edge[i] + edge[(i + nb - 1) % nb]));
+        fixed[i] = Some(0.5 * (edge[i] + edge[m.outline.prev(i)]));
+    }
+    // a cross is the same after a quarter turn, so the angle on a hole is
+    // known up to quarter turns against that on the outline
+    for (k, &quarters) in wall.offset.iter().enumerate() {
+        for value in &mut fixed[m.outline.first[k + 1]..m.outline.first[k + 2]] {
+            *value = value.map(|v| v + quarters as f64 * FRAC_PI_2);
+        }
     }
     solve(l, &vec![0.0; n], &fixed, warm, TOLERANCE, MOST_ITERATIONS).0
 }
@@ -782,6 +966,11 @@ fn residual(
                 gi = add(gi, [-v[1] * f, v[0] * f]);
             }
         }
+        for b in wall.poles(m) {
+            let v = sub(a.at, b.at);
+            let f = 0.25 * b.index as f64 / dot(v, v);
+            gi = add(gi, [-v[1] * f, v[0] * f]);
+        }
         g.extend(gi);
     }
     g.iter().all(|v| v.is_finite()).then_some((g, h))
@@ -800,7 +989,6 @@ fn refine(
     if s.is_empty() {
         return Ok(regular_part(m, l, wall, s, None));
     }
-    let outline = &m.points[..m.wall];
     let n = 2 * s.len();
     let scale = (m.area / PI).sqrt();
     let (mut g, mut h) = residual(m, l, wall, s, None).ok_or_else(lost)?;
@@ -851,7 +1039,7 @@ fn refine(
             for (c, v) in step.iter().enumerate() {
                 moved[c / 2].at[c % 2] += v;
             }
-            let stays = moved.iter().all(|p| inside(outline, p.at));
+            let stays = moved.iter().all(|p| m.outline.inside(p.at));
             if let Some((g2, h2)) = stays
                 .then(|| residual(m, l, wall, &moved, Some(&h)))
                 .flatten()
@@ -874,6 +1062,114 @@ fn refine(
         }
     }
     Ok(h)
+}
+
+/// The harmonic measure of each hole: the harmonic function that is 1 on
+/// its wall and 0 on every other wall. A quarter turn more of the cross
+/// angle on a hole adds π/2 of its measure to the harmonic part of the
+/// angle.
+struct HoleMeasures {
+    /// Per hole, the stiffness matrix times its measure.
+    stiff: Vec<Vec<f64>>,
+    /// The Dirichlet products of the measures of two holes.
+    products: Vec<Vec<f64>>,
+}
+
+impl HoleMeasures {
+    fn new(m: &Mesh, l: &Csr) -> Self {
+        let n = m.points.len();
+        let holes = m.outline.holes();
+        let measures: Vec<Vec<f64>> = (0..holes)
+            .map(|k| {
+                let mut fixed: Vec<Option<f64>> = vec![None; n];
+                for value in &mut fixed[..m.wall] {
+                    *value = Some(0.0);
+                }
+                for value in &mut fixed[m.outline.first[k + 1]..m.outline.first[k + 2]] {
+                    *value = Some(1.0);
+                }
+                solve(l, &vec![0.0; n], &fixed, None, TOLERANCE, MOST_ITERATIONS).0
+            })
+            .collect();
+        let stiff: Vec<Vec<f64>> = measures
+            .iter()
+            .map(|w| {
+                let mut y = vec![0.0; n];
+                l.mul(w, &mut y);
+                y
+            })
+            .collect();
+        let products = measures
+            .iter()
+            .map(|a| {
+                stiff
+                    .iter()
+                    .map(|b| a.iter().zip(b).map(|(x, y)| x * y).sum())
+                    .collect()
+            })
+            .collect();
+        Self { stiff, products }
+    }
+
+    /// The quarter turns on the holes that give the field of least energy
+    /// for singular points `s`. With H₀ the harmonic part for no turns
+    /// and ω the measures, the energy of H₀ + (π/2) Σ n ω is a quadratic
+    /// form in the whole numbers n: its smallest value over the real
+    /// numbers is rounded, then single turns are added or taken away
+    /// while that lowers the energy.
+    fn quarter_turns(&self, m: &Mesh, l: &Csr, wall: &WallAngle, s: &[Singular]) -> Vec<i32> {
+        let holes = self.stiff.len();
+        if holes == 0 {
+            return Vec::new();
+        }
+        let none = WallAngle {
+            edge: wall.edge.clone(),
+            raw: wall.raw.clone(),
+            back: wall.back.clone(),
+            turn: wall.turn.clone(),
+            quarter: wall.quarter.clone(),
+            total: wall.total,
+            hole: wall.hole.clone(),
+            offset: vec![0; holes],
+        };
+        let base = regular_part(m, l, &none, s, None);
+        // E(n) − E(0) = 2 b·n + n·C n, in units of (π/2)²
+        let b: Vec<f64> = self
+            .stiff
+            .iter()
+            .map(|y| base.iter().zip(y).map(|(h, y)| h * y).sum::<f64>() / FRAC_PI_2)
+            .collect();
+        let c = &self.products;
+        let energy = |n: &[i32]| -> f64 {
+            (0..holes)
+                .map(|i| {
+                    let ni = n[i] as f64;
+                    2.0 * b[i] * ni + (0..holes).map(|j| ni * c[i][j] * n[j] as f64).sum::<f64>()
+                })
+                .sum()
+        };
+        let real = gauss(c.clone(), b.iter().map(|v| -v).collect()).unwrap_or(vec![0.0; holes]);
+        let mut n: Vec<i32> = real.iter().map(|v| v.round() as i32).collect();
+        let mut best = energy(&n);
+        loop {
+            let mut better = None;
+            for i in 0..holes {
+                for step in [-1, 1] {
+                    n[i] += step;
+                    let e = energy(&n);
+                    if e < best - 1e-12 * best.abs().max(1.0) {
+                        best = e;
+                        better = Some((i, step));
+                    }
+                    n[i] -= step;
+                }
+            }
+            match better {
+                Some((i, step)) => n[i] += step,
+                None => break n,
+            }
+        }
+    }
 }
 
 /// A boundary-aligned cross field on a section, with its singular points
@@ -931,8 +1227,25 @@ impl Field {
         rounded: &[(usize, i32)],
         o: &Options,
     ) -> Result<Self, String> {
-        let mesh = Mesh::new(outline, corners, rounded, o.wall_points)?;
-        let wall = WallAngle::new(&mesh);
+        Self::with_holes(outline, corners, rounded, &[], o)
+    }
+
+    /// The field of a section with holes: bodies in the flow, each a
+    /// closed loop inside the outline with its own corners. The field
+    /// lies along the wall of every hole as along the outline. The cross
+    /// angle then turns round each hole (once round a smooth one), and
+    /// the indices of the singular points sum to 4 (1 − holes) less the
+    /// quarter turns of all corners: a ring has none, a square with a
+    /// round hole four where five blocks meet.
+    pub fn with_holes(
+        outline: &[P2],
+        corners: &[usize],
+        rounded: &[(usize, i32)],
+        holes: &[Hole<'_>],
+        o: &Options,
+    ) -> Result<Self, String> {
+        let mesh = Mesh::new(outline, corners, rounded, holes, o.wall_points)?;
+        let mut wall = WallAngle::new(&mesh);
         let (l, mass) = mesh.laplacian();
         let mut singular = start(&mesh, &l, &mass, &wall, o.start_steps);
         // The start does not see a rounded corner: it leaves the singular
@@ -970,11 +1283,22 @@ impl Field {
         let sum: i32 = singular.iter().map(|s| s.index).sum();
         if sum != wall.total {
             return Err(format!(
-                "the corners of the section do not add up to a block layout: one of them turns by far more or less than a quarter turn (a knife edge, a very flat corner), which no block corner stands for (singular points of total index {sum} where the corners call for {})",
+                "the corners of the section do not add up to a block layout: one of them turns by far more or less than a quarter turn (a knife edge, a very flat corner), which no block corner stands for, or the field has a singular point closer to a wall than its mesh resolves (a small rounding, a thin body) (singular points of total index {sum} where the corners call for {})",
                 wall.total
             ));
         }
-        let regular = refine(&mesh, &l, &wall, &mut singular, o.refine_steps)?;
+        // The quarter turns on the holes are chosen for the places of the
+        // start, the points are moved, and the choice is looked at again:
+        // points that have moved far can call for another.
+        let harmonic = HoleMeasures::new(&mesh, &l);
+        let mut regular = Vec::new();
+        for _ in 0..3 {
+            wall.offset = harmonic.quarter_turns(&mesh, &l, &wall, &singular);
+            regular = refine(&mesh, &l, &wall, &mut singular, o.refine_steps)?;
+            if harmonic.quarter_turns(&mesh, &l, &wall, &singular) == wall.offset {
+                break;
+            }
+        }
         Ok(Self {
             mesh,
             wall,
@@ -1014,6 +1338,10 @@ impl Field {
             let d = sub(p, s.at);
             a += 0.25 * s.index as f64 * d[1].atan2(d[0]);
         }
+        for s in self.wall.poles(&self.mesh) {
+            let d = sub(p, s.at);
+            a += 0.25 * s.index as f64 * d[1].atan2(d[0]);
+        }
         Some((a, t))
     }
 
@@ -1041,7 +1369,7 @@ impl Field {
         let d = sub(q, p);
         let mut best: Option<(f64, f64)> = None;
         for i in 0..m.wall {
-            let (a, b) = (m.outline.point(i), m.outline.point(i + 1));
+            let (a, b) = (m.outline.points[i], m.outline.points[m.outline.next(i)]);
             let e = sub(b, a);
             let det = cross(d, e);
             if det.abs() < 1e-300 {
@@ -1156,6 +1484,10 @@ impl Field {
                     c += 0.25 * other.index as f64 * d[1].atan2(d[0]);
                 }
             }
+            for other in self.wall.poles(m) {
+                let d = sub(s.at, other.at);
+                c += 0.25 * other.index as f64 * d[1].atan2(d[0]);
+            }
             let count = 4 - s.index;
             for k in 0..count.max(0) {
                 let phi = 4.0 / count as f64 * (c + k as f64 * FRAC_PI_2);
@@ -1177,8 +1509,28 @@ impl Field {
         lines
     }
 
+    /// The wall as the field sees it, loop by loop: the outline
+    /// counter-clockwise, then the holes clockwise.
+    pub fn outline(&self) -> &Outline {
+        &self.mesh.outline
+    }
+
+    /// The holes of the section.
+    pub fn holes(&self) -> usize {
+        self.mesh.outline.holes()
+    }
+
+    /// The quarter turns of the cross angle on each hole against the
+    /// angle of its wall.
+    pub fn quarter_turns(&self) -> &[i32] {
+        &self.wall.offset
+    }
+
     /// The layout of the section (step 5).
     pub fn layout(&self) -> Result<Layout, String> {
+        if self.holes() > 0 {
+            return Err("the layout of a section with holes is not built: its field and its singular points are".into());
+        }
         arrange(self, self.separatrices())
     }
 }
@@ -2152,6 +2504,235 @@ mod tests {
                 let off = cross(tangent, d).abs().asin().to_degrees();
                 assert!(off < 4.0, "{name}: {off:.1} degrees off the wall at {p:?}");
             }
+        }
+    }
+
+    /// A circle without its last point (the first again).
+    fn circle(centre: P2, radius: f64, pieces: usize) -> Vec<P2> {
+        let mut points = arc(centre, radius, 0.0, TAU, pieces);
+        points.pop();
+        points
+    }
+
+    /// The largest angle between a direction of the cross and the wall's
+    /// tangent, a little inside the wall, over all smooth wall edges.
+    fn off_the_walls(field: &Field) -> f64 {
+        let o = field.outline();
+        let h = field.mesh_size();
+        let mut worst: f64 = 0.0;
+        for i in 0..o.points.len() {
+            let (a, b) = (o.points[i], o.points[o.next(i)]);
+            let tangent = mul(sub(b, a), 1.0 / norm(sub(b, a)));
+            let before = sub(a, o.points[o.prev(i)]);
+            let after = sub(o.points[o.next(o.next(i))], b);
+            if cross(before, tangent).abs() > 0.2 * norm(before)
+                || cross(tangent, after).abs() > 0.2 * norm(after)
+            {
+                continue;
+            }
+            // the section lies to the left of every loop
+            let inward = [-tangent[1], tangent[0]];
+            let p = add(mul(add(a, b), 0.5), mul(inward, 0.3 * h));
+            let d = field.direction(p, tangent).unwrap();
+            worst = worst.max(cross(tangent, d).abs().asin().to_degrees());
+        }
+        worst
+    }
+
+    /// Keep: a ring has no singular point, and its field runs round it:
+    /// at every radius one direction of the cross is the tangent of the
+    /// circle (Poincaré–Hopf with one hole: 4 (1 − 1) = 0, and the cross
+    /// angle turns once round the hole). Three rules give this and each
+    /// breaks it alone. Without the turn round the hole the wall values
+    /// of the harmonic part jump on the outline. Without the count of the
+    /// holes in the sum of the indices the field is refused (four points
+    /// wanted, none there). And the angle on the hole is known up to
+    /// quarter turns only: here the wall of the hole gives it two quarter
+    /// turns off the one that fits the outline, and a field built on that
+    /// lies along both walls but is turned by 45° half way between them.
+    /// No section with one wall has any of the three.
+    #[test]
+    fn a_ring_has_no_singular_point_and_its_field_runs_round() {
+        let outline = circle([0.0, 0.0], 1.0, 96);
+        let hole = circle([0.0, 0.0], 0.4, 48);
+        let holes = [Hole {
+            points: &hole,
+            ..Hole::default()
+        }];
+        let field = Field::with_holes(&outline, &[], &[], &holes, &coarse()).unwrap();
+        assert_eq!(field.holes(), 1);
+        assert!(field.singular.is_empty(), "{:?}", field.singular);
+        assert_eq!(field.quarter_turns()[0].rem_euclid(4), 2);
+        for radius in [0.5, 0.6, 0.7, 0.8, 0.9] {
+            for k in 0..12 {
+                let a = TAU * k as f64 / 12.0 + 0.1;
+                let p = [radius * a.cos(), radius * a.sin()];
+                let tangent = [-a.sin(), a.cos()];
+                let d = field.direction(p, tangent).unwrap();
+                let off = cross(tangent, d).abs().asin().to_degrees();
+                assert!(off < 2.0, "{off:.1} degrees off the circle at {p:?}");
+            }
+        }
+        assert!(off_the_walls(&field) < 4.0);
+        // a point in the hole is not in the section
+        assert!(field.direction([0.1, 0.1], [1.0, 0.0]).is_none());
+        assert!(field.layout().is_err(), "no layout with holes yet");
+    }
+
+    /// Keep: a round hole in a square gets the four points where five
+    /// blocks meet, on the diagonals, at one distance from the middle and
+    /// close to the hole: the O-grid round a tube in a duct. Their
+    /// indices sum to 4 (1 − 1) − 4 = −4, the four quarter turns of the
+    /// square's corners taken off nothing. The hole pulls a point of
+    /// index −1 like a point of index 4 in its middle and pushes it off
+    /// its wall, and in a wide section the two balance at 1.13 times the
+    /// radius of the hole (`research/mesher-2d.md`); at this mesh size
+    /// the points stay a mesh size or two off the wall, within 1.5 times
+    /// the radius. A refinement without the pull of the hole in the
+    /// gradient at a point leaves them where the start put them, half
+    /// way to the corners or further. The ring has no point to place.
+    /// The five lines that leave each point start along the cross: the
+    /// turn of the field round the hole is part of the angle they start
+    /// at, and without it they start 36° off, between two directions of
+    /// the cross.
+    #[test]
+    fn a_round_hole_in_a_square_gets_four_points_on_the_diagonals() {
+        let outline = vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let hole = circle([0.0, 0.0], 0.35, 48);
+        let holes = [Hole {
+            points: &hole,
+            ..Hole::default()
+        }];
+        let field =
+            Field::with_holes(&outline, &[0, 1, 2, 3], &[], &holes, &Options::default()).unwrap();
+        assert_eq!(field.singular.len(), 4, "{:?}", field.singular);
+        let radii: Vec<f64> = field.singular.iter().map(|s| norm(s.at)).collect();
+        for s in &field.singular {
+            assert_eq!(s.index, -1);
+            assert!(
+                (s.at[0].abs() - s.at[1].abs()).abs() < 0.03,
+                "off the diagonal: {:?}",
+                s.at
+            );
+            assert!((norm(s.at) - radii[0]).abs() < 0.03, "{radii:?}");
+        }
+        assert!(radii[0] > 0.35 && radii[0] < 1.5 * 0.35, "{radii:?}");
+        let mut quadrants: Vec<(bool, bool)> = field
+            .singular
+            .iter()
+            .map(|s| (s.at[0] > 0.0, s.at[1] > 0.0))
+            .collect();
+        quadrants.sort_unstable();
+        quadrants.dedup();
+        assert_eq!(quadrants.len(), 4, "one point in every quadrant");
+        assert!(off_the_walls(&field) < 4.0);
+        // five lines leave each of the points, each along a direction of
+        // the cross a mesh size on
+        let lines = field.separatrices();
+        assert_eq!(lines.len(), 20);
+        for line in &lines {
+            let d = sub(line.points[1], line.points[0]);
+            let d = mul(d, 1.0 / norm(d));
+            let along = field.direction(line.points[1], d).unwrap();
+            let off = cross(d, along).abs().asin().to_degrees();
+            assert!(off < 10.0, "a line leaves {off:.0} degrees off the cross");
+        }
+    }
+
+    /// Keep: the quarter turns on the holes are those of least field
+    /// energy for the places the singular points end at, not for those
+    /// the start left them at. With a large and a small body in a duct
+    /// the choice made for the places of the start ([2, −1]) is another
+    /// than the one that fits the refined places ([2, 0]): a field kept
+    /// on the first choice lies along every wall, with more energy than
+    /// it needs and its lines turned between the bodies. In the sections
+    /// with one hole of the other tests the choice never changes.
+    #[test]
+    fn the_turns_on_the_holes_fit_the_places_the_points_end_at() {
+        let outline = vec![[-1.5, -1.0], [1.5, -1.0], [1.5, 1.0], [-1.5, 1.0]];
+        let large = circle([-1.0, -0.5], 0.25, 40);
+        let small = circle([0.85, 0.43], 0.12, 24);
+        let holes = [
+            Hole {
+                points: &large,
+                ..Hole::default()
+            },
+            Hole {
+                points: &small,
+                ..Hole::default()
+            },
+        ];
+        let field =
+            Field::with_holes(&outline, &[0, 1, 2, 3], &[], &holes, &Options::default()).unwrap();
+        assert_eq!(field.singular.len(), 8, "{:?}", field.singular);
+        let (l, _) = field.mesh.laplacian();
+        let again = HoleMeasures::new(&field.mesh, &l).quarter_turns(
+            &field.mesh,
+            &l,
+            &field.wall,
+            &field.singular,
+        );
+        assert_eq!(field.quarter_turns(), again);
+    }
+
+    /// Keep: a hole with corners takes a quarter turn of the field's turn
+    /// round it for each corner. A square hole in a square, side by side,
+    /// has none left (4 − 4), the section needs no singular point, and
+    /// the field is the same cross everywhere, along the sides. With the
+    /// corners of a hole left out of its count the hole would turn the
+    /// field once and four points would be wanted; with their sign taken
+    /// as on the outline (where a square's corners are convex) the hole
+    /// would count eight. The round holes of the other tests have no
+    /// corners.
+    #[test]
+    fn a_square_hole_takes_the_turn_of_its_corners() {
+        let outline = vec![[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
+        let hole = vec![[-0.4, -0.4], [0.4, -0.4], [0.4, 0.4], [-0.4, 0.4]];
+        let holes = [Hole {
+            points: &hole,
+            corners: &[0, 1, 2, 3],
+            rounded: &[],
+        }];
+        let field = Field::with_holes(&outline, &[0, 1, 2, 3], &[], &holes, &coarse()).unwrap();
+        assert!(field.singular.is_empty(), "{:?}", field.singular);
+        for p in [
+            [0.7, 0.0],
+            [0.6, 0.65],
+            [-0.7, 0.3],
+            [0.1, -0.8],
+            [0.55, -0.5],
+        ] {
+            let d = field.direction(p, [1.0, 0.0]).unwrap();
+            assert!(d[1].abs() < 0.02, "the cross at {p:?} is turned: {d:?}");
+        }
+    }
+
+    /// Keep: a hole is the same hole either way round, and wherever it is
+    /// given: counter-clockwise or clockwise, the field and its singular
+    /// points are the same. A hole taken as it comes (not turned so that
+    /// the section lies to its left) has its wall angle half a turn off
+    /// and its turn with the wrong sign.
+    #[test]
+    fn a_hole_is_taken_either_way_round() {
+        let outline = vec![[-1.5, -1.0], [1.5, -1.0], [1.5, 1.0], [-1.5, 1.0]];
+        let hole = circle([-0.3, 0.1], 0.3, 40);
+        let mut turned = hole.clone();
+        turned.reverse();
+        let places = |hole: &[P2]| -> Vec<P2> {
+            let holes = [Hole {
+                points: hole,
+                ..Hole::default()
+            }];
+            let field = Field::with_holes(&outline, &[0, 1, 2, 3], &[], &holes, &coarse()).unwrap();
+            let mut at: Vec<P2> = field.singular.iter().map(|s| s.at).collect();
+            at.sort_by(|a, b| a[1].atan2(a[0]).total_cmp(&b[1].atan2(b[0])));
+            at
+        };
+        let (a, b) = (places(&hole), places(&turned));
+        assert_eq!(a.len(), 4);
+        assert_eq!(b.len(), 4);
+        for (p, q) in a.iter().zip(&b) {
+            assert!(norm(sub(*p, *q)) < 0.02, "{p:?} against {q:?}");
         }
     }
 
