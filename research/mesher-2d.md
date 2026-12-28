@@ -1546,3 +1546,145 @@ that can be measured.
 - The measurement cell by cell against the centre lines, the pick
   (`mesh2d.layout`, `alternatives` in `blocks.json`, the picture), the
   guide and a recipe: the next parts.
+
+## Step 2, part 3f: the patches get cells that fit
+
+Requirements section 4h, PL-19 (second part), ALG-16. The patches of
+part 3e are a T-mesh: a line that stopped on another leaves a node on a
+side of the patch beyond. A grid of quads needs a whole number of
+cells on every edge and, round every patch, the same number on the two
+sides that face each other. This part finds such counts and lays a
+grid in every patch (`mesh2d::patch_grid`), so that the two layouts
+can be measured cell by cell for the first time, on the inside alone.
+No command changes: the grid lies on the walls of the field, not yet
+on the loops of the wall layers.
+
+### Method
+
+Counts chosen edge by edge do not fit: on a staircase with cells of
+0.75, an edge of length 2 asks for 3 cells and the two edges of length
+1 that face it for 1 each. The counts that fit are found on strips,
+the idea of the quantization of Campen, Bommes & Kobbelt 2015:
+
+- **Strips.** With every line traced on to the wall (the classical
+  layout of part 3e, `patches::Options::stop` off), the lines cut the
+  section into faces without a node on a side, and the faces line up
+  in strips: from a face through the side that faces the one it was
+  entered by, until a wall. Any whole number of cells across each
+  strip, none included, fits everywhere. An edge of the patches is
+  made of the pieces all lines cut it into (found by their span along
+  the line or the wall) and has the sum of the cells of their strips.
+- **What a strip gets.** Each piece asks for its length in cells of
+  the mesh there (the size field at twice the size asked, as for the
+  centre-line blocks). A strip gets the mean of what its pieces ask,
+  rounded; one that asks for less than half a cell gets none, and the
+  lines on its two sides then lie in one line of the grid. With
+  `Options::finest` the piece that asks for the most decides.
+- **No edge without a cell.** An edge of the patches whose strips all
+  got none gets one cell, through the strip of it that asks for the
+  most (so the counts still fit).
+- **The grid.** The nodes on an edge cut it into pieces that each ask
+  for the same number of cells, closer together where the cells asked
+  for are small. The nodes inside a patch are laid between its four
+  sides by transfinite interpolation (Gordon & Hall 1973). The nodes
+  on walls stay; the others are smoothed like those of the centre-line
+  blocks (`Grid::smooth`).
+
+Not built from Lyon, Campen & Kobbelt 2021: the counts as one
+optimisation over all strips with the cells of every patch as its
+cost. Here every strip is rounded by itself, which is exact for the
+sum of squares of what the pieces of a strip ask against what they
+get, and takes no solver.
+
+### Measured against the centre lines, cell by cell (ALG-16)
+
+`cargo run --release -p mesh-algorithms --example mesh2d_patch_grid`,
+400 wall points of the field. Both layouts fill the same inside with
+the same size field, before the join to the wall layers and before the
+cells are split; both are smoothed with the same 300 steps. Least and
+mean are scaled Jacobians; the last column is the side of a cell (the
+root of its area) over the size asked where it lies.
+
+| Outline | Layout | Cells | Least, raw | Least, smoothed | Below 0.4 | Mean | Inner irregular nodes | Cell over size asked: least, mean, most |
+|---|---|---:|---:|---:|---:|---:|---:|---|
+| channel | centre lines | 1,356 | 0.213 | 0.599 | 0 | 0.957 | 22 | 0.33, 0.68, 1.17 |
+| | patches | 722 | 0.284 | 0.763 | 0 | 0.929 | 1 | 0.35, 0.86, 2.28 |
+| cylinder in a duct | centre lines | 149 | 0.882 | 0.883 | 0 | 0.985 | 4 | 0.76, 0.96, 1.08 |
+| | patches | 178 | 0.864 | 0.840 | 0 | 0.990 | 0 | 0.78, 0.88, 1.22 |
+| backward step | centre lines | 429 | 0.371 | 0.683 | 0 | 0.977 | 1 | 0.50, 0.71, 1.39 |
+| | patches | 341 | 0.555 | 0.621 | 0 | 0.968 | 0 | 0.60, 0.78, 1.74 |
+| airfoil | centre lines | 870 | 0.736 | 0.610 | 0 | 0.954 | 4 | 0.37, 0.65, 1.24 |
+| | patches | 614 | 0.332 | 0.507 | 0 | 0.860 | 0 | 0.21, 0.73, 2.06 |
+| plate with holes | centre lines | 699 | 0.726 | 0.738 | 0 | 0.966 | 28 | 0.51, 0.75, 1.13 |
+| | patches | 738 | 0.052 | 0.307 | 14 | 0.860 | 0 | 0.39, 0.72, 1.31 |
+| three-element wing | centre lines | 1,728 | folded | folded | 116 | 0.852 | 30 | 0.02, 0.53, 1.43 |
+| | patches | no layout | | | | | | |
+
+The patches have 33, 8, 4, 8 and 48 strips; no strip and no edge is
+left without a cell on these outlines, and the counts and the grid
+take 1 to 13 ms. An irregular node of the patches on a wall (a corner
+put there for a place of five blocks) is a boundary node and not
+counted; the centre lines have theirs inside.
+
+- **Channel**: the patches are the better blocking: half the cells, a
+  worst cell of 0.76 against 0.60, one inner irregular node against 22.
+- **Cylinder and step**: about the same.
+- **Airfoil**: the centre lines are better (0.61 against 0.51, mean
+  0.95 against 0.86). The patches are an H-grid of 8 patches round the
+  ring; the size field grows away from the airfoil, so the two sides
+  of a patch that face each other ask for different spacings and the
+  cells between them shear.
+- **Plate**: the centre lines are clearly better (0.74 against 0.31
+  with 14 cells below 0.4). In the narrow gaps between a hole and the
+  outline the lines from the corners on the rings run along the wall,
+  and the patches between such a line and the wall are long crescents.
+- **The sizes asked** are met on the mean by both (0.65 to 0.96 of the
+  size asked). The centre lines are nowhere coarser than 1.4 times the
+  size asked, since the finer wall of a block decides. The patches are
+  up to 2.3 times coarser in places: a strip runs through the whole
+  part with one count.
+
+Two choices measured on the way:
+
+| Outline | Even spacing on an edge: least smoothed, most cell over size | Spacing by the sizes asked (kept) | The finest place decides: cells, least smoothed, most cell over size |
+|---|---|---|---|
+| channel | 0.642, 2.45 | 0.763, 2.28 | 2,694, 0.497, 1.21 |
+| cylinder in a duct | 0.845, 1.28 | 0.840, 1.22 | 200, 0.846, 1.11 |
+| backward step | 0.923, 2.97 | 0.621, 1.74 | 510, 0.609, 1.47 |
+| airfoil | 0.489, 2.10 | 0.507, 2.06 | 1,524, 0.447, 1.48 |
+| plate with holes | 0.261, 1.23 | 0.307, 1.31 | 1,285, folded, 1.01 |
+
+Spacing by the sizes asked is kept: better or equal on four outlines
+after smoothing, and the cells follow the sizes along every edge. Only
+the step is better with even spacing (all its cells are rectangles
+then). The finest place as the count of a strip meets the sizes like
+the centre lines do, with two to four times the cells and a folded
+plate; the mean is kept, `finest` stays as a switch for the benchmark.
+
+Outcome: neither layout is better on every part, which is what PL-19
+expects (the better one proposed, the other kept as the alternative).
+The patches win on the channel, the centre lines on the plate and the
+airfoil. **The centre lines stay the layout that is proposed** until
+the patches are blocks on the wall layers and the whole meshes can be
+compared.
+
+### What part 3f leaves open
+
+- **The patches on the loops of the wall layers**: the grid lies on
+  the walls of the field (a tight rounding as a polygon corner, a
+  small body as a box; a bent wall is cut from node to node, 1 % of
+  the area on the plate). The wall nodes have to go onto the loops and
+  the grid be joined to the layers, split and checked like the
+  centre-line blocks.
+- **Cells coarser than asked**: a strip has one count from wall to
+  wall. A split of a strip where it runs from fine to coarse needs
+  two irregular nodes; not built.
+- **Opposite sides with different spacings** shear the cells of a
+  patch (the airfoil); a spacing shared by the two sides, or a
+  smoothing that keeps the grid lines along the field, would help.
+- **Crescents between a line and the wall it runs along** (the plate):
+  such a line should end on the wall or be left out.
+- **A strip without a cell between two nodes on one side**: the edge
+  between them gets a cell; letting the two nodes fall together was
+  not needed on the test outlines and is not built.
+- The wing, the pick, the guide and a recipe as in part 3e.
