@@ -982,6 +982,35 @@ fn join(
     })
 }
 
+/// The region the blocks of the inside are laid in: what the wall layers
+/// leave, at twice the size.
+#[derive(Clone, Debug, Default)]
+pub struct Inside {
+    /// Its loops, the region on the left of each: the outline
+    /// counter-clockwise, bodies clockwise.
+    pub loops: Vec<Vec<P2>>,
+    /// Per loop and point: a sharp corner.
+    pub sharp: Vec<Vec<bool>>,
+}
+
+/// The region [`mesh`] lays its blocks in, with its corners: what a
+/// layout of another kind has to fill to be measured against them.
+pub fn inside(outline: &Outline, options: &Options) -> Result<Inside, Refusal> {
+    let prepared = outline::prepare(outline)?;
+    let (coarse, firsts, _) = quads::twice(options);
+    let (layered, _) = super::rings(&prepared, &coarse, &firsts, 2.0, quads::FAN)?;
+    let core = core(&layered, &prepared.loops)?;
+    let loops = layered
+        .core
+        .iter()
+        .map(|ring| ring.iter().map(|&v| layered.nodes[v]).collect())
+        .collect();
+    Ok(Inside {
+        loops,
+        sharp: core.marks.sharp,
+    })
+}
+
 /// The blocks of the inside at twice the size, as [`mesh`] lays them,
 /// and their grid or why there is none.
 pub fn layout(

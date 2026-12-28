@@ -986,3 +986,148 @@ the lines below it give the counts and the reason of each place.
   own; the centre lines themselves are not drawn.
 - **Even counts**: the blocks are reported after the split, so every
   count is even.
+
+## Step 2, part 3b: the cross field takes bodies in the flow
+
+PL-19 asks for a rival of the blocks along the centre lines: the layout
+of KoflCraft's cross field (`mesh_algorithms::block::cross_field`, built
+for the sections of sweeps, `research/automatic-rough-blocking.md`),
+extended to holes. This part extends the field and its singular points
+and measures them on the six test outlines. It does not make a layout of
+a section with holes yet: what was measured decides how that is done.
+
+### Method for holes
+
+Derived here on the method of the field for one wall (Bunin 2008; Viertel
+& Osting 2019; Bethuel, Brezis & Hélein 1994, cited in the module); no
+code was read.
+
+- **Loops.** The outline is taken counter-clockwise and every hole
+  clockwise, so the section lies to the left of every wall. The loops
+  are laid end to end in one arc coordinate, and the mesh of the field
+  is the constrained Delaunay triangulation of all of them with the
+  triangles inside the holes left out.
+- **Count.** The wall of the outline turns once, the wall of a hole once
+  the other way. The indices of the singular points sum to
+  4 (1 − holes) − Σm quarter turns (Poincaré–Hopf), m the quarter turns
+  of the corners of all loops: a ring needs none, a square with a round
+  hole four of index −1, a square with a square hole none.
+- **The turn round a hole.** The cross angle θ is no single-valued
+  function in a section with holes: along a loop round a hole it grows
+  by a quarter turn times K = 4 + Σm of the hole's corners (4 for a
+  smooth hole). θ is therefore written as
+  θ = Σ (k_j/4) arg(x − a_j) + Σ (K_h/4) arg(x − c_h) + H: the singular
+  points a_j, a fixed point c_h inside every hole (the centre of the
+  largest triangle of the triangulation in it) and a harmonic H that is
+  single-valued. Where c_h lies in its hole makes no difference: moving
+  it changes the arg term by a function that is harmonic in the section
+  and goes into H.
+- **Quarter turns between the walls.** A cross is the same after a
+  quarter turn, so the wall of each hole gives θ only up to a whole
+  number n_h of quarter turns against the outline. With ω_h the harmonic
+  measure of hole h (1 on it, 0 on the other walls) the field energy of
+  H₀ + (π/2) Σ n_h ω_h is a quadratic form in the n_h. Its smallest
+  value over the real numbers is rounded and single turns are added or
+  taken away while that lowers the energy. The choice is made again
+  after the singular points have moved, until it stays: with a large
+  and a small body in a duct the choice for the places of the start
+  ([2, −1]) is not the one for the refined places ([2, 0]). On a ring
+  whose two walls start at the same angle the choice is two quarter
+  turns: without it the field lies along both walls and is turned by
+  45° half way between them.
+- **Refinement.** As for one wall, with the pull of the fixed points
+  c_h in the gradient at every singular point.
+
+### Where the points sit beside a round body
+
+For a round hole of radius r in a wide section the place follows in
+closed form. A singular point of index k/4 at a keeps the field along
+the circle when it has a mirror point of the same index at r²/ā and one
+of the opposite index in the middle; with four points of index −¼ on the
+diagonals at the distance d the middle carries 8 quarters (4 of the
+hole's own turn and one for each point). The gradient of the regular
+part vanishes at a point where
+
+8/d − 3/(2d) − 2d/(d² − s²) − 2d/(d² + s²) = 0, s = r²/d,
+
+which is (d/r)⁸ = 13/5: **d = 1.127 r**. The four points where five
+blocks meet lie 0.13 radii off the wall of a round body. (On a disc the
+same reckoning gives the 0.850 r of the O-grid, (3/11)^(1/8).)
+
+Measured (`cargo run --release -p mesh-algorithms --example
+mesh2d_cross_field -- theory`: a hole of radius 0.5 in a square of side
+4):
+
+| Wall points | Mesh size over the radius | Distance over the radius | Time |
+|---:|---:|---|---:|
+| 240 | 0.160 | 1.017 to 1.087 | 0.5 s |
+| 480 | 0.080 | 1.107 to 1.113 | 8 s |
+| 720 | 0.053 | 1.124 to 1.127 | 44 s |
+| 960 | 0.040 | 1.126 to 1.126 | 81 s |
+
+A mesh of the field coarser than 0.1 radii does not resolve the place:
+the points stay where the mesh lets them, less than a mesh size off the
+wall.
+
+For a block layout this means: beside a body the corners of the field's
+blocks lie closer to the wall than one cell of the mesh at twice the
+size is wide. They are corners on the ring of the body, which is where
+the blocks along the centre lines have theirs.
+
+### Measured on the six outlines (ALG-16)
+
+`cargo run --release -p mesh-algorithms --example mesh2d_cross_field`:
+the field of the inside (what the wall layers leave, at twice the size,
+with the corners the centre-line blocks get: `mesh2d::block_quads::inside`,
+`mesh2d::field::of`) with 400 wall points, against the blocks along the
+centre lines. "Fewest" is the fewest irregular nodes any quad mesh of
+the outline has; the nodes and the time of the centre lines are those of
+the whole mesh.
+
+| Outline | Loops | Fewest | Centre lines: nodes | blocks | time | Field: points | within 3 mesh sizes of a wall | lines | time |
+|---|---:|---:|---:|---:|---:|---|---:|---:|---:|
+| channel | 6 | 20 | 22 | 75 | 267 ms | refused: index −10 found, −20 wanted | | | 0.4 s |
+| cylinder in a duct | 2 | 4 | 4 | 24 | 15 ms | 4 | 4 | 20 | 3.8 s |
+| backward step | 1 | 0 | 4 | 12 | 76 ms | refused: 0 found, −1 wanted | | | 0.1 s |
+| airfoil | 2 | 2 | 11 | 18 | 159 ms | refused: 0 found, −4 wanted | | | 1.1 s |
+| plate with holes | 10 | 36 | 32 | 100 | 110 ms | 36 | 36 | 180 | 0.8 s |
+| three-element wing | 4 | 6 | 92 | 28 | 1,201 ms | refused: 0 found, −12 wanted | | | 1.1 s |
+
+- **Cylinder in a duct**: the field gives the layout a hand blocking
+  has: four nodes of five blocks on the diagonals of the ring, a line
+  from each to the two walls and along the ring. Its four points are
+  the four irregular nodes of the centre-line blocks.
+- **Plate with holes**: all 36 points are found, but in the narrow gaps
+  between the holes they are shared out unevenly (1 to 6 beside a hole)
+  and their lines run side by side through the gaps. The centre lines
+  are at home in such gaps.
+- **Refused on four**: the start of the field does not find all points.
+  The missing ones lie closer to a wall than the mesh of the field
+  resolves: beside the rounding the wall layers leave at the corner of
+  the step (its radius is the thickness of the layers), at the two ends
+  of each vane of the channel (found: one point per end, needed: two),
+  round the trailing edges of the airfoil and the wing. A finer mesh of
+  the field is no way out: the field costs 0.1 to 4 s at 400 wall points
+  already and 81 s at 960, against 15 to 1,200 ms for the whole mesh of
+  blocks.
+
+Outcome so far: **the centre lines stay the layout that is proposed.**
+The field is not a layout yet. Its strength shows on the cylinder; its
+points beside bodies are corners on their rings.
+
+### What part 3b leaves open
+
+- **Corners on the rings.** A singular point closer to a wall than a
+  block is wide has to be taken on the wall as a corner of the field,
+  as `Field::with_rounded` does for the rounded corner of a sweep
+  section. Then the four refused outlines have a field: a vane of the
+  channel gets two corners at each end and no point in the flow.
+- **The layout**: `Field::layout` refuses a section with holes. Lines
+  from the corners on the rings and the points left in the flow have to
+  be joined into four-sided patches (lines side by side as one, as for
+  one wall), with counts that fit round every ring.
+- **The mesh and the pick**: the patches as blocks joined to the wall
+  layers, measured cell by cell against the centre lines, and the key in
+  `settings.json` that picks one (`alternatives` of `blocks.json`).
+- **Time**: the field is 5 to 250 times slower than the whole block
+  mesh; its mesh is even and does not get finer near bodies.
