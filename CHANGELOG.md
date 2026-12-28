@@ -8,6 +8,7 @@ Nothing yet.
 
 | Version | Milestone | Highlights |
 |---|---|---|
+| 1.1.1 (2026-12-29) | Fixes to 1.1.0 | The quick start's pipe junction meshes without a settings file; opening layers and layers beside a symmetry plane no longer stop the mesh (`MESH006`) or keep it running without end; the same input gives the same file; OpenFOAM's own `checkMesh` reads the OpenFOAM export; repaired links in the docs. |
 | 1.1.0 (2026-12-27) | M5b, B4 and KE3 in work | Released with MurmelCraft 1.1.0 and FoehnCraft 2.4.0. `kofl heal` finds and repairs broken STLs; an STL is in millimetres and its mesh in metres; the heat exchanger meshes at default sizes with half the memory and a hand-off five times as fast; every zone of a STEP assembly held to its CAD volume, contacts on spheres; far fewer steep cells at swept tubes and plates; ducts with sharp edges of any angle; automatic blocks for round T-junctions and swept-back wheel passages with wall layers; closing valves in motion bundles (format 0.4); a quick start. |
 | 1.0.0 (2026-12-24) | M5b first stages, B4 in work | STEP assemblies as one mesh of fluids and solids with shared contacts on the exact CAD faces, thin plates and tube walls as swept prisms, a table of regions; the flow space of metal parts found from their openings (`kofl flow`); automatic rough blocking of pipes, parts of revolution, sectors and vaned wheel passages with your confirm; several materials in block meshes and a finned pipe solved by FoehnCraft; periodic pairs; porous structures in housings; Fluent part meshes connected, ICEM CFD blockings imported; feature lines, heal checks and repairs; a bill of materials with every download. **From 1.0 on, every 1.x version reads the files that 1.0.0 reads.** |
 | 0.6.0 (2026-12-08) | Block-dominant meshing, block grids on CAD | Variational block grid as default (B0, B1), block nodes sliding on cylinders, STL walls and exact STEP faces with kept or relaxed edges (B2, `step.inspect`), a hand-made all-hexahedra template of a 4-valve engine head with ports (B3) and a 3.5x faster smoother; no tangled cells (CORE-09), walls of surfaces of revolution at every position (CORE-10); motion bundles from mesh files and STLs with an epoch planner (KE2), crank offset; rotor and stator zones (MD-01, MD-02, MD-05). |
@@ -18,6 +19,36 @@ Nothing yet.
 | 0.3.0 (2026-11-28) | Block-dominant meshing, first steps | Region proposal (`regions.propose`: heat-method wall distance, flow potential, skeleton, regions) and sweep fill (`regions.fill`: swept O-grids of hexahedra joined conformally to polyhedra, MD-25; H-grid for rectangular ducts), with the elbow and the joined Manifold read back by FoehnCraft in the acceptance run; block T-junctions with a count solve, triangle and tet splits in 3D and a measured 3D trigger; ready-to-run programs for macOS, Linux and Windows on each release; README hero pictures. |
 | 0.2.0 (2026-11-27) | Galleries and install guide | Example gallery (eight block-mesher and eleven polyhedral entries), recipes and an application gallery (heat exchanger shell side, seven-tube furnace, three-element airfoil), every entry with its exact commands, checked numbers and a MurmelCraft picture; install guide for macOS, Linux and Windows. No change to the mesher, its file formats or its tools. |
 | 0.1.0 (2026-11-26) | M1 done, M2 to M5 and MB1 as prototypes | First release. Clipped Voronoi polyhedra in a box (M1, verified), convex STL meshing with size fields, geometry-derived sizes and boundary patch tools (M2), nonconvex ducts on a Rust scaffold with prism layers to the ports, named wall patches, flush openings, zero-thickness shells, polygon-prism layers and the solver rules of production codes (M3 to M5 prototypes), a block-structured mesher with templates (pipe, elbow, airfoil C-grid, multi-element airfoil), edit tools, elliptic smoothing and a layout optimiser (MB1), the blocked VTKHDF hand-off read by FoehnCraft and MurmelCraft, and one tool registry behind the CLI and the MCP server. **Every mesh checked before it is written; FoehnCraft reads every acceptance mesh back in CI; the seven-tube furnace (1.9 million cells) passes the solver rules.** |
+
+## 1.1.1 (2026-12-29) – pipe junctions with size sources, and an export OpenFOAM has read
+
+**In one paragraph.** KoflCraft 1.1.1 holds only fixes to 1.1.0; it reads
+and writes the same files. A pipe junction like the one of the quick start
+no longer needs a settings file, and size sources near its openings, its
+symmetry plane or its rounded edge no longer stop the mesh. Two runs with
+the same input now give the same file.
+
+### Known limits
+
+- The known limits of 1.1.0 stand, but for the junction.
+- The OpenFOAM export is offered for box meshes only.
+- What 1.1.0 changed in the import of ICEM CFD blockings is tested on small
+  blockings; it was not yet run again on large ones.
+
+### Ducts
+
+- **The junction of the quick start meshes without a settings file.** It stopped with `MESH001` ("differs from the STL by -0.202 % in volume (limit 0.200 %)"). With layers at the openings the wall is remeshed twice, and each time alone kept the limit; now both together do.
+- **Layers beside a symmetry plane give way there too.** Where the wall is curved about as strongly as the layers are thick, the layers get thinner. Only on a symmetry plane they kept their full height, so they turned a facet of the plane over or ran into each other, and the run stopped with `MESH006`. This showed with size sources near the rounded edge of a branch. A mesh that was built before is built the same way: the layers give way on the plane only where they do not fit otherwise.
+- **Opening layers end at the opening.** A line that the cells of these layers follow could creep on along the opening, into the line beside it (a tangled cell, `MESH006`) or for so many steps that the run did not end within minutes. It ends there now, as it did already for STEP files. Of 72 random sets of size sources on the junction of the quick start all mesh now.
+- **The same input gives the same file again.** With opening layers a few points could differ from run to run by about 0.1 µm (1e-4 of the STL's millimetres).
+
+### Export
+
+- **OpenFOAM export checked by OpenFOAM.** The acceptance run has OpenFOAM's own `checkMesh` read the `polyMesh` of every box fixture (`cargo m1 --require-openfoam`): each must end with `Mesh OK` and show the points, faces, cells, patches and volume of KoflCraft's summary. The export is still offered for box meshes only.
+
+### Docs
+
+- **Docs links repaired.** Nine links of the changelog pointed outside the repository, two section links had gone stale, and links to six files that left with the convex STL mesher and the channel prototype now say so.
 
 ## 1.1.0 (2026-12-27) – broken STLs healed, millimetres, leaner assemblies and swept wheel passages
 
