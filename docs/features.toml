@@ -2179,3 +2179,68 @@ tests = [
 commands = ["cargo test --release -p mesh-porous --test grading"]
 gaps = "The wall counts to first order (field over gradient), so a sheet thick against its cell comes out a few percent thinner, as without a grading; smallest printable walls and passages are not checked (stage 6); no grading towards a target solid fraction (PS-25) or from a result or a scan (PS-26); a cylindrical frame's cells narrow to nothing at its axis; `kofl mesh` does not mesh it yet (stage 5)"
 
+
+[[feature]]
+id = "mesher-2d-section"
+title = "2D parts: the section found in a STEP file or an STL, names proposed and changed (PL-01 to PL-08, PL-25)"
+requirements = ["PL-01", "PL-02", "PL-03", "PL-04", "PL-05", "PL-06", "PL-07", "PL-08", "PL-25"]
+grade = "partial"
+how = "`mesh_engine::mesh2d::part` finds whether a part is one section pushed straight through a thickness: in a STEP file from its faces (two flat parallel faces, between them only faces along the push), in triangles from the facets (those in the lowest and the highest plane across the push, every other on edge). The outline is read exactly from STEP (lines, arcs) and recognised in the polygon of an STL (`mesh_algorithms::mesh2d::recognise`: circle fits over runs of four corners or more, searched twice so that no arc is cut at the polygon's start). The flue gas channel of `test-fixtures/flue-gas-channel` gives the same 16 lines and 13 arcs from its STEP file and from its STL, the STL arcs within 1e-4 mm of the STEP ones, and a part turned out of the axes gives the same section in its own plane. `kofl mesh` takes the 2D route by itself for a STEP file of one body or an STL without names whose thickness is below the narrowest width of the section (the width of its convex hull by rotating calipers), says so and names the switch; `dimension` (`--dimension 2d|3d`) decides by hand. Names are proposed with a reason each (`mesh2d::names`): the narrowest open end `inlet`, other open ends `outlet`, the rest `walls`, holes `tube`, `vane_n` or `body`. They live in the section file `koflcraft.section`, written by `section.propose` with a picture and changed by `section.set` (rename, role, moving, join, split, pick), where every edge keeps exactly one boundary."
+tests = [
+  "crates/mesh-engine/tests/mesh2d_section.rs::the_channel_is_one_section_from_its_step_file_and_from_its_triangles",
+  "crates/mesh-engine/tests/mesh2d_section.rs::the_channel_gets_inlet_outlet_walls_and_five_vanes",
+  "crates/mesh-engine/tests/mesh2d_section.rs::a_part_turned_out_of_the_axes_gives_its_section",
+  "crates/mesh-engine/tests/mesh2d_section.rs::a_part_that_is_not_one_section_is_refused_with_the_reason",
+  "crates/mesh-engine/tests/mesh2d_section.rs::a_plate_is_thin_and_a_straight_duct_is_not",
+  "crates/mesh-engine/tests/mesh2d_section.rs::names_are_changed_by_hand_and_every_edge_keeps_one_boundary",
+  "crates/mesh-algorithms/src/mesh2d/recognise.rs::a_rounded_rectangle_is_four_lines_and_four_arcs_from_any_start",
+  "crates/mesh-algorithms/src/mesh2d/recognise.rs::the_corners_of_a_rectangle_are_no_arc",
+  "crates/mesh-algorithms/src/mesh2d/recognise.rs::many_sides_are_a_circle_and_eight_an_octagon",
+  "crates/mesh-algorithms/src/mesh2d/recognise.rs::a_curve_of_changing_curvature_stays_a_curve_through_its_corners",
+  "crates/mesh-algorithms/src/mesh2d/recognise.rs::the_samples_of_an_edge_are_a_line_an_arc_or_a_curve",
+  "crates/mesh-cli/tests/section.rs::names_are_changed_in_the_section_file_and_the_mesh_follows",
+  "crates/mesh-cli/tests/section.rs::the_2d_mesher_is_taken_for_thin_parts_only_unless_asked",
+]
+commands = []
+gaps = "DXF files and lists of points are not read (PL-04, a later step). An STL outline that is neither line nor arc stays the polygon of its facets: no spline is fitted (PL-05). A flat part without thickness (a face in a STEP file, flat triangles) has the code path and no test (PL-02). A STEP file of several bodies is refused. Names of an STL with named solids, of a patch map or of a MurmelCraft surface file are not carried into the section; such a file goes to the 3D meshers unless `--dimension 2d` is given, and then the names are proposed anew. Only open ends with a wall at right angles on either side are found; any other inlet is picked by hand (`--pick`, `--role`). The mark `moving` is stored and reported, nothing moves yet (PL-26 to PL-33). The channel is the one real part; the other cases are scripted plates, bars and boxes."
+
+[[feature]]
+id = "mesher-2d-triangles-quad-layers"
+title = "2D mesher: triangles with quad layers at the walls, sizes, zones and the quality report (PL-09 to PL-15, PL-37 to PL-39, ALG-16)"
+requirements = ["PL-09", "PL-10", "PL-11", "PL-12", "PL-13", "PL-14", "PL-15", "PL-37", "PL-38", "PL-39"]
+grade = "partial"
+how = "`mesh_algorithms::mesh2d::mesh`, clean-room: a size field from the largest size, the curvature of the walls, the gaps between them, zones and a gradation; layers of quads as columns on the wall normals (a fan at a corner that points into the flow and turns by more than `fan_above`, one column on the bisector elsewhere, the stack ended on an edge without layers, or square with its side open where that edge runs on along the wall); all layers of a column squeezed by one factor until no cell is folded and nothing meets, with the places reported; a constrained Delaunay triangulation of the rest refined by frontal placement (Rebay 1993) to a size field taken from the edges the triangles start from, then smoothed. Three rules were added for flow solvers after FoehnCraft measured 66° of non-orthogonality on the y+ 1 mesh of the flue gas channel and a k-omega SST run blew up at a vane's nose: the first layer's height changes along the wall only so fast that a flat cell's centre stays within 15° of the normal of its wall face, columns bend instead of leaning, and a wall edge on a radius R under a first layer h is at most sqrt(2 h R) long. After them FoehnCraft measures 24° and the run goes through its 1,500 iterations. On six scripted outlines (channel with vanes, cylinder in a duct, backward step, airfoil, plate with nine holes, three-element wing) every mesh is a valid covering of the whole area with no cell below the good limit of 0.4 and no triangle angle below 32°. Benchmark (ALG-16, `research/mesher-2d.md`): against the circumcentre placement the frontal one has the better mean shape and the larger smallest angle on all six outlines after smoothing, and is kept. `mesh_engine::mesh2d::settings::plan` turns the settings into the sizes and the layers of each boundary: by level, per wall (`mesh2d.walls`), from a y+ (`mesh2d.y_plus`, flat-plate friction), with zones (`mesh2d.zones`: box, circle, line, wake); keys of the 3D meshers are refused by name. The report gives per kind of cell the least value with its place and the counts good, flagged and poor, the smallest triangle angle, and non-orthogonality, wall non-orthogonality and skewness as a solver measures them. On the flue gas channel: 11,242, 19,802 and 36,034 cells at the three levels from the STEP file, smallest triangle angle 34° to 36°, quads at a scaled Jacobian of 0.89 or more."
+tests = [
+  "crates/mesh-algorithms/tests/mesh2d.rs::every_test_outline_gets_a_valid_mesh_of_its_whole_area",
+  "crates/mesh-algorithms/tests/mesh2d.rs::boundary_edges_lie_on_the_curves_of_their_boundary",
+  "crates/mesh-algorithms/tests/mesh2d.rs::a_free_wall_has_every_layer_at_its_height",
+  "crates/mesh-algorithms/tests/mesh2d.rs::layers_end_on_an_open_edge_at_their_heights",
+  "crates/mesh-algorithms/tests/mesh2d.rs::a_stack_ends_square_where_its_wall_runs_on_without_layers",
+  "crates/mesh-algorithms/tests/mesh2d.rs::a_narrow_gap_keeps_every_layer_and_reports_the_squeeze",
+  "crates/mesh-algorithms/tests/mesh2d.rs::sharp_corners_into_the_flow_get_a_fan",
+  "crates/mesh-algorithms/tests/mesh2d.rs::cells_have_the_size_asked_for",
+  "crates/mesh-algorithms/tests/mesh2d.rs::a_broken_outline_is_refused_with_the_place",
+  "crates/mesh-algorithms/tests/mesh2d.rs::the_frontal_fill_is_no_worse_than_the_classical_one",
+  "crates/mesh-algorithms/tests/mesh2d.rs::flat_wall_cells_stand_square_on_a_smooth_wall",
+  "crates/mesh-engine/tests/mesh2d_section.rs::defaults_come_from_the_narrowest_opening_and_the_level",
+  "crates/mesh-engine/tests/mesh2d_section.rs::settings_reach_the_plan_wall_by_wall",
+  "crates/mesh-engine/tests/mesh2d_section.rs::settings_that_cannot_be_meant_are_refused_by_name",
+  "crates/mesh-engine/tests/mesh2d_section.rs::a_y_plus_gives_the_first_height",
+  "crates/mesh-engine/tests/mesh2d_section.rs::the_channel_mesh_is_good_at_every_level",
+]
+commands = []
+gaps = "Step 1 of four: all-quad meshes from blocks (PL-17 to PL-24), moving bodies (PL-26 to PL-33) and the combined mode (PL-16) are not built. PL-12: a sharp tip gets a fan; the split into two stacks is not built, and the thin first cells of a fan reach a skewness of 0.8 to 0.9 as a solver measures it (the airfoil and the wing). No angle is proved for the frontal placement: every mesh is measured instead, and a zone border or a very thin stack beside coarse cells can leave triangle angles a little below 30° (29° beside a wake zone on the y+ 1 channel mesh). A curve through points is the polygon through them with smoothed tangents. A square corner of a layered wall has 26.6° of non-orthogonality at the wall by its shape. A wall that meets an edge without layers at less than 45° gets a sheared last column. The y+ is a flat-plate estimate. The k-omega SST run on the y+ 1 channel mesh in FoehnCraft (air, 10 m/s, 31,175 cells) is stable with the mass balance closed, but its residuals stay near 3e-3 over 1,500 iterations: it is not a converged steady flow, and no solved case is part of the tests. Flow adaption of the sizes is a later step (PL-42)."
+
+[[feature]]
+id = "mesher-2d-extrude"
+title = "2D mesher: the section mesh pushed through the thickness for FoehnCraft (PL-34 to PL-36, PL-40)"
+requirements = ["PL-34", "PL-35", "PL-36", "PL-40"]
+grade = "partial"
+how = "`mesh_engine::mesh2d::build::extrude` pushes the 2D mesh through the thickness of the part: triangles become prisms, quads hexahedra, the boundaries of the section patches with their roles, and the two ends the patches `front` and `back`. The default is one layer with symmetry planes (a 2D flow); `mesh2d.extrude` sets the layers, walls at the sides, another thickness, and a first height from which the layers grow from both sides to the middle. The test checks cells, patches and that the volume is the area of the section times the thickness. `kofl mesh` writes the bundle: the solver mesh in metres, `report.json`, `mesh-evidence.json`, `settings.json` with every choice written out, the section with its names and the picture `mesh.svg`; `kofl --check mesh` gives the exact cell count. FoehnCraft (`foehn mesh`) reads the channel mesh as valid with no inverted face, a largest non-orthogonality of 26° and the patch areas of the part (inlet 0.005 m², outlet 0.02 m²), and a laminar flow at Re 200 converges on it in 198 iterations with the mass balance closed; these runs were made by hand and are not part of the tests."
+tests = [
+  "crates/mesh-engine/tests/mesh2d_section.rs::the_mesh_pushed_through_the_thickness_keeps_cells_patches_and_volume",
+  "crates/mesh-engine/tests/mesh2d_section.rs::layers_over_the_thickness_fill_it_from_both_sides",
+  "crates/mesh-cli/tests/section.rs::a_thin_part_is_meshed_in_2d_by_the_one_command",
+]
+commands = []
+gaps = "PL-35: the two sides are symmetry planes or walls; a periodic pair is not built. Turning the section round an axis is a later step (PL-42). One fluid region: several materials are kept in the data model (`regions` of the section file) and not meshed (PL-41). The FoehnCraft read-back and the flow solves on the channel were run by hand in the cloud; no test runs the solver. The ParaView and Gmsh files and the `vtu` hand-off are written by the shared writers and were tried by hand only."

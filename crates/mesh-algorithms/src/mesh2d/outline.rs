@@ -5,7 +5,7 @@
 
 use super::size::inside_polygon;
 use super::tree::{Tree, segments_meet};
-use super::{Loop, Outline, P2, Refusal, cross, dist, left, scale, add, sub, unit};
+use super::{Loop, Outline, P2, Refusal, add, cross, dist, left, scale, sub, unit};
 
 /// One piece of the fine sampling: its middle, the normal into the
 /// material, and the curve it is a part of.
@@ -54,7 +54,9 @@ fn sampled(l: &Loop, longest: f64) -> (Vec<P2>, Vec<(usize, f64)>) {
         let t = match c {
             // a piece of an arc turns by a 256th of a circle at most
             super::Curve::Arc { sweep, .. } => {
-                let n = (sweep.abs() / (std::f64::consts::TAU / 256.0)).ceil().max(2.0);
+                let n = (sweep.abs() / (std::f64::consts::TAU / 256.0))
+                    .ceil()
+                    .max(2.0);
                 let m = (c.length() / longest).ceil();
                 let n = n.max(m) as usize;
                 (0..=n).map(|k| k as f64 / n as f64).collect()
@@ -182,7 +184,11 @@ pub fn prepare(outline: &Outline) -> Result<Prepared, Refusal> {
             let (a, b) = (polygon[i], polygon[(i + 1) % n]);
             let (edge, t0) = from[li][i];
             let (next_edge, next_t) = from[li][(i + 1) % n];
-            let t1 = if next_edge == edge && next_t > t0 { next_t } else { 1.0 };
+            let t1 = if next_edge == edge && next_t > t0 {
+                next_t
+            } else {
+                1.0
+            };
             let curve = &loops[li].edges[edge].curve;
             segments.push([a, b]);
             samples.push(Sample {
@@ -219,10 +225,21 @@ pub fn prepare(outline: &Outline) -> Result<Prepared, Refusal> {
                 }
             }
         });
-        if hit.is_some() {
+        if let Some(j) = hit {
+            // where the two pieces meet, or the middle of this one when
+            // they lie along each other
+            let [c, d] = tree.segments[j];
+            let (u, v) = (sub(b, a), sub(d, c));
+            let det = cross(u, v);
+            let at = if det.abs() > 1e-300 {
+                let t = (cross(sub(c, a), v) / det).clamp(0.0, 1.0);
+                add(a, scale(u, t))
+            } else {
+                samples[i].point
+            };
             return Err(Refusal::new(
                 "the outline crosses or touches itself",
-                Some(samples[i].point),
+                Some(at),
             ));
         }
     }

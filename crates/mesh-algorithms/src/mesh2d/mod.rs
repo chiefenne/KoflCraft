@@ -33,8 +33,8 @@ pub mod size;
 pub mod svg;
 pub mod tree;
 
-pub use curve::Curve;
 pub use crate::planar::P2;
+pub use curve::Curve;
 
 pub(crate) fn add(a: P2, b: P2) -> P2 {
     [a[0] + b[0], a[1] + b[1]]
@@ -60,7 +60,11 @@ pub(crate) fn dist(a: P2, b: P2) -> f64 {
 /// The unit vector along a; zero for a zero vector.
 pub(crate) fn unit(a: P2) -> P2 {
     let n = norm(a);
-    if n > 0.0 { scale(a, 1.0 / n) } else { [0.0, 0.0] }
+    if n > 0.0 {
+        scale(a, 1.0 / n)
+    } else {
+        [0.0, 0.0]
+    }
 }
 /// a turned a quarter turn to the left.
 pub(crate) fn left(a: P2) -> P2 {
@@ -189,14 +193,58 @@ pub struct Options {
     pub fan_above: f64,
     /// Smoothing passes over the triangles.
     pub smoothing: usize,
+    /// Where the new point of a triangle goes.
+    pub placement: Placement,
+}
+
+/// Where the fill puts the point that replaces a triangle too large.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Placement {
+    /// On the Voronoi edge of a front edge, at the size asked for (Rebay
+    /// 1993): rows of near-equilateral triangles from the boundaries
+    /// inwards. The method in use.
+    #[default]
+    Frontal,
+    /// At the circumcentre (Delaunay refinement as Chew 1989 and Ruppert
+    /// 1995): the classical method the frontal one was measured against
+    /// (ALG-16, research/mesher-2d.md).
+    Circumcentre,
 }
 
 /// Mesh an outline: quad layers at the boundaries that have a layer
 /// specification, triangles in the rest.
 pub fn mesh(outline: &Outline, options: &Options) -> Result<Mesh2, Refusal> {
     let prepared = outline::prepare(outline)?;
-    let corners = layers::corner_sizes(&prepared, options);
-    let field = size::SizeField::new(&prepared, &options.size, &corners);
+    let mut sources = layers::corner_sizes(&prepared, options);
+    // A curved wall under thin layers gets short edges. A wall cell is
+    // straight where the wall is bent; when its edge cuts the bend by more
+    // than a quarter of the first layer's height, the line between the
+    // centres of two neighbouring wall cells no longer passes through the
+    // face between them, and a flow solver extrapolates across the layer
+    // there. An edge of length L on a radius R cuts L L / (8 R).
+    for s in &prepared.samples {
+        let boundary = outline.loops[s.loop_index].edges[s.edge].boundary;
+        if let Some(Some(spec)) = options.layers.get(boundary)
+            && s.curvature != 0.0
+        {
+            sources.push((s.point, (2.0 * spec.first / s.curvature.abs()).sqrt()));
+        }
+    }
+    let field = size::SizeField::new(&prepared, &options.size, &sources);
     let layered = layers::build(&prepared, &field, options)?;
-    fill::fill(layered, &field, options)
+    // the triangles follow the edges they start from
+    let mut front = Vec::new();
+    for ring in &layered.core {
+        let n = ring.len();
+        for i in 0..n {
+            let (a, p, b) = (
+                layered.nodes[ring[(i + n - 1) % n]],
+                layered.nodes[ring[i]],
+                layered.nodes[ring[(i + 1) % n]],
+            );
+            front.push((p, 0.5 * (dist(a, p) + dist(p, b))));
+        }
+    }
+    let inside = size::SizeField::inside(&front, &options.size);
+    fill::fill(layered, &inside, options)
 }

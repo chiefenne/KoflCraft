@@ -29,6 +29,7 @@ mod porous;
 mod propose;
 mod regions;
 mod schemas;
+mod section;
 mod shell;
 
 use std::time::Instant;
@@ -100,6 +101,12 @@ impl Tool {
             && let Some(output) = input["output"].as_str()
         {
             files.push(motion::work_dir(output, None));
+        }
+        // the picture of a section is written beside it
+        if self.id.starts_with("section.")
+            && let Some(output) = input["output"].as_str()
+        {
+            files.push(section::picture_path(output));
         }
         // a polyhedral run that fails leaves its run report beside the
         // output directory (HEAL-10)
@@ -706,10 +713,54 @@ pub static TOOLS: &[Tool] = &[
         run: patch::set_role,
     },
     Tool {
+        id: "section.propose",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Find the section of a 2D part and propose names for its boundaries (PL-01 to PL-07): `geometry` is a STEP file, an STL or a surface file that is one section pushed straight through a constant thickness (two flat parallel faces and walls along the push), or one flat face. Writes the section file `output` (`koflcraft.section`, JSON: the plane, the thickness, the loops as lines, arcs and smooth curves, and the named boundaries) and its picture beside it (`.svg`). In an STL the lines and arcs of the drawing are found again in the facets, and the answer says how far the facets are from them. Proposed: `inlet` (the narrowest open end; an open end is a straight edge that closes a duct), `outlet`, `walls`, and every inner loop as a body (`vane_1` … for one shape that comes several times, `tube` for a circle, else `body`). A part that is not one section is refused with the reason. `kofl mesh` proposes the same names itself when it gets the part; this tool is for looking at them first.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            schemas::input(
+                json!({"geometry": schemas::path(), "output": schemas::path(),
+                       "units": {"enum": ["mm", "cm", "m", "in"]}}),
+                &["units"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: section::propose,
+    },
+    Tool {
+        id: "section.set",
+        version: 1,
+        action: Action::WriteFiles,
+        summary: "Change the names of a section file and confirm them (PL-07, PL-08, PL-25), into the new section file `output` with its picture beside it. `changes` are applied in order: `rename` (`from`, `to`), `role` (`name`, `role`: wall, inlet, outlet, symmetry or unspecified), `moving` (`name`, `moving`: a wall that is moved between runs, such as a vane of an optimisation), `join` (`names`, `to`: several boundaries of one role become one), `split` (`name`: one boundary for each connected stretch, `name_1`, `name_2`, …) and `pick` (`at`: [x, y], `to`: the edge nearest to the point gets the name `to`, a new boundary or an existing one). Without changes the names are confirmed as they are. Mesh the new file with `mesh.build`.",
+        legacy_name: None,
+        outputs: &["output"],
+        input_schema: || {
+            let name = json!({"type": "string", "minLength": 1});
+            let point =
+                json!({"type": "array", "items": {"type": "number"}, "minItems": 2, "maxItems": 2});
+            schemas::input(
+                json!({"section": schemas::path(), "output": schemas::path(),
+                "changes": {"type": "array", "items": {"oneOf": [
+                    schemas::object_schema(json!({"rename": schemas::object_schema(json!({"from": name, "to": name}))})),
+                    schemas::object_schema(json!({"role": schemas::object_schema(json!({"name": name, "role": {"enum": ["wall", "inlet", "outlet", "symmetry", "unspecified"]}}))})),
+                    schemas::object_schema(json!({"moving": schemas::object_schema(json!({"name": name, "moving": {"type": "boolean"}}))})),
+                    schemas::object_schema(json!({"join": schemas::object_schema(json!({"names": {"type": "array", "items": name, "minItems": 2}, "to": name}))})),
+                    schemas::object_schema(json!({"split": schemas::object_schema(json!({"name": name}))})),
+                    schemas::object_schema(json!({"pick": schemas::object_schema(json!({"at": point, "to": name}))})),
+                ]}}}),
+                &["changes"],
+            )
+        },
+        output_schema: schemas::open_object,
+        run: section::set,
+    },
+    Tool {
         id: "mesh.build",
         version: 1,
         action: Action::StartBuild,
-        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL, a MurmelCraft surface file (`.vtkhdf`), a STEP file (`.step`, `.stp`: its start mesh takes the patch map, every CAD face goes whole to one patch, and the wall is remeshed onto the exact faces; `resolution`, or the same key of the settings, says how finely its faces are cut into the start mesh, and must be that of its patch map), the flow space of CAD parts (`.flow.toml`, written by `flow.propose`; `space` names the one to mesh where it holds several; where a solid row of the file says `meshed = true`, all its spaces and those solids are the regions of one mesh, each with the kind, material and mesher of its row, as for a STEP assembly) or a block topology (`koflcraft.block-topology`, `.json`, written by `block.template`). An STL's patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, raised per sweep until its sections keep to `advanced.max_wall_deviation`, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral), `block` (a topology: the grid algorithm, default `{\"kind\": \"variational\"}`; also `elliptic`, `tfi`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh. A topology is meshed by the block mesher (`mesher.default` block): its cell counts, spacings and patches are the topology's (`block.set_count`, `block.set_distribution`, `block.set_patch`), so `patches`, `level`, `min_size`, `max_size`, `plan` and the settings keys `size`, `layers`, `shells`, `advanced` are refused for it. `mesher` block on a surface proposes its blocking and needs `plan`: it writes the plan folder of `block.propose` (`blocks.json`, `blocks.svg`, `proposal.json`, the surface, `patches.json`, `settings.json`) and no mesh. A proposed blocking as the geometry is refused until the person has confirmed it (BS-30): `confirm` true says that the person has looked at its picture and confirms it, and grids it (the MCP server asks the person first, policy `confirm_blocking`); `block.confirm` writes a confirmed copy instead. A proposal that blocks only part of the domain is not gridded by `confirm`.",
+        summary: "Build a mesh of a geometry into a new directory: the one meshing command (`kofl mesh`). `geometry` is a closed STL, a MurmelCraft surface file (`.vtkhdf`), a STEP file (`.step`, `.stp`: its start mesh takes the patch map, every CAD face goes whole to one patch, and the wall is remeshed onto the exact faces; `resolution`, or the same key of the settings, says how finely its faces are cut into the start mesh, and must be that of its patch map), the flow space of CAD parts (`.flow.toml`, written by `flow.propose`; `space` names the one to mesh where it holds several; where a solid row of the file says `meshed = true`, all its spaces and those solids are the regions of one mesh, each with the kind, material and mesher of its row, as for a STEP assembly) or a block topology (`koflcraft.block-topology`, `.json`, written by `block.template`). An STL's patch map is `patches`, else `<name>.patches.json` or `patches.json` beside it when it belongs to the STL, else the STL solid names (every patch needs a role: inlet, outlet or wall). `settings` is a `koflcraft.mesh-settings` file in which every key is optional (`size`: `level` coarse, medium or fine, `min`, `max`, `sources`; `layers`: `count`, `first_height`, `growth`, `none_on`, `yield_on`; `mesher`: `default` polyhedral or auto (hexahedra where a sweep fits, polyhedra in the rest, joined; polyhedral everywhere with the reason when that fails), `core`, `sweep` (`cells_around`, by level 16, 24, 32, raised per sweep until its sections keep to `advanced.max_wall_deviation`, `core_fraction`, `axial_size`), `regions` (auto: the mesher of each region of the plan by its number, sweep or polyhedral), `block` (a topology: the grid algorithm, default `{\"kind\": \"variational\"}`; also `elliptic`, `tfi`); `shells`; `output`: `handoff`, `paraview`, `gmsh`; `advanced`); `level`, `mesher`, `min_size`, `max_size`, `handoff`, `paraview` and `gmsh` override it. Sizes come from the smallest opening, or from the domain (3 V / A) when there is none. Writes the solver mesh (`foehncraft.vtkhdf`, or `foehncraft.vtu`), `report.json`, `mesh-evidence.json` and `settings.json` (every choice written out: edit it and pass it as `settings` to change the mesh); the ParaView files (`volume.vtu`, a VTU per patch group, `mesh.vtm`) and the Gmsh `mesh.msh` only with `paraview` or `gmsh`. With auto it also writes its plan (`plan.svg`, `plan.json`, and `mesher.regions` in settings.json); `plan` writes only the plan, no mesh. A topology is meshed by the block mesher (`mesher.default` block): its cell counts, spacings and patches are the topology's (`block.set_count`, `block.set_distribution`, `block.set_patch`), so `patches`, `level`, `min_size`, `max_size`, `plan` and the settings keys `size`, `layers`, `shells`, `advanced` are refused for it. `mesher` block on a surface proposes its blocking and needs `plan`: it writes the plan folder of `block.propose` (`blocks.json`, `blocks.svg`, `proposal.json`, the surface, `patches.json`, `settings.json`) and no mesh. A proposed blocking as the geometry is refused until the person has confirmed it (BS-30): `confirm` true says that the person has looked at its picture and confirms it, and grids it (the MCP server asks the person first, policy `confirm_blocking`); `block.confirm` writes a confirmed copy instead. A proposal that blocks only part of the domain is not gridded by `confirm`. A 2D part is meshed in 2D (PL-01): a STEP file of one body or an STL without names that is one section of a constant thickness, thinner than that section is wide, gets triangles with quad layers at its walls, pushed through the thickness (one layer of cells between the symmetry planes `front` and `back` unless `mesh2d.extrude` of the settings says otherwise); the answer says so in `mesher.why`, lists the proposed names of the boundaries (`names`) and points to `section.json` and `mesh.svg` of the output. `dimension` `2d` meshes the section of a part that is not thin (refused with the reason when the part is not one section), `3d` keeps the 3D meshers. A section file (`.section.json`, from `section.propose` or `section.set`) as the geometry is always meshed in 2D. `mesher`, `patches`, `plan`, `confirm`, `resolution` and `space` do not go with a 2D part.",
         legacy_name: None,
         outputs: &["output"],
         input_schema: || {
@@ -725,8 +776,10 @@ pub static TOOLS: &[Tool] = &[
                        "paraview": {"type": "boolean"}, "gmsh": {"type": "boolean"},
                        "plan": {"type": "boolean"}, "confirm": {"type": "boolean"},
                        "resolution": schemas::resolution(),
+                       "dimension": {"enum": ["2d", "3d"]},
                        "space": {"type": "string", "minLength": 1}}),
                 &[
+                    "dimension",
                     "space",
                     "resolution",
                     "patches",
@@ -751,7 +804,7 @@ pub static TOOLS: &[Tool] = &[
                     "type": "object",
                     "required": ["default", "made"],
                     "properties": {
-                        "default": {"enum": ["polyhedral", "auto", "block"]},
+                        "default": {"enum": ["polyhedral", "auto", "block", "2d"]},
                         "made": {"type": "string"},
                         "why": {"type": "string"},
                         "sweeps": {"type": "integer"},
@@ -765,6 +818,11 @@ pub static TOOLS: &[Tool] = &[
                 "size_basis": {"type": "object"},
                 "settings": schemas::object_schema(json!({"path": {"type": "string"}, "blake3": {"type": "string"}})),
                 "report": {"type": ["object", "null"]}, "next": {"type": "string"},
+                // of a 2D part: its boundaries, its section file and its picture
+                "names": {"type": "array", "items": {"type": "object"}},
+                "section": {"type": "string"},
+                "picture": {"type": "string"},
+                "units": {"type": "object"},
                 "plan": {
                     "type": "object",
                     "additionalProperties": false,

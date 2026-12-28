@@ -17,12 +17,24 @@ use super::{P2, add, dist, scale, sub};
 /// A zone with a size of its own (PL-15).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
-    Box { min: P2, max: P2 },
-    Circle { centre: P2, radius: f64 },
+    Box {
+        min: P2,
+        max: P2,
+    },
+    Circle {
+        centre: P2,
+        radius: f64,
+    },
     /// Everything within `width / 2` of the segment a-b.
-    Line { a: P2, b: P2, width: f64 },
+    Line {
+        a: P2,
+        b: P2,
+        width: f64,
+    },
     /// A convex or star-shaped polygon (the wake behind a body).
-    Polygon { points: Vec<P2> },
+    Polygon {
+        points: Vec<P2>,
+    },
 }
 
 impl Shape {
@@ -128,6 +140,34 @@ impl SizeField {
             sources: Tree::points(&points, values),
             zones: options.zones.clone(),
             rate,
+            max,
+            min,
+        }
+    }
+
+    /// The field inside a front: the size at each of its points is the
+    /// length of the edges there, and grows away from them at the rate of
+    /// the options, up to their largest size and within their zones.
+    ///
+    /// The triangles are filled in with this field, not with the one the
+    /// walls were divided by: the tops of the layers are as long as the
+    /// wall edges below them, while the wall's field has grown over the
+    /// height of the stack, and triangles of that size on edges of this
+    /// one are flat.
+    pub fn inside(front: &[(P2, f64)], options: &SizeOptions) -> Self {
+        let max = options.max;
+        // the front is as it is: where it is finer than the smallest
+        // size (the open side of a thin stack), so are the triangles on it
+        let min = front
+            .iter()
+            .map(|f| f.1)
+            .fold(options.min.min(max), f64::min);
+        let points: Vec<P2> = front.iter().map(|f| f.0).collect();
+        let values = front.iter().map(|f| f.1.clamp(min, max)).collect();
+        Self {
+            sources: Tree::points(&points, values),
+            zones: options.zones.clone(),
+            rate: (options.growth - 1.0).max(0.01),
             max,
             min,
         }

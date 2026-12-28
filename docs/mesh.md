@@ -14,6 +14,7 @@ kofl mesh pipe.stl plan --plan                    # only the plan of auto: which
 kofl mesh elbow.json mesh-block                   # a block topology: the block grid
 kofl mesh pipe.stl blocks --mesher block --plan   # proposes the blocks of a pipe-like part, no mesh
 kofl mesh blocks/blocks.json mesh-b --confirm     # you looked at blocks/blocks.svg: confirm and grid
+kofl mesh plate.step mesh-2d                      # a thin part: meshed in 2D by itself (2D parts, below)
 kofl --check mesh pipe.stl mesh                   # the estimate only: cells, memory, files
 ```
 
@@ -27,6 +28,7 @@ The output directory holds what a solver needs:
 | `settings.json` | the settings of this mesh with every choice written out |
 | `foehncraft.report.toml` | the run report for people and MurmelCraft ([below](#the-run-report)): per small feature what was done, the cells and the worst faces near it, poor places away from every feature, whether the wall follows each kept line |
 | `plan.svg`, `plan.json` | with `--mesher auto`: the regions and the mesher each got ([below](#the-plan)) |
+| `section.json`, `mesh.svg` | a part meshed in 2D: its section with the names of the boundaries, and the picture of the mesh ([below](#2d-parts)) |
 | `blocks.json`, `blocks.svg`, `proposal.json` | with `--mesher block --plan` on a surface, instead of a mesh: the proposed blocks, their picture and the report ([below](#proposed-blocks---mesher-block---plan-then---confirm)) |
 
 `--paraview` adds the ParaView files (`volume.vtu`, `walls.vtu`, `inlet.vtu`,
@@ -416,6 +418,8 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `mesher.block` | `block`: the grid algorithm, `{"kind": "variational"}` (default), `{"kind": "elliptic", "wall_sliding": true}` or `{"kind": "tfi"}` ([block-mesher.md](block-mesher.md#grid-algorithms)) |
 | `shells` | zero-thickness baffles, plates and fins, as `shell.add` writes them ([below](#editing-the-settings-with-tools)) |
 | `zones` | a rotor and a stator cell zone with a conformal interface between them, for FoehnCraft's MRF or sliding mesh ([below](#rotor-and-stator-zones)) |
+| `dimension` | `2d` or `3d`: meshes a part in 2D or in 3D whatever `kofl mesh` finds out itself ([below](#2d-parts)) (`--dimension`) |
+| `mesh2d` | the settings of the 2D mesher: layers by wall, a y+, zones, the extrude ([below](#settings-of-a-2d-mesh)) |
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
 | `output.full_part` | a block topology whose cut faces are a periodic pair turned by 360°/n: `true` writes the whole part, n turned copies of the sector welded at the cut faces, in place of the sector ([block-mesher.md](block-mesher.md#periodic-pairs)); not with `output.gmsh` |
@@ -1076,6 +1080,218 @@ part of its wall patch (give them patches with the `patch.*` tools); a
 file with one solid is meshed as before, as one region, whatever caps it
 has; a wall thinner than a cell gets one cell across unless it is
 swept.
+
+## 2D parts
+
+A part that is **one section pushed straight through a thickness**, and
+thinner than that section is wide, is meshed in 2D: triangles in the
+section, layers of quads at its walls, and that mesh pushed through the
+thickness. FoehnCraft gets prisms and hexahedra, one cell thick with a
+symmetry plane on either side unless you ask for more.
+
+```sh
+kofl mesh channel.step mesh                    # found to be 2D; the answer says so
+kofl mesh channel.stl mesh-m --level medium    # the same from triangles
+kofl mesh duct.step section --dimension 2d     # the section of a part that is not thin
+kofl mesh plate.stl mesh-3d --dimension 3d     # a thin part in 3D after all
+```
+
+`kofl mesh` takes the 2D route by itself when all of this holds:
+
+- the file is a **STEP file of one body or an STL without names** (one
+  solid; no patch map given with `--patches`, and no `NAME.patches.json`
+  or `patches.json` beside the file);
+- the part has two flat parallel faces and between them only walls that
+  run straight across, in whatever plane it lies;
+- the thickness is below the width of the section at its narrowest (the
+  smallest distance between two parallel lines that hold its outline).
+  A plate is thin; a straight duct, which is one section along its length
+  too, is not, and stays with the 3D meshers.
+
+The answer's `mesher.why` says what was found and names the switch.
+`--dimension 2d` meshes the section of any part that is one; a part that
+is not is refused with the reason (a face that is neither flat nor along
+the push, several bodies in one file). `--dimension 3d` keeps the 3D
+meshers. A flat part without thickness (a face in a STEP file, flat
+triangles) is its own section; the mesh is then one largest cell thick,
+or `mesh2d.extrude.thickness`.
+
+A STEP file gives the lines and arcs of the outline exactly. In an STL the
+outline is a polygon: runs of four or more corners on one circle become
+arcs, the rest stays straight, and the report gives how far the facets'
+corners (`corner_error`) and the facets themselves (`facet_error`, the
+sag of the STL) are from the outline that is meshed. The flue gas channel
+of `test-fixtures/flue-gas-channel` gives the same 16 lines and 13 arcs
+from either file.
+
+### Names of the boundaries
+
+The names are proposed, with the reason for each (`why`):
+
+| Name | What gets it |
+| --- | --- |
+| `inlet` | the narrowest open end. An open end is a straight edge of the outline with a wall leaving it at right angles on either side, each longer than the end is wide |
+| `outlet` | every other open end (`outlet_1`, `outlet_2` when several) |
+| `walls` | the rest of the outline |
+| `tube`, `tube_1` … | a hole that is a full circle |
+| `vane_1`, `vane_2` … | holes of one shape that come several times, from left to right |
+| `body`, `body_1` … | any other hole |
+
+`kofl mesh` meshes with the proposed names at once and says that they were
+not confirmed. To look first, or to change them:
+
+```sh
+kofl section propose channel.step channel.section.json    # + channel.section.svg, the picture
+kofl section set channel.section.json named.section.json \
+    --rename walls=duct --moving vane_1 --moving vane_2
+kofl mesh named.section.json mesh
+```
+
+| `kofl section set` | `section.set` change | What it does |
+| --- | --- | --- |
+| `--rename OLD=NEW` | `{"rename": {"from", "to"}}` | another name |
+| `--role NAME=ROLE` | `{"role": {"name", "role"}}` | `wall`, `inlet`, `outlet` or `symmetry` |
+| `--moving NAME`, `--fixed NAME` | `{"moving": {"name", "moving"}}` | marks a body that will be moved between runs (the mark is kept in the section file and the report; moving itself comes with a later step) |
+| `--join NEW=A,B` | `{"join": {"names", "to"}}` | several boundaries become one |
+| `--split NAME` | `{"split": {"name"}}` | one boundary for each connected stretch: `NAME_1`, `NAME_2` … |
+| `--pick NAME=X,Y` | `{"pick": {"at", "to"}}` | the edge nearest to the point becomes (part of) the boundary `NAME`; x and y in the plane of the section, as in the picture |
+
+The changes apply in the order given; the new file is confirmed. Every
+edge keeps exactly one boundary. A section file beside the part
+(`channel.section.json` next to `channel.step`) is used by `kofl mesh
+channel.step` when it was made from that very file; otherwise the answer
+says that it was not used.
+
+The **section file** (`"format": "koflcraft.section"`) holds the plane
+(`origin`, `u`, `v`, `normal`), the thickness, the unit, the loops as
+lines, arcs and curves through points, the boundaries with name, role,
+`moving` and their edges, and the digest of the file it came from. Its
+picture shows every boundary in its own colour with its name.
+
+### Settings of a 2D mesh
+
+Lengths are in the unit of the part: **metres for a STEP file**, the unit
+of the STL (millimetres unless `units` says otherwise) for an STL. x and
+y of a zone are the coordinates in the plane of the section.
+
+```json
+{
+  "dimension": "2d",
+  "size":   { "level": "medium", "min": 0.00018, "max": 0.0088 },
+  "layers": { "count": 7, "first_height": 0.00035, "growth": 1.2, "none_on": [] },
+  "mesh2d": {
+    "walls":  { "vane_1": { "count": 12, "first_height": 0.0001 },
+                "outlet": { "count": 0 } },
+    "y_plus": { "target": 1, "speed": 10, "fluid": "air" },
+    "zones":  [ { "shape": "wake", "behind": "vane_3", "direction": [0, -1],
+                  "length": 0.2, "size": 0.004 } ],
+    "cells_per_circle": 34, "cells_across_gap": 6, "growth": 1.2,
+    "fan_above": 60,
+    "extrude": { "layers": 1, "sides": "symmetry" }
+  }
+}
+```
+
+| Key | What it sets | When absent |
+| --- | --- | --- |
+| `size.level` | `coarse`, `medium`, `fine`; each √2 finer (`--level`) | `coarse` |
+| `size.max` | the largest cell | an eighth of the narrowest open end at `coarse` (without an open end: of 4 × area / perimeter of the section) |
+| `size.min` | the smallest cell the size rules may ask for | a fiftieth of the largest |
+| `layers.count`, `layers.first_height`, `layers.growth` | the layers of every wall | 5, 7, 10 by level; the largest cell / 25; 1.2 |
+| `layers.none_on` | boundaries without layers, by name | inlets, outlets and symmetry edges have none |
+| `mesh2d.walls.NAME` | `count`, `first_height`, `growth` or `y_plus` of one boundary; `count: 0` grows none; a boundary that is no wall gets layers when it is named here | the values of `layers` |
+| `mesh2d.y_plus` | the first height from a y+: `target` (for every wall without its own), `speed` in m/s, and `fluid` (`air` or `water` at 20 °C) or `density` and `viscosity`; `length` is the run of the flow along the wall | not used |
+| `mesh2d.zones` | zones with their own cell size: `box` (`min`, `max`), `circle` (`centre`, `radius`), `line` (`from`, `to`, `width`), `wake` (`behind` a boundary, along `direction`, default +x, for `length`; `width` defaults to 1.5 times the body); each with `size` | none |
+| `mesh2d.cells_per_circle` | cells on a full circle: the size at a curved wall | 24, 34, 48 by level |
+| `mesh2d.cells_across_gap` | cells across a gap between two walls, beside their layers | 4, 6, 8 by level |
+| `mesh2d.growth` | the factor from one cell to the next, away from small cells | 1.2 |
+| `mesh2d.fan_above` | a corner of a wall that points into the flow and turns by more than this angle (degrees) gets a fan of layer columns round it | 60 |
+| `mesh2d.extrude.layers` | cell layers over the thickness | 1 |
+| `mesh2d.extrude.sides` | `symmetry` (a 2D flow) or `walls` (the flow of the part with its real thickness); the two patches are `front` and `back` | `symmetry` |
+| `mesh2d.extrude.thickness` | the thickness, in place of the part's own | the part's; one largest cell for a flat part |
+| `mesh2d.extrude.first_height` | with `sides: walls` and 3 layers or more: the height of the cells at the two sides, growing to the middle | layers of one height |
+
+A y+ gives the first height from the friction of a turbulent flat plate
+(c_f = 0.026 / Re^(1/7)), with the centre of the wall cell at the y+
+asked. It is an estimate: the report lists the numbers behind it
+(`y_plus`), and the y+ of the solved flow decides.
+
+Keys of the 3D meshers (`mesher`, `shells`, `zones`, `domains`,
+`size.sources`, `layers.yield_on`, `layers.openings`, `resolution`,
+`advanced`) are refused by name for a 2D part, and so are `--patches`,
+`--mesher`, `--plan` and `--confirm`. `mesh2d` with a part that is meshed
+in 3D is refused too, with the reason why the part is not 2D.
+
+### What the layers do
+
+- **A narrow gap** keeps every layer: all layers of a column are squeezed
+  by one factor until two stacks, or a stack and a wall, leave room for
+  each other. `squeezed` in the report lists every stretch of wall where
+  it happened with the place, the first height there and the share of the
+  height that is left. The
+  factor changes slowly along the wall where the wall cells are flat, so
+  that a solver sees no skewed cell at the wall.
+- **A sharp corner that points into the flow** (the tail of an airfoil, the
+  edge of a step) gets a fan of columns; a corner turning by less than
+  `fan_above`, and every corner that points into the wall, gets one column
+  on its bisector. `corners` in the report lists the corners of the
+  layered walls with their turn and the sectors of their fan.
+- **At an open end or a boundary without layers** the stack ends on that
+  edge, each layer at its height. Where such an edge runs on along the
+  wall (more than 135° between them: a symmetry line in front of a plate,
+  a wall that ends at a corner into the flow), the stack ends square on
+  the wall instead and its side is shared with the triangles, which start
+  as small as the layers there. To carry the layers on along such an
+  edge, give it layers with `mesh2d.walls`.
+- **On a curved wall under thin layers** the wall edges get shorter than
+  `cells_per_circle` asks, down to √(2 × first height × radius): a wall
+  edge is straight, and a solver needs the bend it cuts off to stay small
+  against the first cell. This costs cells at small radii when a y+ of 1
+  is asked.
+
+### What the report says
+
+`report.json` of a 2D mesh (`"mesher": "2d"`), lengths in the unit of the
+part:
+
+| Key | What it holds |
+| --- | --- |
+| `section` | plane, thickness, loops, where the outline came from (`recognised` for an STL), and every boundary with name, role, `moving`, length and its layers |
+| `sizes` | the largest and smallest cell and what they were taken from (`basis`) |
+| `mesh` | cells, triangles and quads in the section, the area meshed, the cells of the pushed mesh |
+| `extrude` | layers over the thickness, the sides, the thickness |
+| `quality.gate` | `passed`, `passed with flagged cells` or `poor cells` |
+| `quality.quad_scaled_jacobian`, `quality.triangle_shape` | per kind of cell: the least value with its place, the mean, and how many cells are good (0.4 and above), flagged (0.2 to 0.4) and poor (below 0.2). The triangle shape is 1 for an equilateral triangle |
+| `quality.min_triangle_angle_deg` | the smallest angle of any triangle |
+| `quality.max_non_orthogonality_deg`, `…_at` | the largest angle between the line joining two cell centres and the normal of the face between them, as a solver measures it, with its place |
+| `quality.max_wall_non_orthogonality_deg`, `…_at` | the same at the wall faces of the layer cells: the line from the cell centre to the face centre against the wall normal |
+| `quality.max_skewness`, `…_at` | how far that line misses the middle of the face, against the distance of the centres |
+| `quality.max_area_ratio` | the largest ratio of the areas of two neighbouring cells |
+| `squeezed`, `corners`, `y_plus`, `notes` | where layers were squeezed, the corners with their fans, the numbers behind a y+, and what to know about the choices |
+
+A mesh with a folded cell is never written: the build stops and names the
+place. An outline that does not close, or that crosses itself, is refused
+with the place as well.
+
+`mesh.svg` shows the mesh with the layer cells tinted and every boundary
+in its colour; MurmelCraft opens `foehncraft.vtkhdf`.
+
+### Limits of this step
+
+- Triangles with quad layers only. All-quad meshes from blocks, moving
+  bodies (move, turn, reshape with the mesh following) and the combined
+  mode are the next steps (requirements PL-16 to PL-33).
+- A sharp tip gets a fan; the split into two stacks is not built. The
+  thin first cells of a fan reach a skewness of 0.8 to 0.9.
+- `front` and `back` are symmetry planes or walls; a periodic pair is not
+  built, and neither are periodic or interface roles in the section.
+- One fluid region. Names of an STL with several named solids, or of a
+  MurmelCraft surface file, are not carried into the section: such a file
+  goes to the 3D meshers unless `--dimension 2d` is given, and then the
+  names are proposed anew.
+- An STL outline that is neither line nor arc stays the polygon of its
+  facets.
+- DXF files and lists of points are not read yet.
 
 ## Mesher auto
 

@@ -100,6 +100,13 @@ pub struct Quality {
     pub max_non_orthogonality: f64,
     pub max_non_orthogonality_at: Option<P2>,
     pub max_skewness: f64,
+    pub max_skewness_at: Option<P2>,
+    /// Largest angle between the normal of a boundary edge and the line
+    /// from the centre of its layer cell to its middle, in degrees: the
+    /// non-orthogonality a solver sees at a wall face. A square corner of
+    /// a wall has 26.6° by its shape (the cell ends on the bisector).
+    pub max_wall_non_orthogonality: f64,
+    pub max_wall_non_orthogonality_at: Option<P2>,
     /// Largest ratio of the areas of two cells that share an edge.
     pub max_growth: f64,
     pub smallest_edge: f64,
@@ -167,13 +174,42 @@ pub fn measure(mesh: &Mesh2) -> Quality {
                     let t = dot(sub(pa, c0), normal) / den;
                     let crossing = add(c0, scale(d, t));
                     let skew = dist(crossing, scale(add(pa, pb), 0.5)) / norm(d);
-                    q.max_skewness = q.max_skewness.max(skew);
+                    if skew > q.max_skewness {
+                        q.max_skewness = skew;
+                        q.max_skewness_at = Some(scale(add(pa, pb), 0.5));
+                    }
                 }
                 if a0 > 0.0 && area > 0.0 {
                     q.max_growth = q.max_growth.max((area / a0).max(a0 / area));
                 }
             }
             across.insert((a, b), ci);
+        }
+    }
+    // the edges only one cell has are the boundary
+    for (ci, cell) in mesh.cells.iter().enumerate() {
+        let n = cell.len();
+        for i in 0..n {
+            let (a, b) = (cell[i], cell[(i + 1) % n]);
+            if across.contains_key(&(b, a)) || mesh.kinds[ci] != CellKind::Layer {
+                continue;
+            }
+            let (pa, pb) = (mesh.nodes[a], mesh.nodes[b]);
+            let middle = scale(add(pa, pb), 0.5);
+            let d = sub(middle, centres[ci].1);
+            let normal = left(unit(sub(pb, pa)));
+            let angle = if norm(d) > 0.0 {
+                (dot(d, normal).abs() / norm(d))
+                    .clamp(-1.0, 1.0)
+                    .acos()
+                    .to_degrees()
+            } else {
+                90.0
+            };
+            if angle > q.max_wall_non_orthogonality {
+                q.max_wall_non_orthogonality = angle;
+                q.max_wall_non_orthogonality_at = Some(middle);
+            }
         }
     }
     if q.quad.cells > 0 {
@@ -194,7 +230,7 @@ pub fn check(mesh: &Mesh2) -> Result<(), super::Refusal> {
     for cell in &mesh.cells {
         let p: Vec<P2> = cell.iter().map(|&v| mesh.nodes[v]).collect();
         let (area, c) = centroid(&p);
-        if !(area > 0.0) || scaled_jacobian(&p) <= 0.0 {
+        if !(area.is_finite() && area > 0.0) || scaled_jacobian(&p) <= 0.0 {
             return Err(Refusal::new("a cell is folded", Some(c)));
         }
         let n = cell.len();

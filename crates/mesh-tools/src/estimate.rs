@@ -81,6 +81,9 @@ pub(crate) fn cells(
         "mesh.generate" => decode::<GenerateInput>(input)?.config.sites.len(),
         "mesh.build" => {
             let i: crate::build::BuildInput = decode(input)?;
+            if let Some(p) = crate::section::prepare(&i, ctx)? {
+                return Ok((crate::section::cells(&p)?, EXACT));
+            }
             if crate::build::is_topology(&i.geometry) {
                 let p = crate::build::prepare_block(&i, ctx)?;
                 return Ok((crate::build::block_cells(&i, &p.file)?, EXACT));

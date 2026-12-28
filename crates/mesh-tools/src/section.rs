@@ -1,0 +1,588 @@
+//! The 2D route of `mesh.build` and the tools of the section file
+//! (`section.propose`, `section.set`; requirements section 4h).
+//!
+//! `kofl mesh PART OUT` finds out itself whether the part is 2D (PL-01): a
+//! STEP file or a bare STL that is one section of a constant thickness,
+//! thinner than its section is wide in any direction, with no patch map
+//! given or beside it, is meshed in 2D, and the answer says so and names
+//! the switch (`dimension`). A section file (`koflcraft.section`) as the
+//! geometry is always meshed in 2D.
+
+use std::path::Path;
+
+use mesh_engine::mesh2d::edit::{self, Change};
+use mesh_engine::mesh2d::settings::{Dimension, Plan, Sides};
+use mesh_engine::mesh2d::{self, Part, SECTION_FORMAT, Section, build};
+use mesh_engine::settings::{self, MeshSettings};
+use mesh_engine::{Units, step_input, surface};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::Context;
+use crate::build::{BuildInput, has_extension, is_surface, pretty, sibling_map, write_into};
+use crate::diag::Diagnostic;
+use crate::mesh::{Run, decode, json_file};
+
+/// A 2D build, ready to run.
+pub(crate) struct Prepared2d {
+    pub section: Section,
+    pub plan: Plan,
+    pub settings: MeshSettings,
+    /// How the part came to be meshed in 2D, in words.
+    pub why: String,
+    /// Where the names are from, in words.
+    pub names_from: String,
+}
+
+/// The settings of a build with the overrides of the call.
+fn settings_of(i: &BuildInput, ctx: &Context) -> Result<MeshSettings, Diagnostic> {
+    let mut s: MeshSettings = match &i.settings {
+        Some(path) => json_file(ctx, path)?,
+        None => MeshSettings::default(),
+    };
+    if i.level.is_some() {
+        s.size.level = i.level;
+    }
+    if i.min_size.is_some() {
+        s.size.min = i.min_size;
+    }
+    if i.max_size.is_some() {
+        s.size.max = i.max_size;
+    }
+    if i.handoff.is_some() {
+        s.output.handoff = i.handoff;
+    }
+    if i.paraview.is_some() {
+        s.output.paraview = i.paraview;
+    }
+    if i.gmsh.is_some() {
+        s.output.gmsh = i.gmsh;
+    }
+    if i.units.is_some() {
+        s.units = i.units;
+    }
+    if i.dimension.is_some() {
+        s.dimension = i.dimension;
+    }
+    Ok(s)
+}
+
+fn not_2d(what: &str) -> Diagnostic {
+    Diagnostic::new(
+        "invalid_arguments",
+        format!(
+            "{what} belongs to the 3D meshers, and this part is meshed in 2D; leave it out, or mesh the part in 3D with --dimension 3d"
+        ),
+    )
+}
+
+/// The section file beside a part: `<name>.section.json`, when it was made
+/// from this very file.
+fn sibling_section(
+    ctx: &Context,
+    geometry: &str,
+    digest: &str,
+) -> (Option<(String, Section)>, Option<String>) {
+    let path = Path::new(geometry);
+    let Some(stem) = path.file_stem() else {
+        return (None, None);
+    };
+    let candidate = path
+        .with_file_name(format!("{}.section.json", stem.to_string_lossy()))
+        .to_string_lossy()
+        .into_owned();
+    let Ok(bytes) = ctx.read(&candidate) else {
+        return (None, None);
+    };
+    match build::read_section(&bytes) {
+        Ok(s) if s.source.sha256.as_deref() == Some(digest) => (Some((candidate, s)), None),
+        Ok(_) => (
+            None,
+            Some(format!(
+                "{candidate} was made from another version of {geometry} and was not used"
+            )),
+        ),
+        Err(_) => (
+            None,
+            Some(format!(
+                "{candidate} is not a section file and was not used"
+            )),
+        ),
+    }
+}
+
+fn in_words(section: &Section) -> String {
+    let n = section.plane.normal;
+    let plane = if n == [0.0, 0.0, 1.0] {
+        "the x-y plane".to_owned()
+    } else if n == [1.0, 0.0, 0.0] {
+        "the y-z plane".to_owned()
+    } else if n == [0.0, 1.0, 0.0] {
+        "the z-x plane".to_owned()
+    } else {
+        format!("the plane across ({:.4}, {:.4}, {:.4})", n[0], n[1], n[2])
+    };
+    match section.thickness {
+        Some(t) => format!(
+            "one section in {plane}, {} {} thick",
+            round(t),
+            section.units.name()
+        ),
+        None => format!("a flat part in {plane}"),
+    }
+}
+
+fn round(x: f64) -> f64 {
+    if x == 0.0 || !x.is_finite() {
+        return x;
+    }
+    let digits = 6 - x.abs().log10().ceil() as i32;
+    let f = 10f64.powi(digits);
+    (x * f).round() / f
+}
+
+/// Whether the call is a 2D build, and if so everything it needs. `None`:
+/// the 3D meshers take it.
+pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d>, Diagnostic> {
+    let is_json = has_extension(&i.geometry, "json");
+    let given: Option<Section> = if is_json {
+        let value: Value = json_file(ctx, &i.geometry)?;
+        if value["format"] == SECTION_FORMAT {
+            let section: Section = serde_json::from_value(value)
+                .map_err(|e| Diagnostic::new("invalid_json", e).with_path(&i.geometry))?;
+            section.check()?;
+            Some(section)
+        } else {
+            return Ok(None);
+        }
+    } else {
+        None
+    };
+    if given.is_none() && (!is_surface(&i.geometry) || crate::flow::is_flow_file(&i.geometry)) {
+        return Ok(None);
+    }
+    let s = settings_of(i, ctx)?;
+    let asked = s.dimension;
+    let keys_2d = s.mesh2d != MeshSettings::default().mesh2d;
+    // what speaks for 3D in the call itself
+    let call_3d = [
+        (i.patches.is_some(), "--patches"),
+        (i.mesher.is_some(), "--mesher"),
+        (i.plan == Some(true), "--plan"),
+        (i.confirm == Some(true), "--confirm"),
+        (i.resolution.is_some(), "--resolution"),
+        (i.space.is_some(), "--space"),
+    ]
+    .into_iter()
+    .find(|c| c.0)
+    .map(|c| c.1);
+    let (section, why, names_from) = match given {
+        Some(section) => {
+            if asked == Some(Dimension::Three) {
+                return Err(Diagnostic::new(
+                    "invalid_arguments",
+                    format!("{} is a section file, a 2D part; --dimension 3d meshes the part it was made from", i.geometry),
+                )
+                .with_path(&i.geometry));
+            }
+            let from = format!(
+                "{}{}",
+                i.geometry,
+                if section.confirmed {
+                    ""
+                } else {
+                    " (proposed by the tool, not confirmed)"
+                }
+            );
+            (section, "the geometry is a section file".to_owned(), from)
+        }
+        None => {
+            if asked == Some(Dimension::Three) {
+                if keys_2d {
+                    return Err(Diagnostic::new(
+                        "invalid_arguments",
+                        "mesh2d holds the settings of the 2D mesher, and dimension is 3d",
+                    ));
+                }
+                return Ok(None);
+            }
+            let forced = asked == Some(Dimension::Two);
+            // not asked: only a part that nothing marks as 3D
+            if !forced && (call_3d.is_some() || has_extension(&i.geometry, "vtkhdf")) {
+                if keys_2d {
+                    return Err(Diagnostic::new(
+                        "invalid_arguments",
+                        "mesh2d holds the settings of the 2D mesher; --dimension 2d meshes this part in 2D",
+                    ));
+                }
+                return Ok(None);
+            }
+            let data = ctx.read(&i.geometry)?;
+            let digest = surface::source_digest(&data)?;
+            let named_3d = !forced
+                && (sibling_map(ctx, &i.geometry, &digest).is_some() || named_solids(&data));
+            let units = if step_input::is_step(&data) {
+                Units::Metres
+            } else {
+                settings::units_of(&data, &s)?.0
+            };
+            let found = if named_3d {
+                None
+            } else {
+                Some(mesh2d::part(&data, units)?)
+            };
+            let (section, why) = match found {
+                Some(Part::Section(section, _)) if forced || mesh2d::thin(&section)? => {
+                    let why = if forced {
+                        format!(
+                            "dimension 2d was asked for; the part is {}",
+                            in_words(&section)
+                        )
+                    } else {
+                        format!(
+                            "the part is {}: thinner than its section is wide, so it is meshed in 2D (--dimension 3d meshes it in 3D)",
+                            in_words(&section)
+                        )
+                    };
+                    (*section, why)
+                }
+                other => {
+                    let reason = match other {
+                        Some(Part::No(reason)) => reason,
+                        Some(Part::Section(..)) => "it is one section, but not thinner than that section is wide: a duct along its length (--dimension 2d meshes its section)".to_owned(),
+                        None => "its faces carry names for a 3D mesh (a patch map beside it, or named solids)".to_owned(),
+                    };
+                    if forced {
+                        return Err(Diagnostic::new(
+                            "invalid_arguments",
+                            format!("{} is not a 2D part: {reason}", i.geometry),
+                        )
+                        .with_path(&i.geometry));
+                    }
+                    if keys_2d {
+                        return Err(Diagnostic::new(
+                            "invalid_arguments",
+                            format!(
+                                "mesh2d holds the settings of the 2D mesher, and {} is meshed in 3D: {reason}",
+                                i.geometry
+                            ),
+                        ));
+                    }
+                    return Ok(None);
+                }
+            };
+            // the names: the section file beside the part, else proposed
+            match sibling_section(ctx, &i.geometry, &digest) {
+                (Some((path, mut named)), _) => {
+                    // the geometry of the part as it is read now, the
+                    // names of the file
+                    named.units = section.units;
+                    let from = format!(
+                        "{path}{}",
+                        if named.confirmed {
+                            ""
+                        } else {
+                            " (proposed by the tool, not confirmed)"
+                        }
+                    );
+                    (named, why, from)
+                }
+                (None, note) => {
+                    let mut from = "proposed by the tool (section.set changes them)".to_owned();
+                    if let Some(note) = note {
+                        from = format!("{from}; {note}");
+                    }
+                    (section, why, from)
+                }
+            }
+        }
+    };
+    if let Some(flag) = call_3d {
+        return Err(not_2d(flag));
+    }
+    let plan = mesh2d::settings::plan(&section, &s, i.level)?;
+    Ok(Some(Prepared2d {
+        section,
+        plan,
+        settings: s,
+        why,
+        names_from,
+    }))
+}
+
+/// An ASCII STL of several named solids: its faces were named for 3D.
+fn named_solids(data: &[u8]) -> bool {
+    if step_input::is_step(data) || surface::is_surface_file(data) {
+        return false;
+    }
+    mesh_engine::mesh2d::stl_solids(data) > 1
+}
+
+/// The settings as they were used, every choice written out.
+fn written(p: &Prepared2d) -> MeshSettings {
+    let mut s = p.settings.clone();
+    let plan = &p.plan;
+    s.format = Some(settings::SETTINGS_FORMAT.to_owned());
+    s.format_version = Some(settings::SETTINGS_VERSION);
+    s.dimension = Some(Dimension::Two);
+    s.units = (p.section.source.kind != "step").then_some(p.section.units);
+    s.size.level = Some(plan.level);
+    s.size.max = Some(plan.size.max);
+    s.size.min = Some(plan.size.min);
+    s.mesh2d.cells_per_circle = Some(plan.size.per_circle);
+    s.mesh2d.cells_across_gap = Some(plan.size.across_gap);
+    s.mesh2d.growth = Some(plan.size.growth);
+    s.mesh2d.fan_above = Some(plan.fan_above_deg);
+    s.layers.count = Some(plan.wall_layers.0);
+    s.layers.first_height = plan.wall_layers.1;
+    s.layers.growth = Some(plan.wall_layers.2);
+    s.mesh2d.extrude.layers = Some(plan.levels.len() - 1);
+    s.mesh2d.extrude.sides = Some(plan.sides);
+    s.mesh2d.extrude.thickness = plan.levels.last().copied();
+    s.output.handoff = Some(s.output.handoff.unwrap_or_default());
+    s
+}
+
+/// The cells a 2D build would make: the section is meshed for it.
+pub(crate) fn cells(p: &Prepared2d) -> Result<usize, Diagnostic> {
+    let (flat, _) = build::mesh(&p.section, &p.plan)?;
+    Ok(flat.cells.len() * (p.plan.levels.len() - 1))
+}
+
+/// `mesh.build` of a 2D part.
+pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
+    let (dir, name) = ctx.target(&i.output)?;
+    let s = written(&p);
+    let out = build::Output {
+        handoff: s.output.handoff.unwrap_or_default(),
+        paraview: s.output.paraview.unwrap_or(false),
+        gmsh: s.output.gmsh.unwrap_or(false),
+        dir: &dir,
+        name: &name,
+    };
+    let made = build::generate(&p.section, &p.plan, &out)?;
+    let settings_file = write_into(ctx, &i.output, "settings.json", &pretty(&s)?)?;
+    let to = i.output.trim_end_matches('/');
+    let names: Vec<Value> = p
+        .section
+        .boundaries
+        .iter()
+        .map(|b| json!({"name": b.name, "role": b.role, "moving": b.moving, "why": b.why}))
+        .collect();
+    let layers = p.plan.levels.len() - 1;
+    let sides = match (p.plan.sides, layers) {
+        (Sides::Symmetry, 1) => "One layer of cells over the thickness with a symmetry plane on either side (front, back): a 2D flow. mesh2d.extrude in the settings gives more layers and walls at the sides.".to_owned(),
+        (Sides::Symmetry, n) => format!("{n} layers of cells over the thickness with a symmetry plane on either side (front, back)."),
+        (Sides::Walls, n) => format!("{n} layers of cells over the thickness with walls at the two sides (front, back)."),
+    };
+    let listed = p
+        .section
+        .boundaries
+        .iter()
+        .map(|b| b.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let names_note = if p.section.confirmed {
+        format!("The boundaries are {listed}.")
+    } else {
+        format!(
+            "The names of the boundaries were proposed: {listed}. Look at them in {to}/mesh.svg; to change one, kofl section set {to}/section.json NEW.section.json --rename OLD=NEW (or --role, --moving, --split, --join, --pick), then kofl mesh NEW.section.json OUT."
+        )
+    };
+    let quality = &made.report["quality"];
+    let poor = quality["quad_scaled_jacobian"]["poor"]
+        .as_u64()
+        .unwrap_or(0)
+        + quality["triangle_shape"]["poor"].as_u64().unwrap_or(0);
+    let quality_note = if poor > 0 {
+        format!(" {poor} cells are poor (see quality in {to}/report.json).")
+    } else {
+        String::new()
+    };
+    let next = format!(
+        "Open {to}/mesh.svg to see the mesh, or {to}/{} in MurmelCraft; hand it to FoehnCraft. {names_note} {sides}{quality_note} To change the mesh, edit {to}/settings.json and run kofl mesh again with --settings.",
+        out.handoff.file_name()
+    );
+    Ok(json!({
+        "schema_version": mesh_engine::SCHEMA_VERSION,
+        "output": i.output,
+        "mesher": {
+            "default": "2d",
+            "made": "triangles with quad layers at the walls, pushed through the thickness (prisms and hexahedra)",
+            "why": p.why,
+        },
+        "patches": p.names_from,
+        "names": names,
+        "size_basis": p.plan.basis,
+        "units": {
+            "units": p.section.units.name(),
+            "note": "the mesh is written in metres; the lengths of the settings and of the report are in this unit",
+        },
+        "settings": settings_file,
+        "section": format!("{to}/section.json"),
+        "picture": format!("{to}/mesh.svg"),
+        "report": made.report,
+        "next": next,
+    }))
+}
+
+// ------------------------------------------------------------ the tools
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProposeInput {
+    /// A STEP file, an STL or a surface file.
+    pub geometry: String,
+    /// The new section file (`NAME.section.json`).
+    pub output: String,
+    /// The unit of an STL's numbers (millimetres when absent).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub units: Option<Units>,
+}
+
+pub(crate) fn picture_path(output: &str) -> String {
+    let stem = output.strip_suffix(".json").unwrap_or(output).to_owned();
+    format!("{stem}.svg")
+}
+
+fn write_new(ctx: &Context, path: &str, bytes: &[u8]) -> Result<Value, Diagnostic> {
+    let (dir, name) = ctx.target(path)?;
+    dir.write_new(&name, bytes)
+        .map_err(|e| Diagnostic::new("io_error", e).with_path(path))?;
+    Ok(json!({ "path": path, "blake3": mesh_engine::file_digest(bytes) }))
+}
+
+fn listing(section: &Section) -> Result<Value, Diagnostic> {
+    let (lo, hi) = section.extent()?;
+    let kinds = section.curve_counts();
+    let lengths = section.lengths()?;
+    let boundaries: Vec<Value> = section
+        .boundaries
+        .iter()
+        .zip(lengths)
+        .map(|(b, length)| {
+            json!({
+                "name": b.name,
+                "role": b.role,
+                "moving": b.moving,
+                "edges": b.edges.len(),
+                "length": length,
+                "why": b.why,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "units": section.units.name(),
+        "plane": section.plane,
+        "thickness": section.thickness,
+        "size": [hi[0] - lo[0], hi[1] - lo[1]],
+        "loops": section.loops.len(),
+        "curves": {"lines": kinds[0], "arcs": kinds[1], "smooth": kinds[2]},
+        "recognised": section.source.recognised,
+        "confirmed": section.confirmed,
+        "boundaries": boundaries,
+    }))
+}
+
+/// `section.propose`: the section of a part with the names proposed.
+pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
+    let i: ProposeInput = decode(input)?;
+    let data = ctx.read(&i.geometry)?;
+    let units = if step_input::is_step(&data) {
+        if i.units.is_some_and(|u| u != Units::Metres) {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                "a STEP file says its unit itself and is read in metres; leave units out",
+            ));
+        }
+        Units::Metres
+    } else {
+        let s = MeshSettings {
+            units: i.units,
+            ..MeshSettings::default()
+        };
+        settings::units_of(&data, &s)?.0
+    };
+    let section = match mesh2d::part(&data, units)? {
+        Part::Section(section, _) => *section,
+        Part::No(reason) => {
+            return Err(Diagnostic::new(
+                "invalid_arguments",
+                format!("{} is not a 2D part: {reason}", i.geometry),
+            )
+            .with_path(&i.geometry));
+        }
+    };
+    let file = write_new(ctx, &i.output, &pretty(&section)?)?;
+    let picture = picture_path(&i.output);
+    let picture_file = write_new(ctx, &picture, section.picture()?.as_bytes())?;
+    let needs: Vec<&str> = section
+        .boundaries
+        .iter()
+        .filter(|b| b.role == mesh_engine::patches::PatchRole::Unspecified)
+        .map(|b| b.name.as_str())
+        .collect();
+    let open = section.boundaries.iter().any(|b| {
+        matches!(
+            b.role,
+            mesh_engine::patches::PatchRole::Inlet | mesh_engine::patches::PatchRole::Outlet
+        )
+    });
+    let mut next = format!(
+        "Open {picture} and check the names. Change them with section.set (kofl section set {} NEW.section.json --rename OLD=NEW, --role NAME=ROLE, --moving NAME, --split NAME, --join NEW=A,B, --pick NAME=X,Y); mesh with kofl mesh {} OUT.",
+        i.output, i.output
+    );
+    if !open {
+        next = format!(
+            "No open end was found: every edge of the outer loop is a wall. Give the inlet and the outlet their role with --pick and --role. {next}"
+        );
+    }
+    if !needs.is_empty() {
+        next = format!("{} need a role. {next}", needs.join(", "));
+    }
+    Ok(json!({
+        "schema_version": mesh_engine::SCHEMA_VERSION,
+        "output": file,
+        "picture": picture_file,
+        "found": in_words(&section),
+        "section": listing(&section)?,
+        "next": next,
+    }))
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetInput {
+    pub section: String,
+    /// The new section file.
+    pub output: String,
+    /// The changes, applied in order; none confirms the names as they are.
+    #[serde(default)]
+    pub changes: Vec<Change>,
+}
+
+/// `section.set`: change the names of a section; the new file is confirmed.
+pub(crate) fn set(input: Value, ctx: &Context) -> Run {
+    let i: SetInput = decode(input)?;
+    let mut section = build::read_section(&ctx.read(&i.section)?)
+        .map_err(|e| Diagnostic::from(e).with_path(&i.section))?;
+    for (k, change) in i.changes.iter().enumerate() {
+        edit::apply(&mut section, change).map_err(|e| {
+            let d = Diagnostic::from(e);
+            Diagnostic::new(d.name, format!("change {}: {}", k + 1, d.message))
+        })?;
+    }
+    section.check()?;
+    section.confirmed = true;
+    let file = write_new(ctx, &i.output, &pretty(&section)?)?;
+    let picture = picture_path(&i.output);
+    let picture_file = write_new(ctx, &picture, section.picture()?.as_bytes())?;
+    Ok(json!({
+        "schema_version": mesh_engine::SCHEMA_VERSION,
+        "output": file,
+        "picture": picture_file,
+        "changes": i.changes.len(),
+        "section": listing(&section)?,
+        "next": format!("The names are confirmed. Mesh with kofl mesh {} OUT.", i.output),
+    }))
+}

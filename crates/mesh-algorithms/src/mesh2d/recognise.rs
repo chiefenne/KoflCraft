@@ -3,7 +3,7 @@
 //! the designer drew.
 //!
 //! A run of at least three pieces whose corners all lie on one circle,
-//! within the tolerance, is an arc (the circle by a least-squares fit:
+//! within the tolerance, and that turns gently at each of them, is an arc (the circle by a least-squares fit:
 //! Kasa, "A circle fitting procedure and its error analysis", IEEE Trans.
 //! Instrum. Meas. 25, 1976). What is left between the arcs is cut at its
 //! corners; a piece of it that is straight is a line, and a piece that
@@ -58,6 +58,10 @@ pub fn fit_circle(points: &[P2]) -> Option<(P2, f64)> {
     r.is_finite().then_some(([mean[0] + cx, mean[1] + cy], r))
 }
 
+/// The most a facet of an arc turns from the one before it (radians, 40°):
+/// nine corners on a circle are one, eight are an octagon.
+pub const FACET: f64 = 0.7;
+
 /// The turn at corner b from a to c, in radians, left positive.
 fn turn(a: P2, b: P2, c: P2) -> f64 {
     let (u, v) = (sub(b, a), sub(c, b));
@@ -71,14 +75,26 @@ fn arc_through(p: &[P2], i: usize, count: usize, tolerance: f64) -> Option<(P2, 
     let n = p.len();
     let run: Vec<P2> = (0..count).map(|k| p[(i + k) % n]).collect();
     let (centre, radius) = fit_circle(&run)?;
-    if !run.iter().all(|&q| (dist(q, centre) - radius).abs() <= tolerance) {
+    if !run
+        .iter()
+        .all(|&q| (dist(q, centre) - radius).abs() <= tolerance)
+    {
+        return None;
+    }
+    // a straight run is a line, however large a circle fits it
+    let (a, b) = (run[0], run[count - 1]);
+    if run
+        .iter()
+        .all(|&q| super::curve::segment_distance(q, a, b) <= tolerance)
+    {
         return None;
     }
     let side = turn(run[0], run[1], run[2]).signum();
     for w in run.windows(3) {
         let t = turn(w[0], w[1], w[2]);
-        // one way round, and no piece longer than a third of a turn
-        if t * side <= 0.0 || t.abs() > 2.1 {
+        // one way round, and gently: the corners of a rectangle lie on a
+        // circle too
+        if t * side <= 0.0 || t.abs() > FACET {
             return None;
         }
     }
@@ -103,10 +119,6 @@ pub fn closed_polygon(points: &[P2], tolerance: f64, corner: f64) -> Option<Reco
     if n < 3 {
         return None;
     }
-    // the arc each piece belongs to: pieces are numbered by their first
-    // corner
-    let mut arc_of: Vec<Option<usize>> = vec![None; n];
-    let mut arcs: Vec<(usize, usize, P2, f64)> = Vec::new();
     // the whole polygon one circle
     if n >= 6
         && let Some((centre, radius)) = arc_through(&p, 0, n, tolerance)
@@ -117,7 +129,10 @@ pub fn closed_polygon(points: &[P2], tolerance: f64, corner: f64) -> Option<Reco
         let curve = Curve::arc(centre, p[0], p[0], ccw);
         let facet_error = (0..n)
             .map(|i| {
-                let m = [0.5 * (p[i][0] + p[(i + 1) % n][0]), 0.5 * (p[i][1] + p[(i + 1) % n][1])];
+                let m = [
+                    0.5 * (p[i][0] + p[(i + 1) % n][0]),
+                    0.5 * (p[i][1] + p[(i + 1) % n][1]),
+                ];
                 (dist(m, centre) - radius).abs()
             })
             .fold(0.0, f64::max);
@@ -134,38 +149,54 @@ pub fn closed_polygon(points: &[P2], tolerance: f64, corner: f64) -> Option<Reco
             facet_error,
         });
     }
-    // start where no arc passes: at the sharpest corner
-    let start = (0..n)
+    // the arcs, found round the polygon from a corner: from each corner in
+    // turn the longest run on one circle. The arc each piece belongs to is
+    // kept with them; pieces are numbered by their first corner.
+    type Arcs = (Vec<Option<usize>>, Vec<(usize, usize, P2, f64)>);
+    let find = |start: usize| -> Arcs {
+        let mut arc_of: Vec<Option<usize>> = vec![None; n];
+        let mut arcs: Vec<(usize, usize, P2, f64)> = Vec::new();
+        let mut k = 0;
+        while k + 3 <= n {
+            let i = (start + k) % n;
+            let most = n - k + 1;
+            let mut count = 4;
+            let mut best = None;
+            while count <= most {
+                match arc_through(&p, i, count, tolerance) {
+                    Some(found) => best = Some((count, found)),
+                    None => break,
+                }
+                count += 1;
+            }
+            match best {
+                Some((count, (centre, radius))) => {
+                    let id = arcs.len();
+                    arcs.push((i, count, centre, radius));
+                    for j in 0..count - 1 {
+                        arc_of[(i + j) % n] = Some(id);
+                    }
+                    k += count - 1;
+                }
+                None => k += 1,
+            }
+        }
+        (arc_of, arcs)
+    };
+    // a first round from the sharpest corner; it may start in the middle
+    // of an arc, but where its first arc ends, an arc truly ends: the
+    // round from there cuts no arc in two
+    let sharpest = (0..n)
         .max_by(|&a, &b| {
             let t = |i: usize| turn(p[(i + n - 1) % n], p[i], p[(i + 1) % n]).abs();
             t(a).total_cmp(&t(b))
         })
         .unwrap_or(0);
-    let mut k = 0;
-    while k + 3 <= n {
-        let i = (start + k) % n;
-        // the longest run of corners from i on one circle
-        let most = n - k + 1;
-        let mut count = 4;
-        let mut best = None;
-        while count <= most {
-            match arc_through(&p, i, count, tolerance) {
-                Some(found) => best = Some((count, found)),
-                None => break,
-            }
-            count += 1;
-        }
-        match best {
-            Some((count, (centre, radius))) => {
-                let id = arcs.len();
-                arcs.push((i, count, centre, radius));
-                for j in 0..count - 1 {
-                    arc_of[(i + j) % n] = Some(id);
-                }
-                k += count - 1;
-            }
-            None => k += 1,
-        }
+    let (mut arc_of, mut arcs) = find(sharpest);
+    let mut start = sharpest;
+    if let Some(&(first, count, ..)) = arcs.first() {
+        start = (first + count - 1) % n;
+        (arc_of, arcs) = find(start);
     }
     let mut out = Recognised {
         curves: Vec::new(),
@@ -292,4 +323,207 @@ pub fn edge(samples: &[P2], tolerance: f64) -> Option<Curve> {
         return Some(Curve::arc(centre, a, b, ccw));
     }
     Curve::smooth(samples.to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The facets of an arc about `c`, from angle `from` through `sweep`
+    /// in `n` pieces, without its last corner.
+    fn facets(c: P2, r: f64, from: f64, sweep: f64, n: usize) -> Vec<P2> {
+        (0..n)
+            .map(|i| {
+                let w = from + sweep * i as f64 / n as f64;
+                [c[0] + r * w.cos(), c[1] + r * w.sin()]
+            })
+            .collect()
+    }
+
+    /// A rectangle of 6 x 4 with corners rounded by 1, as the outline of
+    /// an STL has it: each arc in six facets, a corner in the middle of
+    /// every straight side.
+    fn rounded_rectangle() -> Vec<P2> {
+        let q = std::f64::consts::FRAC_PI_2;
+        let mut p = Vec::new();
+        for (c, from, mid) in [
+            ([5.0, 1.0], -q, [6.0, 2.0]),
+            ([5.0, 3.0], 0.0, [3.0, 4.0]),
+            ([1.0, 3.0], q, [0.0, 2.0]),
+            ([1.0, 1.0], 2.0 * q, [3.0, 0.0]),
+        ] {
+            p.extend(facets(c, 1.0, from, q, 6));
+            p.push([c[0] + (from + q).cos(), c[1] + (from + q).sin()]);
+            p.push(mid);
+        }
+        p
+    }
+
+    fn radius(c: &Curve) -> Option<f64> {
+        match c {
+            Curve::Arc { radius, .. } => Some(*radius),
+            _ => None,
+        }
+    }
+
+    /// Keep: the lines and arcs of a drawing come back from its facets
+    /// (PL-05), wherever the polygon happens to start: four lines and four
+    /// arcs of radius 1 for the rounded rectangle, from every one of its
+    /// corners as the first. A search that starts in the middle of an arc
+    /// cuts that arc in two (as it did before the search restarted where
+    /// its first arc ends); the test on the fixture starts at one corner
+    /// only.
+    #[test]
+    fn a_rounded_rectangle_is_four_lines_and_four_arcs_from_any_start() {
+        let p = rounded_rectangle();
+        for start in 0..p.len() {
+            let mut turned = p.clone();
+            turned.rotate_left(start);
+            let r = closed_polygon(&turned, 1e-9, 0.6).unwrap();
+            assert_eq!(
+                (r.lines, r.arcs, r.smooth),
+                (4, 4, 0),
+                "from corner {start}"
+            );
+            for c in r.curves.iter().filter_map(radius) {
+                assert!((c - 1.0).abs() < 1e-9, "radius {c}");
+            }
+            // the curves follow each other round the polygon
+            for k in 0..r.curves.len() {
+                let (end, next) = (
+                    r.curves[k].end(),
+                    r.curves[(k + 1) % r.curves.len()].start(),
+                );
+                assert!(dist(end, next) < 1e-9);
+            }
+            assert!(r.corner_error < 1e-9);
+            // the facets cut the arcs short by their sagitta
+            let sagitta = 1.0 - (std::f64::consts::FRAC_PI_2 / 12.0).cos();
+            assert!((r.facet_error - sagitta).abs() < 1e-9, "{}", r.facet_error);
+        }
+    }
+
+    /// Keep: four corners of a rectangle lie on a circle, and are no arc:
+    /// a rectangle with a corner in the middle of two sides is four lines.
+    /// Without the limit on the turn at a corner of an arc ([`FACET`]) the
+    /// inlet duct of the flue gas channel became an arc of 293° through
+    /// its four corners.
+    #[test]
+    fn the_corners_of_a_rectangle_are_no_arc() {
+        let p = [
+            [1.5, 1.0],
+            [0.0, 1.0],
+            [0.0, 0.0],
+            [1.5, 0.0],
+            [3.0, 0.0],
+            [3.0, 1.0],
+        ];
+        let r = closed_polygon(&p, 1e-9, 0.6).unwrap();
+        assert_eq!((r.lines, r.arcs, r.smooth), (4, 0, 0), "{:?}", r.curves);
+        assert_eq!(r.facet_error, 0.0);
+    }
+
+    /// Keep: a polygon of many equal sides is a circle, one of eight sides
+    /// an octagon: the limit between a facet of an arc and a corner of the
+    /// part ([`FACET`], 40°) is where the designer's intent changes. A
+    /// change of the limit that makes octagonal parts round, or coarse
+    /// round holes polygons of 24, breaks it.
+    #[test]
+    fn many_sides_are_a_circle_and_eight_an_octagon() {
+        let round = facets([2.0, 3.0], 0.5, 0.3, std::f64::consts::TAU, 24);
+        let r = closed_polygon(&round, 1e-9, 0.6).unwrap();
+        assert_eq!((r.lines, r.arcs, r.smooth), (0, 1, 0));
+        match &r.curves[0] {
+            Curve::Arc {
+                centre,
+                radius,
+                sweep,
+                ..
+            } => {
+                assert!(dist(*centre, [2.0, 3.0]) < 1e-9 && (radius - 0.5).abs() < 1e-9);
+                assert!((sweep.abs() - std::f64::consts::TAU).abs() < 1e-12);
+            }
+            other => panic!("{other:?}"),
+        }
+        let octagon = facets([0.0, 0.0], 1.0, 0.0, std::f64::consts::TAU, 8);
+        let r = closed_polygon(&octagon, 1e-9, 0.6).unwrap();
+        assert_eq!((r.lines, r.arcs, r.smooth), (8, 0, 0));
+    }
+
+    /// Keep: what is neither a line nor an arc stays the curve through its
+    /// corners: half an ellipse closed by a straight side is one smooth
+    /// curve and one line, and the smooth curve passes through every
+    /// corner of the polygon. A recogniser that forced arcs through a
+    /// curve of changing curvature would move the wall of a profile.
+    #[test]
+    fn a_curve_of_changing_curvature_stays_a_curve_through_its_corners() {
+        let n = 60;
+        let p: Vec<P2> = (0..=n)
+            .map(|i| {
+                let w = std::f64::consts::PI * i as f64 / n as f64;
+                [3.0 * w.cos(), 1.0 * w.sin()]
+            })
+            .collect();
+        let r = closed_polygon(&p, 1e-9, 0.6).unwrap();
+        assert_eq!(
+            (r.lines, r.arcs),
+            (1, 0),
+            "{:?}",
+            (r.lines, r.arcs, r.smooth)
+        );
+        assert!(r.smooth >= 1);
+        for q in &p {
+            let off = r
+                .curves
+                .iter()
+                .map(|c| c.distance(*q))
+                .fold(f64::INFINITY, f64::min);
+            assert!(off < 1e-12);
+        }
+    }
+
+    /// Keep: the samples of one exact edge are named for what they are
+    /// (the edges of a STEP file): a line, an arc with its centre, radius
+    /// and sense, a full circle from a closed edge, else a smooth curve.
+    /// An arc taken the wrong way round would bulge out of the part; the
+    /// fixture has arcs of both senses but no closed edge.
+    #[test]
+    fn the_samples_of_an_edge_are_a_line_an_arc_or_a_curve() {
+        let line: Vec<P2> = (0..=8).map(|i| [i as f64, 2.0 * i as f64]).collect();
+        assert_eq!(
+            edge(&line, 1e-9),
+            Some(Curve::line([0.0, 0.0], [8.0, 16.0]))
+        );
+        for sweep in [1.0, -1.0, 4.0, -4.0] {
+            let mut arc = facets([1.0, 1.0], 2.0, 0.5, sweep, 16);
+            arc.push([
+                1.0 + 2.0 * (0.5 + sweep).cos(),
+                1.0 + 2.0 * (0.5 + sweep).sin(),
+            ]);
+            match edge(&arc, 1e-9) {
+                Some(Curve::Arc {
+                    centre,
+                    radius,
+                    sweep: found,
+                    ..
+                }) => {
+                    assert!(dist(centre, [1.0, 1.0]) < 1e-9 && (radius - 2.0).abs() < 1e-9);
+                    assert!((found - sweep).abs() < 1e-9, "{found} for {sweep}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        let mut closed = facets([0.0, 0.0], 1.0, 0.0, std::f64::consts::TAU, 32);
+        closed.push(closed[0]);
+        match edge(&closed, 1e-9) {
+            Some(Curve::Arc { sweep, .. }) => {
+                assert!((sweep - std::f64::consts::TAU).abs() < 1e-12)
+            }
+            other => panic!("{other:?}"),
+        }
+        let parabola: Vec<P2> = (0..=16)
+            .map(|i| [i as f64 / 16.0, (i as f64 / 16.0).powi(2)])
+            .collect();
+        assert!(matches!(edge(&parabola, 1e-9), Some(Curve::Smooth { .. })));
+    }
 }

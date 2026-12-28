@@ -68,13 +68,18 @@ struct Fill<'a> {
     status: Vec<u8>,
     radius: Vec<f64>,
     heap: BinaryHeap<(Reverse<Radius>, usize)>,
+    placement: super::Placement,
 }
 
 impl Fill<'_> {
     fn is_inside(&self, t: usize) -> bool {
         t != NONE
             && self.cdt.alive[t]
-            && self.inside.get(self.cdt.region[t]).copied().unwrap_or(false)
+            && self
+                .inside
+                .get(self.cdt.region[t])
+                .copied()
+                .unwrap_or(false)
     }
 
     fn classify(&mut self, t: usize) {
@@ -91,7 +96,11 @@ impl Fill<'_> {
         let asked = self.field.at(centre) / 3f64.sqrt();
         let r = circumcircle(a, b, c).map_or(f64::INFINITY, |(_, r)| r);
         self.radius[t] = r;
-        self.status[t] = if r > ACCEPT * asked { WAITING } else { ACCEPTED };
+        self.status[t] = if r > ACCEPT * asked {
+            WAITING
+        } else {
+            ACCEPTED
+        };
     }
 
     fn status_of(&self, t: usize) -> u8 {
@@ -143,8 +152,7 @@ impl Fill<'_> {
                 if dist(x, pa) < keep {
                     return false;
                 }
-                if self.cdt.is_constrained(a, b)
-                    && super::curve::segment_distance(x, pa, pb) < keep
+                if self.cdt.is_constrained(a, b) && super::curve::segment_distance(x, pa, pb) < keep
                 {
                     return false;
                 }
@@ -162,6 +170,9 @@ impl Fill<'_> {
         // into the triangle
         let n = left(unit(sub(pb, pa)));
         let (centre, _) = circumcircle(pa, pb, apex)?;
+        if self.placement == super::Placement::Circumcentre {
+            return Some(centre);
+        }
         let p = 0.5 * dist(pa, pb);
         let q = dot(sub(centre, m), n);
         let asked = self.field.at(m) / 3f64.sqrt();
@@ -300,7 +311,10 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
         }
     }
     if core.iter().all(|r| r.len() < 3) {
-        return Err(Refusal::new("nothing is left to fill inside the layers", None));
+        return Err(Refusal::new(
+            "nothing is left to fill inside the layers",
+            None,
+        ));
     }
     let mut cdt = Cdt::new(min, max);
     // the node of the mesh at each vertex of the triangulation
@@ -359,7 +373,12 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
         let [a, b, c] = cdt.tris[t].map(|v| cdt.points[v]);
         let centre = scale(add(add(a, b), c), 1.0 / 3.0);
         // in the material: inside an odd number of the loops
-        inside[r] = polygons.iter().filter(|p| inside_polygon(p, centre)).count() % 2 == 1;
+        inside[r] = polygons
+            .iter()
+            .filter(|p| inside_polygon(p, centre))
+            .count()
+            % 2
+            == 1;
     }
     let free_from = cdt.points.len();
     let mut fill = Fill {
@@ -369,6 +388,7 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
         status: Vec::new(),
         radius: Vec::new(),
         heap: BinaryHeap::new(),
+        placement: options.placement,
     };
     for t in 0..fill.cdt.tris.len() {
         fill.classify(t);
@@ -387,9 +407,9 @@ pub fn fill(layered: Layered, field: &SizeField, options: &Options) -> Result<Me
         node_of[v] = nodes.len();
         nodes.push(cdt.points[v]);
     }
-    for t in 0..cdt.tris.len() {
+    for (t, corners) in cdt.tris.iter().enumerate() {
         if fill.is_inside(t) {
-            let tri = cdt.tris[t].map(|v| node_of[v]);
+            let tri = corners.map(|v| node_of[v]);
             if tri.contains(&NONE) {
                 return Err(Refusal::new(
                     "a triangle of the inside reaches outside its boundary",
