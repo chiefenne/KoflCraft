@@ -18,6 +18,7 @@ Contents: [What you need](#what-you-need) · [macOS](#macos) ·
 | Git | cloning the repository | yes |
 | Gmsh program (`gmsh` on `PATH`) | the extra check `cargo m1 --require-gmsh` | no |
 | Foehncraft's `foehn` | the round trip `cargo m1 --require-foehn` | no |
+| OpenFOAM's `checkMesh` | the check of the `polyMesh` export `cargo m1 --require-openfoam` | no |
 
 KoflCraft needs **no system libraries, no CMake and no Gmsh** to build,
 mesh and export: it writes Gmsh `.msh`, VTU and the Foehncraft formats
@@ -136,6 +137,14 @@ FOEHN=$HOME/Foehncraft/target/release/foehn cargo m1 --require-gmsh --require-fo
 # Windows (PowerShell)
 $env:FOEHN="$HOME\Foehncraft\target\release\foehn.exe"; cargo m1 --require-gmsh --require-foehn
 ```
+
+## Optional: OpenFOAM
+
+For `cargo m1 --require-openfoam` (the `polyMesh` export read by OpenFOAM)
+have `checkMesh` on `PATH`, or name it with `CHECKMESH`. On Debian and
+Ubuntu: `sudo apt-get install --no-install-recommends openfoam`. OpenFOAM is
+a program of its own that reads the finished files; KoflCraft does not link
+to it.
 
 ## Shared install on Linux
 

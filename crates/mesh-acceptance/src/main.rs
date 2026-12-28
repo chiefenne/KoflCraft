@@ -1,5 +1,6 @@
 #[path = "../../../test-fixtures/sites.rs"]
 mod fixtures;
+mod foam;
 mod foehn;
 mod readers;
 
@@ -43,16 +44,17 @@ fn main() -> ExitCode {
 
 fn run() -> RunResult<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    const USAGE: &str = "usage: cargo m1 [--require-gmsh] [--require-foehn]";
+    const USAGE: &str = "usage: cargo m1 [--require-gmsh] [--require-foehn] [--require-openfoam]";
     if args == ["--help"] {
         println!(
-            "Usage: cargo m1 [--require-gmsh] [--require-foehn]\n\nFoehnCraft is `$FOEHN` or `foehn` on PATH."
+            "Usage: cargo m1 [--require-gmsh] [--require-foehn] [--require-openfoam]\n\nFoehnCraft is `$FOEHN` or `foehn` on PATH, OpenFOAM's checkMesh is `$CHECKMESH` or `checkMesh` on PATH."
         );
         return Ok(());
     }
     require(
-        args.iter()
-            .all(|a| a == "--require-gmsh" || a == "--require-foehn"),
+        args.iter().all(|a| {
+            ["--require-gmsh", "--require-foehn", "--require-openfoam"].contains(&a.as_str())
+        }),
         USAGE,
     )?;
     let gmsh = gmsh_version()?;
@@ -64,6 +66,11 @@ fn run() -> RunResult<()> {
     require(
         !args.iter().any(|a| a == "--require-foehn") || foehncraft.is_some(),
         "foehn must be on PATH or in $FOEHN",
+    )?;
+    let openfoam = foam::find();
+    require(
+        !args.iter().any(|a| a == "--require-openfoam") || openfoam.is_some(),
+        "checkMesh of OpenFOAM must be on PATH or in $CHECKMESH",
     )?;
 
     let workspace = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -160,7 +167,18 @@ fn run() -> RunResult<()> {
             json!({ "status": "not run", "reason": "no foehn on PATH or in $FOEHN" })
         }
     };
-    let summary = json!({ "schema_version": SCHEMA_VERSION, "profile": "release", "gmsh_version": gmsh, "fixtures": runs, "foehncraft": foehncraft_evidence });
+    let openfoam_evidence = match &openfoam {
+        Some(path) => {
+            let checks = openfoam_round_trip(&cli, path, &root)?;
+            println!("OpenFOAM's checkMesh accepts {} exports", checks.len());
+            json!({ "status": "passed", "tolerance": foam::TOLERANCE, "checks": checks })
+        }
+        None => {
+            println!("OpenFOAM round trip (FC-03) not run: no checkMesh on PATH or in $CHECKMESH");
+            json!({ "status": "not run", "reason": "no checkMesh on PATH or in $CHECKMESH" })
+        }
+    };
+    let summary = json!({ "schema_version": SCHEMA_VERSION, "profile": "release", "gmsh_version": gmsh, "fixtures": runs, "foehncraft": foehncraft_evidence, "openfoam": openfoam_evidence });
     let evidence = root.join("evidence.json");
     write_json(&evidence, &summary)?;
     println!("M1 acceptance passed. Evidence at {}", evidence.display());
@@ -295,6 +313,33 @@ fn check_fixture(
         cli_build: cli_build.clone(),
         mcp_build: mcp_build.clone(),
     })
+}
+
+/// FC-03: the box fixtures as `polyMesh`, each read by OpenFOAM's
+/// `checkMesh` and compared with KoflCraft's summary.
+fn openfoam_round_trip(cli: &Path, program: &Path, root: &Path) -> RunResult<Vec<Value>> {
+    let mut checks = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let dir = entry?.path();
+        if !dir.join("cli.mesh.json").is_file() {
+            continue;
+        }
+        run_cli(
+            cli,
+            &dir,
+            &["export", "cli.mesh.json", "openfoam", "cli.polymesh"],
+        )?;
+        let mesh = dir.join("cli.polymesh");
+        let evidence: Value = serde_json::from_slice(&fs::read(mesh.join("mesh-evidence.json"))?)?;
+        checks.push(foam::check(
+            program,
+            &mesh,
+            &evidence["summary"],
+            &dir.join("openfoam-case"),
+        )?);
+    }
+    require(!checks.is_empty(), "no box fixture to read with OpenFOAM")?;
+    Ok(checks)
 }
 
 /// FC-06: the box fixtures as `foehncraft.vtu`, `foehncraft.vtkhdf`,
