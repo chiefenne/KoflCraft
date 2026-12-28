@@ -473,7 +473,9 @@ miss the STL's volume or a patch area by more than the limit (0.2 %,
 tolerance divided by sqrt(2), at most twice, before the volume is built;
 `size_basis.wall_tolerance` says why and with which tolerance, and the
 written `settings.json` keeps it, so a build from it gives the same mesh.
-Where the wall passes, nothing changes.
+Where the wall passes, nothing changes. With layers at the openings the wall
+is remeshed twice, once for the whole part and once for the part between
+those layers; both together are held to the limit.
 
 At `--level fine` with no other setting, `kofl mesh` builds the mesh the
 former `mesh.setup_duct` and `generate-duct … polyhedral` built (byte for
