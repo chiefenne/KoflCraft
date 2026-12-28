@@ -5044,7 +5044,7 @@ the H blocks as in part 7 (Chen and Schwab 1988); the growth law is
 this crate's own (BS-06).
 
 Not done in this step: no flow was computed on the new grids in
-FoehnCraft, and none of them was read back there.
+FoehnCraft (part 16 does it), and none of them was read back there.
 
 **Rules taken out one by one to see a test fail:** 15. Eleven were
 caught at once (the span's floor and the ring in its count, the ring's
@@ -5239,7 +5239,7 @@ part 7; the three blocks round a point of valence 3 are the tri-center
 split (research/block-triangle-split.md).
 
 Not done in this step: no flow was computed on the new grids in
-FoehnCraft, and none was read back there; the whole wheel of the 45°
+FoehnCraft (part 16 does it), and none was read back there; the whole wheel of the 45°
 part was written by the test kit only.
 
 Limits: the layout is for a sharp tail; a strongly swept vane with a
@@ -5447,7 +5447,7 @@ of blocks set off by one is the textbook picture of a quad mesh's
 dislocation.
 
 Not done in this step: no flow was computed on the new grids in
-FoehnCraft, and none was read back there beyond the test kit's export;
+FoehnCraft (part 16 does it), and none was read back there beyond the test kit's export;
 the full CI run was not started.
 
 Limits: the layout carries that of a swept tail, so a strongly swept
@@ -5460,6 +5460,43 @@ taken from it. The hard limit where a cut face meets the inlet or the
 outlet at a constant radius, the sweep's cosine, stays (0.64 at the
 part's 50° tail). The cells are no better than about 0.42 to 0.46 from
 55° on.
+
+### Step 1c, part 16: the flow on the swept passages in FoehnCraft
+
+Parts 12 to 15 wrote grids and computed no flow on them. Done on
+2026-12-28 with FoehnCraft 2.4 on the grids the test kit
+(`tools/checks/rough_blocking.py`, 56 of 56 steps passed) writes for its
+two swept parts: the vane swept back between curved cut faces and the
+vane with a swept nose. Steady laminar flow, density 1 kg/m³, speed 1 m/s
+into the inlet along the axis, pressure 0 at the rim, viscosity such that
+the Reynolds number on the rim's radius is 100, residual 1e-9. The passage
+has its cut faces as a pair turned by 45°, the wheel none:
+
+| | Swept vane: passage | wheel of 8 | Swept nose: passage | wheel of 8 |
+|---|---|---|---|---|
+| Cells | 3,047 | 24,376 | 5,610 | 44,880 |
+| Iterations to 1e-9 | 153 | 153 | 191 | 189 |
+| Mean pressure at the inlet (Pa) | 8.925334 | 8.925334 | 4.733982 | 4.733982 |
+| Axial force on the walls, per passage (1e-5 N) | 1.1701 | 1.1701 | 0.67535 | 0.67535 |
+| Velocity, largest difference to the wheel, every copy turned (m/s) | 3.4e-10 | | 1.7e-8 | |
+| Pressure, largest difference to the wheel (Pa) | 1.7e-10 | | 5.0e-9 | |
+
+The largest speeds are 2.32 and 1.58 m/s; the cell centres of the turned
+passage and of the wheel agree to 5e-18 m. The mass that crosses the cut
+faces is about half (swept vane) and one and a half times (swept nose) the
+passage's own flow, so the pair is loaded.
+
+The grids with cells from hub to shroud and wall layers of part 13 (first
+height 0.08 of the part's unit) converge as well: 24,384 cells in 361 and
+36,720 cells in 474 iterations, the inlet pressure 9.369 Pa (+5.0 %) and
+4.814 Pa (+1.7 %) against the coarser grids without layers. No wheel was
+computed for them, and no grid study was made: these numbers show that
+the grids carry a flow, not how exact it is.
+
+FoehnCraft's warning BAL003 on the passages (its schemes add energy, 2.3 to
+2.5 % in parts 9 and 11, 7 to 26 % here), which the wheels never gave, is
+no property of the grids: its energy check read the velocity across the
+pair without turning it.
 
 ## 8. Sources also checked
 

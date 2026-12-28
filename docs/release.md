@@ -24,6 +24,16 @@ this promise: cell counts and shapes may change with any version.
    tag), then without. It refuses a version whose changelog section is
    missing or that differs from `Cargo.toml`.
 
+A subrelease (1.1.1 after 1.1.0) that takes only fixes, while `main` already
+holds new features, comes from a branch `release-1-1` made from the tag
+`v1.1.0`: each fix is merged into `main` first and copied there with
+`git cherry-pick -x`; the pull request of step 1 has that branch as its base
+and moves only the fragments of the copied fixes. Run the Release workflow
+from that branch with `branch` = `release-1-1`; it refuses a version of
+another line. Then add the version's changelog section and summary row to
+`main` and delete those fragments there. The version in `main`'s
+`Cargo.toml` follows with the next release from `main`.
+
 Tags cannot be pushed from the cloud sessions; the workflow creates them.
 Locally, after the release: `git checkout main && git pull --tags`.
 
