@@ -237,3 +237,9 @@ S·d ≤ 0 (Manifold: 18), which FoehnCraft flagged as invalid. Since the
 split of dual cells at reentrant wall edges (2026-11-22,
 [note](../research/m4-reentrant-dual-split.md)) both load valid, and the
 round trip fails on any export FoehnCraft calls invalid.
+
+`cargo m1 --require-openfoam` has OpenFOAM's own `checkMesh` read the
+`polyMesh` of every box fixture. It must end with `Mesh OK` and report the
+points, faces, cells and patches of KoflCraft's summary and its volume to
+1e-5 (it prints six digits); `evidence.json` lists the files under
+`openfoam`. CI runs it with the Ubuntu package `openfoam` (version 1912).

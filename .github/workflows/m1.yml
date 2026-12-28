@@ -91,15 +91,19 @@ jobs:
 
   acceptance:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'full-ci')
-    runs-on: ubuntu-latest
+    # the newest Ubuntu has no openfoam package any more; the names of the
+    # caches below carry the version, as programs built on a newer one do not run here
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - name: Select stable Rust
         run: rustup update stable && rustup default stable
       - name: Cache the Cargo build
         uses: Swatinem/rust-cache@v2
-      - name: Install Gmsh
-        run: sudo apt-get update && sudo apt-get install -y gmsh
+        with:
+          prefix-key: ubuntu-24.04
+      - name: Install Gmsh and OpenFOAM (its checkMesh reads the polyMesh exports)
+        run: sudo apt-get update && sudo apt-get install -y gmsh && sudo apt-get install -y --no-install-recommends openfoam
       - name: Find the FoehnCraft commit
         id: foehncraft
         run: echo "sha=$(git ls-remote https://github.com/chiefenne/Foehncraft.git HEAD | cut -f1)" >> "$GITHUB_OUTPUT"
@@ -108,7 +112,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/foehn-bin
-          key: foehn-${{ runner.os }}-${{ steps.foehncraft.outputs.sha }}
+          key: foehn-ubuntu-24.04-${{ steps.foehncraft.outputs.sha }}
       - name: Build FoehnCraft (FC-06 round trip)
         if: steps.foehn-cache.outputs.cache-hit != 'true'
         run: |
@@ -116,8 +120,8 @@ jobs:
           cargo build --release --locked -p foehncraft-cli --manifest-path "$RUNNER_TEMP/foehncraft/Cargo.toml"
           mkdir -p ~/foehn-bin
           cp "$RUNNER_TEMP/foehncraft/target/release/foehn" ~/foehn-bin/
-      - name: Verify VTU, Gmsh and FoehnCraft exports
-        run: FOEHN="$HOME/foehn-bin/foehn" cargo m1 --require-gmsh --require-foehn
+      - name: Verify VTU, Gmsh, FoehnCraft and OpenFOAM exports
+        run: FOEHN="$HOME/foehn-bin/foehn" cargo m1 --require-gmsh --require-foehn --require-openfoam
       - name: Save timing and validation evidence
         uses: actions/upload-artifact@v4
         with:

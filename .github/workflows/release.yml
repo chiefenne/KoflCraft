@@ -1,11 +1,12 @@
-# Release: creates the annotated Git tag v<version> on main and a GitHub
-# release whose notes are the changelog section of that version
-# (docs/release.md).
+# Release: creates the annotated Git tag v<version> on main, or on a release
+# branch such as release-1-1 for a subrelease 1.1.x, and a GitHub release
+# whose notes are the changelog section of that version (docs/release.md).
 # Started by hand (Actions tab, or by the assistant through the GitHub API)
 # after the version-bump pull request is merged.
 #
 # Checks before anything is written:
-# - CHANGELOG.md has a section "## <version> (YYYY-MM-DD) ..." on main;
+# - CHANGELOG.md has a section "## <version> (YYYY-MM-DD) ..." on that branch;
+# - a release branch only takes versions of its own line (release-1-1: 1.1.x);
 # - the tag does not exist yet, or already points at the requested commit
 #   (then only the missing GitHub release is created).
 # With dry_run = true it only prints what it would do. After the release
@@ -24,6 +25,11 @@ on:
         required: false
         type: boolean
         default: true
+      branch:
+        description: "main, or the release branch of a subrelease, for example release-1-1"
+        required: false
+        type: string
+        default: main
 
 permissions:
   contents: read
@@ -47,17 +53,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ inputs.branch }}
           fetch-depth: 0
 
       - name: Check version and changelog
         id: check
         env:
           VERSION: ${{ inputs.version }}
+          BRANCH: ${{ inputs.branch }}
         run: |
           set -euo pipefail
           if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+(\.[0-9]+)?$'; then
             echo "::error::version must look like 0.1 or 1.0.2, got '$VERSION'"; exit 1
+          fi
+          # the vulnerability check above read the lock file of the branch the
+          # run was started from
+          if [ "$GITHUB_REF_NAME" != "$BRANCH" ]; then
+            echo "::error::start the run from $BRANCH (Use workflow from), not from '$GITHUB_REF_NAME'"; exit 1
+          fi
+          line=$(printf '%s' "$VERSION" | cut -d. -f1,2 | tr . -)
+          if [ "$BRANCH" != main ] && [ "$BRANCH" != "release-$line" ]; then
+            echo "::error::version $VERSION is released from main or release-$line, not from '$BRANCH'"; exit 1
           fi
           tag="v$VERSION"
           # The workspace version in Cargo.toml must be the version released.
@@ -71,7 +87,7 @@ jobs:
             found { print }
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
-            echo "::error::CHANGELOG.md has no section '## $VERSION (...)' on main"; exit 1
+            echo "::error::CHANGELOG.md has no section '## $VERSION (...)' on $BRANCH"; exit 1
           fi
           # Prepend the summary table row of this version, if there is one.
           row=$(grep -E "^\| *$VERSION[ (|]" CHANGELOG.md | head -1 || true)
@@ -85,7 +101,7 @@ jobs:
             echo "tag $tag exists at $tag_sha"
             echo "create_tag=false" >> "$GITHUB_OUTPUT"
           else
-            echo "tag $tag will be created at $head_sha (main)"
+            echo "tag $tag will be created at $head_sha ($BRANCH)"
             echo "create_tag=true" >> "$GITHUB_OUTPUT"
           fi
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
