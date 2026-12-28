@@ -15,6 +15,7 @@ pub mod hexcore;
 pub mod neighbours;
 pub mod node_weights;
 pub mod overlap;
+pub mod mesh2d;
 pub mod planar;
 pub mod predicates;
 pub mod remesh;

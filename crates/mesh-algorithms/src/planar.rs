@@ -129,6 +129,14 @@ impl Cdt {
         self.constrained.contains(&key(a, b))
     }
 
+    /// Start the next walk of [`Cdt::locate`] and [`Cdt::insert`] at the
+    /// live triangle t (a point is found fastest from a triangle near it).
+    pub fn start_at(&mut self, t: usize) {
+        if self.alive.get(t).copied().unwrap_or(false) {
+            self.last = t;
+        }
+    }
+
     /// A triangle that contains `p` (closed), by a visibility walk.
     pub fn locate(&self, p: P2) -> Option<usize> {
         let mut t = if self.alive.get(self.last).copied().unwrap_or(false) {
