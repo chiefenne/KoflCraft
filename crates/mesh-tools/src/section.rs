@@ -443,7 +443,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                 (
                     "quads only: quad layers at the walls and blocks along the centre lines of the rest, pushed through the thickness (hexahedra)",
                     format!(
-                        " The inside is meshed in {} blocks: at {total} inner nodes not four cells meet (any mesh of quads of this section has {fewest} such nodes at least). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
+                        " The inside is meshed in {} blocks: at {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
                         quads["blocks"]["count"].as_u64().unwrap_or(0)
                     ),
                 )
@@ -455,7 +455,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                 (
                     "quads only: quad layers at the walls and free quads in the rest, pushed through the thickness (hexahedra)",
                     format!(
-                        " The inside is filled with free quads: at {total} inner nodes not four cells meet (any mesh of quads of this section has {fewest} such nodes at least).{why}"
+                        " The inside is filled with free quads: at {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two).{why}"
                     ),
                 )
             }

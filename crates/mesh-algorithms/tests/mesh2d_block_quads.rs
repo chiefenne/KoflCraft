@@ -225,9 +225,10 @@ fn rings_round_the_cylinder(m: &Mesh2, built: LayerSpec) -> Vec<usize> {
 /// cells and every layer node stands at a layer height, also in the
 /// columns that were put under the wall nodes of the blocks between two
 /// built columns. A column placed on the chords between its neighbours
-/// stands up to 3 % lower than its layer on this cylinder, so the first
-/// cell height (the y+ of the wall) would wave along the wall; no quality
-/// limit sees that.
+/// stands lower than its layer, by 1 - cos of half the angle between the
+/// built columns (a quarter of a percent on this cylinder, 3 % where they
+/// stand 30° apart), so the first cell height (the y+ of the wall) would
+/// wave along the wall; no quality limit sees that.
 #[test]
 fn a_wall_keeps_every_layer_at_its_height_in_a_block_mesh() {
     let outline = outlines::cylinder_in_duct();
