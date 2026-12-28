@@ -23,18 +23,68 @@
 //! of the grid. An edge of the patches whose strips all got none gets
 //! one cell.
 //!
-//! Each patch is then a grid of its counts: the nodes on an edge cut it
+//! Each patch is then a grid of its counts, one block of the grid
+//! ([`Grid::blocks`]): the nodes on an edge cut it
 //! into pieces that each ask for the same number of cells (closer
 //! together where the cells asked for are small), the nodes inside are
 //! laid by transfinite interpolation (Gordon & Hall 1973), and the free
 //! nodes are smoothed by the caller ([`Grid::smooth`]).
+//!
+//! The field is laid on a copy of the walls: tight roundings are corners
+//! there, and the walls are sampled anew ([`super::field::of`]). With
+//! the loops of the inside as the wall layers left them ([`Walls`],
+//! [`lay_on`]) the cells have their wall nodes on those loops (part 3g):
+//! every node of the patches on a wall goes to the point of its loop
+//! nearest to it, an edge on a wall follows the loop between its two
+//! nodes, and a line that ends on a wall is bent to its new end over
+//! its last edge. Where the wall layers need a node (a corner the field
+//! has none at, the two ends of the top of a fan), an edge has a node:
+//! the cells of the edge are dealt out to its pieces between such
+//! points, a cell at least to each, by what the pieces ask for. An edge
+//! with fewer cells than pieces gets more through its strips.
 
 use std::collections::HashMap;
 
-use super::blocks::Grid;
+use super::block_quads::Inside;
+use super::blocks::{Block, Grid, Part};
 use super::patches::{self, Kind, On, Patches};
-use super::{P2, add, dist, scale, sub};
+use super::{P2, add, dist, dot, scale, sub};
 use crate::block::cross_field::Field;
+
+/// The loops of the inside as the wall layers left them, in the order of
+/// the loops of the field ([`super::field::order`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Walls {
+    pub loops: Vec<Vec<P2>>,
+    /// Per loop and point: the cells must have a node here.
+    pub must: Vec<Vec<bool>>,
+}
+
+impl Walls {
+    /// The loops of an inside, with a node at every corner and at every
+    /// point the wall layers need one.
+    pub fn of(inside: &Inside) -> Self {
+        let order = super::field::order(inside);
+        let marked = |marks: &[Vec<bool>], k: usize, i: usize| {
+            marks
+                .get(k)
+                .and_then(|m| m.get(i))
+                .copied()
+                .unwrap_or(false)
+        };
+        Self {
+            loops: order.iter().map(|&k| inside.loops[k].clone()).collect(),
+            must: order
+                .iter()
+                .map(|&k| {
+                    (0..inside.loops[k].len())
+                        .map(|i| marked(&inside.sharp, k, i) || marked(&inside.pinned, k, i))
+                        .collect()
+                })
+                .collect(),
+        }
+    }
+}
 
 /// How the patches get their cells.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -57,6 +107,13 @@ pub struct Laid {
     pub empty: usize,
     /// The edges that got a cell although their strips asked for none.
     pub raised: usize,
+    /// The cells that were added because an edge on a wall had fewer
+    /// cells than pieces between the points that must have a node.
+    pub added: usize,
+    /// How far the farthest node of the patches on a wall was moved to
+    /// get onto its loop, in cells of the size there ([`lay_on`]; 0
+    /// without).
+    pub moved: f64,
     /// The cells of all patches; the stretch of a cell is its patch.
     pub grid: Grid,
 }
@@ -91,6 +148,208 @@ fn spread(points: &[P2], n: usize, cell: &dyn Fn(P2) -> f64) -> Vec<P2> {
         out.push(add(points[k], scale(sub(points[k + 1], points[k]), t)));
     }
     out
+}
+
+/// The points that cut a path into `n` cells with a point at each of
+/// `stations` (points of the path, in its order): the cells are dealt
+/// out to the pieces between the stations, one at least to each and the
+/// next always to the piece whose cells are the longest for what they
+/// ask.
+fn spread_through(
+    points: &[P2],
+    n: usize,
+    cell: &dyn Fn(P2) -> f64,
+    stations: &[P2],
+) -> Result<Vec<P2>, String> {
+    if stations.is_empty() {
+        return Ok(spread(points, n, cell));
+    }
+    let mut cuts = vec![0];
+    for station in stations {
+        let from = cuts[cuts.len() - 1] + 1;
+        let at = (from..points.len().saturating_sub(1))
+            .find(|&i| points[i] == *station)
+            .ok_or("a point that must have a node is not on its edge")?;
+        cuts.push(at);
+    }
+    cuts.push(points.len() - 1);
+    let pieces: Vec<&[P2]> = cuts.windows(2).map(|w| &points[w[0]..=w[1]]).collect();
+    if n < pieces.len() {
+        return Err("an edge on a wall has fewer cells than points that must have a node".into());
+    }
+    let asked: Vec<f64> = pieces.iter().map(|piece| asks(piece, cell)).collect();
+    let mut cells = vec![1usize; pieces.len()];
+    for _ in pieces.len()..n {
+        let most = (0..pieces.len())
+            .max_by(|&a, &b| (asked[a] / cells[a] as f64).total_cmp(&(asked[b] / cells[b] as f64)))
+            .unwrap_or(0);
+        cells[most] += 1;
+    }
+    let mut out = Vec::with_capacity(n.saturating_sub(1));
+    for (k, piece) in pieces.iter().enumerate() {
+        if k > 0 {
+            out.push(piece[0]);
+        }
+        out.extend(spread(piece, cells[k], cell));
+    }
+    Ok(out)
+}
+
+/// The patches moved from the walls of the field onto the loops of the
+/// inside. Comes back with the points of every edge on a wall that must
+/// have a node (none for the other edges) and with how far the farthest
+/// node was moved, in cells.
+fn onto(
+    found: &mut Patches,
+    walls: &Walls,
+    cell: &dyn Fn(P2) -> f64,
+) -> Result<(Vec<Vec<P2>>, f64), String> {
+    let along: Vec<Vec<f64>> = walls
+        .loops
+        .iter()
+        .map(|ring| {
+            let n = ring.len();
+            let mut at = Vec::with_capacity(n + 1);
+            let mut s = 0.0;
+            for i in 0..n {
+                at.push(s);
+                s += dist(ring[i], ring[(i + 1) % n]);
+            }
+            at.push(s);
+            at
+        })
+        .collect();
+    // a point of loop k nearest to p: how far along the loop, and where
+    let nearest = |k: usize, p: P2| -> (f64, P2) {
+        let ring = &walls.loops[k];
+        let n = ring.len();
+        let mut best = (f64::INFINITY, 0.0, p);
+        for i in 0..n {
+            let (a, b) = (ring[i], ring[(i + 1) % n]);
+            let ab = sub(b, a);
+            let l2 = dot(ab, ab);
+            let t = if l2 > 0.0 {
+                (dot(sub(p, a), ab) / l2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            // on a point of the loop when it is the nearest: the point
+            // itself, to the bit
+            let q = if t == 0.0 {
+                a
+            } else if t == 1.0 {
+                b
+            } else {
+                add(a, scale(ab, t))
+            };
+            let d = dist(p, q);
+            if d < best.0 {
+                best = (d, along[k][i] + t * (along[k][i + 1] - along[k][i]), q);
+            }
+        }
+        (best.1, best.2)
+    };
+    let mut place: Vec<Option<(f64, P2)>> = vec![None; found.nodes.len()];
+    let mut covered = vec![0.0; walls.loops.len()];
+    let mut stations: Vec<Vec<P2>> = vec![Vec::new(); found.edges.len()];
+    let mut walls_of_field = 0;
+    for (e, edge) in found.edges.iter_mut().enumerate() {
+        let On::Wall(k) = edge.on else {
+            continue;
+        };
+        walls_of_field = walls_of_field.max(k + 1);
+        let ring = walls
+            .loops
+            .get(k)
+            .filter(|ring| ring.len() >= 3)
+            .ok_or("the field has a loop that the inside has not")?;
+        for &node in &edge.nodes {
+            if place[node].is_none() {
+                place[node] = Some(nearest(k, found.nodes[node].at));
+            }
+        }
+        let (Some((from, first)), Some((to, last))) = (place[edge.nodes[0]], place[edge.nodes[1]])
+        else {
+            continue;
+        };
+        let n = ring.len();
+        let lap = along[k][n];
+        let tol = 1e-9 * lap;
+        let forward = (to - from).rem_euclid(lap);
+        if forward <= tol || forward >= lap - tol {
+            return Err(
+                "two nodes of the patches fall on one point of a loop of the inside".into(),
+            );
+        }
+        covered[k] += forward;
+        // the points of the loop between the two nodes
+        let mut points = vec![first];
+        let mut i = along[k].partition_point(|&s| s <= from) % n;
+        for _ in 0..n {
+            let ahead = (along[k][i] - from).rem_euclid(lap);
+            if ahead >= forward - tol {
+                break;
+            }
+            if ahead > tol {
+                points.push(ring[i]);
+                if walls
+                    .must
+                    .get(k)
+                    .and_then(|m| m.get(i))
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    stations[e].push(ring[i]);
+                }
+            }
+            i = (i + 1) % n;
+        }
+        points.push(last);
+        edge.points = points;
+    }
+    if walls_of_field != walls.loops.len() {
+        return Err("the inside has a loop that the field has not".into());
+    }
+    for (k, &length) in covered.iter().enumerate() {
+        let lap = along[k][walls.loops[k].len()];
+        if (length - lap).abs() > 1e-6 * lap {
+            return Err(
+                "the nodes of the patches on a wall are not in the order of the loop of the inside"
+                    .into(),
+            );
+        }
+    }
+    // a line that ends on a wall is bent to its new end over its last
+    // edge
+    let shift: Vec<P2> = (0..found.nodes.len())
+        .map(|n| place[n].map_or([0.0, 0.0], |(_, q)| sub(q, found.nodes[n].at)))
+        .collect();
+    for edge in found.edges.iter_mut() {
+        if !matches!(edge.on, On::Line(_)) {
+            continue;
+        }
+        let (a, b) = (shift[edge.nodes[0]], shift[edge.nodes[1]]);
+        if a == [0.0, 0.0] && b == [0.0, 0.0] {
+            continue;
+        }
+        let mut s = vec![0.0];
+        for w in edge.points.windows(2) {
+            s.push(s[s.len() - 1] + dist(w[0], w[1]));
+        }
+        let total = s[s.len() - 1];
+        for (point, &s) in edge.points.iter_mut().zip(&s) {
+            let t = if total > 0.0 { s / total } else { 0.0 };
+            *point = add(*point, add(scale(a, 1.0 - t), scale(b, t)));
+        }
+    }
+    let mut moved: f64 = 0.0;
+    for (n, node) in found.nodes.iter_mut().enumerate() {
+        if let Some((_, q)) = place[n] {
+            moved = moved.max(dist(node.at, q) / cell(q));
+            node.at = q;
+        }
+    }
+    Ok((stations, moved))
 }
 
 fn find(parent: &mut [usize], mut i: usize) -> usize {
@@ -150,7 +409,32 @@ fn pieces(coarse: &Patches, fine: &Patches, laps: &[f64], tol: f64) -> Vec<Vec<u
 /// four corners, with the lines stopped on one another or all traced to
 /// the wall), and with what [`Patches::of`] refuses.
 pub fn lay(field: &Field, cell: &dyn Fn(P2) -> f64, o: &Options) -> Result<Laid, String> {
-    let coarse = Patches::of(field, cell, &o.patches)?;
+    laid(field, None, cell, o)
+}
+
+/// The same with the wall nodes of the cells on the loops of the inside
+/// as the wall layers left them, and a node at every point of them that
+/// must have one.
+///
+/// Refused also when the walls of the field do not follow these loops:
+/// a loop too many or too few, nodes on a wall that are not in the order
+/// of its loop, two of them on one point.
+pub fn lay_on(
+    field: &Field,
+    walls: &Walls,
+    cell: &dyn Fn(P2) -> f64,
+    o: &Options,
+) -> Result<Laid, String> {
+    laid(field, Some(walls), cell, o)
+}
+
+fn laid(
+    field: &Field,
+    walls: Option<&Walls>,
+    cell: &dyn Fn(P2) -> f64,
+    o: &Options,
+) -> Result<Laid, String> {
+    let mut coarse = Patches::of(field, cell, &o.patches)?;
     if !coarse.complete() {
         return Err(format!(
             "the lines of the cross field are no layout: {} of their faces have no four corners",
@@ -217,7 +501,11 @@ pub fn lay(field: &Field, cell: &dyn Fn(P2) -> f64, o: &Options) -> Result<Laid,
             );
         }
     }
-    let mut raised = 0;
+    let (stations, moved) = match walls {
+        Some(walls) => onto(&mut coarse, walls, cell)?,
+        None => (vec![Vec::new(); coarse.edges.len()], 0.0),
+    };
+    let (mut raised, mut added) = (0, 0);
     let counts = loop {
         let counts: Vec<usize> = within
             .iter()
@@ -228,7 +516,9 @@ pub fn lay(field: &Field, cell: &dyn Fn(P2) -> f64, o: &Options) -> Result<Laid,
                     .sum::<usize>()
             })
             .collect();
-        let Some(e) = counts.iter().position(|&n| n == 0) else {
+        // an edge has a cell at least, and one for each of its pieces
+        // between the points that must have a node
+        let Some(e) = (0..counts.len()).find(|&e| counts[e] <= stations[e].len()) else {
             break counts;
         };
         // the strip that asks for the most gets a cell
@@ -238,15 +528,21 @@ pub fn lay(field: &Field, cell: &dyn Fn(P2) -> f64, o: &Options) -> Result<Laid,
             .max_by(|&a, &b| asked[a].total_cmp(&asked[b]))
             .ok_or("an edge of the patches without a piece")?;
         *cells.entry(find(&mut strip, most)).or_insert(0) += 1;
-        raised += 1;
+        if counts[e] == 0 {
+            raised += 1;
+        } else {
+            added += 1;
+        }
     };
 
-    let grid = grid(&coarse, &counts, cell)?;
+    let grid = grid(&coarse, &counts, cell, &stations)?;
     Ok(Laid {
         counts,
         strips: cells.len(),
         empty: cells.values().filter(|&&n| n == 0).count(),
         raised,
+        added,
+        moved,
         grid,
         patches: coarse,
     })
@@ -255,7 +551,12 @@ pub fn lay(field: &Field, cell: &dyn Fn(P2) -> f64, o: &Options) -> Result<Laid,
 /// The grid of the patches with these cells along their edges: first the
 /// nodes on the walls, which stay, then those on the lines and inside
 /// the patches.
-fn grid(found: &Patches, counts: &[usize], cell: &dyn Fn(P2) -> f64) -> Result<Grid, String> {
+fn grid(
+    found: &Patches,
+    counts: &[usize],
+    cell: &dyn Fn(P2) -> f64,
+    stations: &[Vec<P2>],
+) -> Result<Grid, String> {
     let mut nodes: Vec<P2> = Vec::new();
     let mut of_node: Vec<usize> = vec![usize::MAX; found.nodes.len()];
     let mut along: Vec<Vec<usize>> = vec![Vec::new(); found.edges.len()];
@@ -271,7 +572,7 @@ fn grid(found: &Patches, counts: &[usize], cell: &dyn Fn(P2) -> f64) -> Result<G
             if matches!(edge.on, On::Wall(_)) != on_wall {
                 continue;
             }
-            for at in spread(&edge.points, counts[e], cell) {
+            for at in spread_through(&edge.points, counts[e], cell, &stations[e])? {
                 along[e].push(nodes.len());
                 nodes.push(at);
             }
@@ -293,6 +594,7 @@ fn grid(found: &Patches, counts: &[usize], cell: &dyn Fn(P2) -> f64) -> Result<G
     };
     let mut cells: Vec<[usize; 4]> = Vec::new();
     let mut stretch: Vec<usize> = Vec::new();
+    let mut blocks: Vec<Block> = Vec::new();
     for (number, patch) in found.patches.iter().enumerate() {
         // the nodes of each side, from its first corner to its last
         let side = |s: usize| -> Vec<usize> {
@@ -339,6 +641,12 @@ fn grid(found: &Patches, counts: &[usize], cell: &dyn Fn(P2) -> f64) -> Result<G
                 nodes.push(at);
             }
         }
+        blocks.push(Block {
+            stretch: number,
+            part: Part::Patch,
+            first: cells.len(),
+            sides: [bottom, top, left, right],
+        });
         for i in 0..n {
             for j in 0..m {
                 cells.push([ids[i][j], ids[i + 1][j], ids[i + 1][j + 1], ids[i][j + 1]]);
@@ -351,6 +659,6 @@ fn grid(found: &Patches, counts: &[usize], cell: &dyn Fn(P2) -> f64) -> Result<G
         cells,
         free_from,
         stretch,
-        blocks: Vec::new(),
+        blocks,
     })
 }

@@ -175,6 +175,9 @@ pub enum Pattern {
     Along,
     /// Across it, where the walls open like a wedge.
     Across,
+    /// No centre line: a patch between lines of the cross field, its
+    /// cells along them.
+    Patch,
 }
 
 /// A stretch of blocks with cells that are kept but not good.

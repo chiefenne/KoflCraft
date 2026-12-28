@@ -116,6 +116,7 @@ fn the_cells_at_a_ring_decide_whether_its_points_are_corners_on_it() {
         let inside = Inside {
             loops: vec![section.clone(), ring],
             sharp: vec![vec![true; 4], vec![false; pieces]],
+            pinned: Vec::new(),
         };
         let field = field::of(&inside, &fine).expect("the field");
         assert_eq!(field.singular.len(), in_the_flow, "{pieces} edges");
@@ -172,6 +173,7 @@ fn the_corners_of_a_body_are_corners_of_its_field() {
             vec![[-2.0, -2.0], [2.0, -2.0], [2.0, 2.0], [-2.0, 2.0]],
         ],
         sharp: vec![vec![true; 4], vec![true; 4]],
+        pinned: Vec::new(),
     };
     let field = field::of(&inside, &Options::default()).expect("the field");
     assert_eq!(field.holes(), 1);

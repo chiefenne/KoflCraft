@@ -14,9 +14,16 @@
 //! counted twice: with the mean of what a strip's places ask, and with
 //! the place that asks for the most.
 //!
+//! A second table has the patches on the loops as the wall layers left
+//! them (step 2 part 3g): the points of the loops that must have a
+//! node, the cells added for them, how far the farthest node of the
+//! patches on a wall was moved, and the same measures of the cells.
+//!
 //! Run: `cargo run --release -p mesh-algorithms --example mesh2d_patch_grid [-- DIR]`
-//! The table goes to stdout; with DIR, two pictures of every outline
-//! there (`OUTLINE-patch-grid-raw.svg`, `OUTLINE-patch-grid.svg`).
+//! The tables go to stdout; with DIR, four pictures of every outline
+//! there (`OUTLINE-patch-grid-raw.svg`, `OUTLINE-patch-grid.svg`, and
+//! the same on the loops: `OUTLINE-patch-grid-on-the-loops-raw.svg`,
+//! `OUTLINE-patch-grid-on-the-loops.svg`).
 
 use std::time::Instant;
 
@@ -142,5 +149,53 @@ fn main() {
             }
         }
         println!("{row}");
+    }
+
+    // the patches on the loops of the inside as the wall layers left them
+    println!();
+    println!(
+        "| Outline | points that must have a node | cells | cells added for them | farthest node moved, in cells | least, raw and smoothed | below 0.4 | mean | irregular nodes (3 / 5 / other) | cell over the size asked: least, mean, most | time |"
+    );
+    println!("|---|---:|---:|---:|---:|---|---:|---:|---|---|---:|");
+    for (name, outline, options) in outlines::cases() {
+        let Ok((inside, size)) = block_quads::inside_with_size(&outline, &options) else {
+            continue;
+        };
+        let walls = patch_grid::Walls::of(&inside);
+        let must = walls.must.iter().flatten().filter(|&&m| m).count();
+        let f = match field::of(&inside, &o) {
+            Ok(f) => f,
+            Err(e) => {
+                println!("| {name} | {must} | refused: {e} |");
+                continue;
+            }
+        };
+        let start = Instant::now();
+        match patch_grid::lay_on(&f, &walls, &|p| size.at(p), &patch_grid::Options::default()) {
+            Ok(mut laid) => {
+                let seconds = start.elapsed().as_secs_f64();
+                let write = |what: &str, svg: String| {
+                    if let Some(dir) = &dir {
+                        let file = format!(
+                            "{dir}/{}-patch-grid-on-the-loops{}{what}.svg",
+                            name.replace(' ', "-"),
+                            if what.is_empty() { "" } else { "-" }
+                        );
+                        if let Err(e) = std::fs::write(&file, svg) {
+                            eprintln!("{file}: {e}");
+                        }
+                    }
+                };
+                let measured = measure(&mut laid.grid, &|p| size.at(p), &write);
+                let (cells, rest) = measured.split_once(" | ").unwrap_or((&measured, ""));
+                println!(
+                    "| {name} | {must} | {cells} | {} | {:.2} | {rest} | {:.0} ms |",
+                    laid.added,
+                    laid.moved,
+                    1e3 * seconds
+                );
+            }
+            Err(e) => println!("| {name} | {must} | refused: {e} |"),
+        }
     }
 }

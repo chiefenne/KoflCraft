@@ -1688,3 +1688,160 @@ compared.
   between them gets a cell; letting the two nodes fall together was
   not needed on the test outlines and is not built.
 - The wing, the pick, the guide and a recipe as in part 3e.
+
+## Step 2, part 3g: the patches are blocks on the wall layers
+
+Requirements section 4h, PL-19 (second part), PL-17 and PL-21 (the
+same join and the same checks as for the blocks along the centre
+lines), ALG-16. The patches of part 3f lie on the walls of the field.
+This part puts their wall nodes on the loops the wall layers left and
+sends them through the machinery of the centre-line blocks, so that a
+part is meshed as a whole from the patches of its cross field
+(`mesh2d::block_quads::mesh_from_patches`) and the two layouts are
+measured as whole meshes. No command changes yet: the pick is the next
+step.
+
+### Method
+
+**Onto the loops** (`mesh2d::patch_grid::lay_on`, `Walls`). The field
+is laid on a copy of the loops: a tight rounding is a polygon corner
+there, a small body a box, and the walls are sampled anew with 400
+points (parts 3b and 3c). Every node of the patches on a wall goes to
+the point of its loop nearest to it; a corner of the field at a
+rounding lands in the middle of the rounding. An edge of the patches
+on a wall then follows the loop between its two nodes, and a line that
+ends on a wall is moved with its end, by the full move at that end and
+by nothing at its other end. The loops must be those the field
+follows: a loop too many or too few, nodes that are not in the order
+of their loop, or two nodes on one point are refused in words.
+
+**Nodes where the layers need them.** The join to the wall layers
+(part 2b) needs a node of the blocks at every corner of a loop and at
+the points the layer builder pins: the two ends of the top of a fan
+and the ends of a chain of layers (`Inside::pinned`, new). An edge on
+a wall is cut at such points into pieces, and its cells are dealt out
+to the pieces, one at least to each and the next always to the piece
+whose cells are the longest for what they ask. So the cell over half
+the top of a fan is as short as that half, and its neighbours across
+the patch widen to the size asked: no thin strip through the part, as
+a count per piece would give. An edge with fewer cells than pieces
+gets a cell more through one of its strips, so the counts still fit
+round every patch.
+
+**The same machinery.** `block_quads::blocked` takes its blocks from
+the centre lines or from the patches (`Source`); a patch is a stretch
+of one block (`Part::Patch`, `Pattern::Patch`). Everything after that
+is shared: blocks laid folded are untangled, the columns of the layers
+are set under the wall nodes, the cells are split and smoothed, every
+cell is checked, a patch with a cell below the limit is taken out and
+its place filled with free quads, and the report lists the blocks as
+they lie in the mesh.
+
+### Measured on the six outlines (ALG-16)
+
+The patches on the loops, before the join
+(`--example mesh2d_patch_grid`, second table):
+
+| Outline | Points that must have a node | Cells | Cells added for them | Farthest node moved, in cells | Least, raw and smoothed | Below 0.4 |
+|---|---:|---:|---:|---:|---|---:|
+| channel | 4 | 722 | 0 | 1.24 | 0.258, 0.642 | 0 |
+| cylinder in a duct | 4 | 178 | 0 | 0.00 | 0.861, 0.840 | 0 |
+| backward step | 8 | 341 | 0 | 0.57 | 0.482, 0.621 | 0 |
+| airfoil | 10 | 638 | 2 | 1.17 | 0.305, 0.370 | 2 |
+| plate with holes | 4 | 738 | 0 | 0.04 | 0.016, 0.313 | 18 |
+
+The farthest move is a corner of the field at a rounding that the
+cells resolve but the field's mesh does not: more than a cell on the
+channel and the airfoil, and the worst cell of the channel drops from
+0.76 to 0.64 before the join.
+
+The whole meshes (`--example mesh2d_block_quads`, the wall layers are
+the same in all three):
+
+| Outline | Inside | Quads | Least | Mean | Flagged (0.2 to 0.4) | Irregular nodes | Blocks | Free quads | Time |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| channel | centre lines | 10,000 | 0.537 | 0.976 | 0 | 22 | 75 | none | 0.26 s |
+| | patches | 6,824 | 0.676 | 0.964 | 0 | 22 | 40 | none | 1.2 s |
+| | free quads | 7,871 | 0.591 | 0.970 | 0 | 203 | | | 0.12 s |
+| cylinder in a duct | centre lines | 1,412 | 0.891 | 0.993 | 0 | 4 | 24 | none | 0.01 s |
+| | patches | 1,544 | 0.801 | 0.993 | 0 | 4 | 8 | none | 3.1 s |
+| | free quads | 1,568 | 0.642 | 0.971 | 0 | 33 | | | 0.02 s |
+| backward step | centre lines | 3,266 | 0.575 | 0.981 | 0 | 4 | 12 | none | 0.06 s |
+| | patches | 2,690 | 0.557 | 0.975 | 0 | 4 | 3 | none | 0.13 s |
+| | free quads | 2,584 | 0.628 | 0.976 | 0 | 57 | | | 0.03 s |
+| airfoil | centre lines | 5,678 | 0.436 | 0.967 | 0 | 11 | 18 | none | 0.16 s |
+| | patches | 3,833 | 0.317 | 0.869 | 5 | 13 | 8 | none | 1.3 s |
+| | free quads | 4,620 | 0.540 | 0.963 | 0 | 166 | | | 0.08 s |
+| plate with holes | centre lines | 13,132 | 0.634 | 0.974 | 0 | 32 | 100 | none | 0.11 s |
+| | patches | 12,488 | 0.325 | 0.949 | 53 | 40 | 56 | none | 0.88 s |
+| | free quads | 12,893 | 0.578 | 0.961 | 0 | 197 | | | 0.06 s |
+| three-element wing | centre lines | 11,401 | 0.415 | 0.944 | 0 | 92 | 28 | 2 places, 0.8 % | 1.2 s |
+| | patches | no layout | | | | | | | |
+| | free quads | 8,176 | 0.540 | 0.961 | 0 | 280 | | | 0.14 s |
+
+All five meshes from patches are valid, of quads only, with every
+patch kept: the join found a node wherever the layers need one, and no
+cell fell below the limit of 0.2, so no place got free quads. The
+irregular nodes are counted in the whole mesh here, the ones on the
+tops of the layers included, which is why the channel has 22 with both
+layouts.
+
+Over the largest cell size (0.5, 0.71, 1.41, 2 and 3 times the one of
+the tests; quads and least):
+
+| Outline | Centre lines | Patches |
+|---|---|---|
+| channel | 14,856 to 7,369; 0.51 to 0.62; a place with free quads at 3 times | 10,832 to 4,940; 0.56 to 0.68; none |
+| cylinder in a duct | 4,144 to 1,016; 0.79 to 0.92 | 3,488 to 908; 0.78 to 0.84 |
+| backward step | 6,488 to 2,165; 0.56 to 0.66 | 5,901 to 1,598; 0.51 to 0.61 |
+| airfoil | 8,162 to 4,927; 0.54 | 6,565 to 3,017; 0.28 to 0.35, 3 to 35 cells flagged |
+| plate with holes | 15,880 to 13,132; 0.48 to 0.63 | 12,812 to 12,488; 0.33 to 0.36, 8 to 53 cells flagged |
+
+Every one of these 25 meshes from patches is valid with every patch
+kept.
+
+- **Channel**: the patches are the better mesh at every size: a third
+  fewer cells (6,824 against 10,000), a better worst cell (0.68
+  against 0.54), 40 blocks against 75. The mean is a little lower
+  (0.964 against 0.976): in the long leg the grid lines across lean.
+  Read from the picture and not measured: the nodes on the two walls
+  of the leg are spread by the sizes asked on each wall by itself.
+- **Cylinder and step**: the same quality within 0.1, with a third of
+  the blocks (the cylinder has the 8 of a blocking drawn by hand).
+- **Airfoil and plate**: valid, but the centre lines are clearly
+  better (0.44 against 0.32, 0.63 against 0.33), for the reasons found
+  in part 3f: sheared cells behind the trailing edge, crescents
+  between a hole and the outline.
+- **Time**: the field costs 0.1 to 3 s, the centre lines 0.01 to 0.3 s
+  for the whole mesh. The patches themselves, their cells and the move
+  onto the loops are 1 to 13 ms of that.
+
+Outcome: the patches are a second layout that meshes a part from the
+wall to the wall, with the same guarantees as the first (every cell
+checked, free quads where a block fails). Neither layout wins
+everywhere: by the order of PL-20 (cell quality first, then blocks and
+irregular nodes) the patches would be proposed on the channel and the
+centre lines on the airfoil, the plate and the wing, with the cylinder
+and the step close. **The centre lines stay the layout that is
+proposed** until the pick is built: the proposal has to lay both and
+name the better one.
+
+### What part 3g leaves open
+
+- **The pick** (PL-19, PL-22): the key `mesh2d.layout`, the second
+  layout in `blocks.json` (`alternatives`) and in the picture, the
+  rule that names the better one, the guide and a recipe.
+- **Grid lines that lean** between two walls with different spacings
+  (the leg of the channel, the airfoil): the nodes of an edge are
+  spread edge by edge. Spreading them strip by strip, the same shares
+  on every piece of a strip, would keep the lines across a strip
+  straight.
+- **A patch that fails**: on none of the 30 meshes a patch fell below
+  the limit or could not be joined, so free quads in place of a patch
+  were made on no part. The code is the one of the centre-line blocks;
+  what is new and has not run is the point that names the place (the
+  middle of the patch).
+- **The time of the field** (up to 3 s on the cylinder) against 10 ms
+  for the centre lines.
+- The crescents of the plate, the sheared cells of the airfoil, the
+  cells coarser than asked and the wing, as in part 3f.

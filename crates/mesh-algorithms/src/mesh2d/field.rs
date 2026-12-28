@@ -351,6 +351,21 @@ pub fn without_room(walls: &Walls, singular: &[Singular], resolved: f64) -> Vec<
     out
 }
 
+/// The loops of an inside in the order a field has them: the loop round
+/// the inside (the one with the largest area) first, then the bodies in
+/// the order they are given.
+pub fn order(inside: &Inside) -> Vec<usize> {
+    let outer = (0..inside.loops.len()).max_by(|&a, &b| {
+        area(&inside.loops[a])
+            .abs()
+            .total_cmp(&area(&inside.loops[b]).abs())
+    });
+    outer
+        .into_iter()
+        .chain((0..inside.loops.len()).filter(|&k| Some(k) != outer))
+        .collect()
+}
+
 /// The cross field of the inside of a part: the loop that holds the most
 /// area is its outline, every other loop a body in it. Tight roundings
 /// are corners of the field ([`sharpened`]).
@@ -360,13 +375,12 @@ pub fn without_room(walls: &Walls, singular: &[Singular], resolved: f64) -> Vec<
 /// point of the loop becomes a corner of the layout where the wall
 /// itself does not turn, with three blocks at the wall. The field is
 /// laid again from the points that stay, until no such point is left.
+///
+/// The loops of the field are those of the inside in the order of
+/// [`order`].
 pub fn of(inside: &Inside, o: &Options) -> Result<Field, String> {
-    let outer = (0..inside.loops.len())
-        .max_by(|&a, &b| {
-            area(&inside.loops[a])
-                .abs()
-                .total_cmp(&area(&inside.loops[b]).abs())
-        })
+    let outer = *order(inside)
+        .first()
         .ok_or("the part has no inside to lay a field in")?;
     let total: f64 = inside
         .loops
