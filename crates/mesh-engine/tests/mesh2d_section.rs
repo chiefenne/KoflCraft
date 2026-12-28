@@ -774,6 +774,93 @@ fn the_channel_mesh_is_good_at_every_level() {
     }
 }
 
+/// Keep: asked for quads (`mesh2d.cells`, PL-17), the channel is meshed
+/// with quads only at every level, from the STEP file as from the STL:
+/// no triangle, no folded cell, no cell below the good limit, hexahedra
+/// only when pushed through the thickness, and the report names the
+/// method, counts the nodes where not four cells meet against the fewest
+/// possible, and says what became of an odd count of layers. A plan that
+/// dropped the key and meshed triangles, an extrude that kept a prism, or
+/// a report that passed the built layers off as the asked ones breaks it;
+/// the tests of the core never see the settings, the names or the
+/// extrude.
+#[test]
+fn the_channel_is_meshed_with_quads_only_when_asked() {
+    let quads = settings(r#"{"mesh2d": {"cells": "quads"}}"#);
+    for (section, levels) in [
+        (channel(), vec![Level::Coarse, Level::Medium, Level::Fine]),
+        (section_of(STL, Units::Millimetres), vec![Level::Coarse]),
+    ] {
+        let mut cells = 0;
+        for level in levels {
+            let p = plan(&section, &quads, Some(level)).unwrap();
+            let (m, q, made) = build::mesh_reported(&section, &p).unwrap();
+            let made = made.expect("what the quads were made of");
+            assert_eq!((q.triangles, q.quads), (0, m.cells.len()));
+            assert_eq!(q.quad.folded + q.quad.poor + q.quad.flagged, 0);
+            assert!(m.cells.len() > cells, "a finer level has more cells");
+            cells = m.cells.len();
+            // five vanes in a channel with four square corners at its
+            // open ends: 4 (1 - 5) - 4 = -20
+            assert_eq!(made.least_irregular, 20);
+            assert!(made.irregular.total() >= 20);
+            let solid = build::extrude(&section, &p, &m).unwrap();
+            assert_eq!(solid.cell_count(), m.cells.len());
+            assert_eq!(solid.inverted_faces(), 0);
+            assert!(solid.tangled_cells().is_empty());
+            let volume: f64 = solid.cell_volumes().iter().map(|c| c.0).sum();
+            let thickness = section.thickness.unwrap();
+            assert!((volume - q.area * thickness).abs() < 1e-9 * volume);
+            let report = build::report(&section, &p, &m, &q, solid.cell_count(), Some(&made));
+            assert_eq!(report["algorithm"], build::MESH2D_QUADS_ALGORITHM);
+            assert_eq!(report["cells"], "quads");
+            assert_eq!(report["quads"]["method"], "free quads");
+            assert_eq!(report["quads"]["irregular_nodes"]["fewest_possible"], 20);
+            assert_eq!(report["mesh"]["triangles"], 0);
+            assert_eq!(report["quality"]["gate"], "passed");
+            // the default count of layers is 5, 7, 10 by level: the odd
+            // ones get one more, in one note for all walls
+            let at = section
+                .boundaries
+                .iter()
+                .position(|b| b.name == "walls")
+                .unwrap();
+            let walls = &report["section"]["boundaries"][at]["layers"];
+            let asked = p.layers[at].unwrap();
+            let notes: Vec<&str> = report["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|n| n.as_str())
+                .filter(|n| n.contains("layers at a growth"))
+                .collect();
+            if asked.count % 2 == 1 {
+                assert_eq!(walls["count"], asked.count + 1);
+                assert_eq!(walls["asked"]["count"], asked.count);
+                assert_eq!(walls["first_height"], asked.first);
+                let height = walls["height"].as_f64().unwrap();
+                assert!((height - asked.total()).abs() < 1e-9 * asked.total());
+                assert_eq!(notes.len(), 1, "{notes:?}");
+                assert!(notes[0].contains("vane_5") && notes[0].contains("same thickness"));
+            } else {
+                assert_eq!(walls["count"], asked.count);
+                assert!(walls.get("asked").is_none());
+                assert!(notes.is_empty(), "{notes:?}");
+            }
+        }
+    }
+    // without the key the cells are triangles and quad layers as before
+    let p = plan(&channel(), &MeshSettings::default(), Some(Level::Coarse)).unwrap();
+    let (m, q, made) = build::mesh_reported(&channel(), &p).unwrap();
+    assert!(made.is_none() && q.triangles > 0);
+    let report = build::report(&channel(), &p, &m, &q, m.cells.len(), None);
+    assert_eq!(report["algorithm"], build::MESH2D_ALGORITHM);
+    assert_eq!(report["cells"], "triangles");
+    assert!(report["quads"].is_null());
+    // and a word that is no kind of cell is refused when the settings are read
+    assert!(serde_json::from_str::<MeshSettings>(r#"{"mesh2d": {"cells": "squares"}}"#).is_err());
+}
+
 /// Keep: the names can be changed by hand and the section stays whole
 /// (PL-07, PL-08, PL-25): rename, another role, moving, join, split by
 /// connected stretches and picking one edge each leave every edge in

@@ -403,3 +403,91 @@ fn a_flat_part_without_thickness_is_meshed_one_cell_thick() {
     assert_eq!(r["report"]["mesh"]["cells"], report["mesh"]["cells"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Keep: `--cells quads` is the one switch for quads only (PL-17): the
+/// command meshes the channel with quad layers and free quads, says so in
+/// its answer with the count of nodes where not four cells meet, writes
+/// hexahedra only, and writes the choice into settings.json so that the
+/// same settings give the same mesh again. On a part that is meshed in 3D
+/// the switch is refused by name instead of being dropped. A front end
+/// that forgot to pass the flag on meshes triangles without a word; the
+/// engine tests set the key in the settings and never run the command.
+#[test]
+fn quads_only_are_asked_for_with_one_switch() {
+    let dir = fresh("quads");
+    let (ok, r) = kofl(
+        &dir,
+        &["mesh", "Flue_Gas_Channel.step", "out", "--cells", "quads"],
+    );
+    assert!(ok, "{r}");
+    assert_eq!(r["mesher"]["default"], "2d");
+    let made = r["mesher"]["made"].as_str().unwrap();
+    assert!(
+        made.contains("quads only") && made.contains("hexahedra"),
+        "{made}"
+    );
+    let next = r["next"].as_str().unwrap();
+    assert!(
+        next.contains("free quads") && next.contains("not four cells"),
+        "{next}"
+    );
+    let report = read(dir.join("out/report.json"));
+    assert_eq!(report["cells"], "quads");
+    assert_eq!(report["mesh"]["triangles"], 0);
+    assert_eq!(report["quads"]["method"], "free quads");
+    assert_eq!(report["quality"]["gate"], "passed");
+    let evidence = read(dir.join("out/mesh-evidence.json")).to_string();
+    assert!(
+        evidence.contains("mesh2d_layers_free_quads_v1"),
+        "{evidence}"
+    );
+    let settings = read(dir.join("out/settings.json"));
+    assert_eq!(settings["mesh2d"]["cells"], "quads");
+    let (ok, again) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "again",
+            "--settings",
+            "out/settings.json",
+        ],
+    );
+    assert!(ok, "{again}");
+    assert_eq!(read(dir.join("again/report.json"))["mesh"], report["mesh"]);
+    // the answer of the mixed mesh names the switch
+    let (ok, r) = kofl(&dir, &["mesh", "Flue_Gas_Channel.step", "mixed"]);
+    assert!(ok, "{r}");
+    assert!(r["next"].as_str().unwrap().contains("--cells quads"));
+    assert!(
+        read(dir.join("mixed/report.json"))["mesh"]["triangles"]
+            .as_u64()
+            .unwrap()
+            > 0
+    );
+
+    // a part that is meshed in 3D
+    let (ok, e) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "in-3d",
+            "--dimension",
+            "3d",
+            "--cells",
+            "quads",
+        ],
+    );
+    let text = e.to_string();
+    assert!(
+        !ok && text.contains("--cells") && text.contains("3D"),
+        "{text}"
+    );
+    assert!(!dir.join("in-3d").exists());
+    let (ok, e) = kofl(
+        &dir,
+        &["mesh", "Flue_Gas_Channel.step", "bad", "--cells", "squares"],
+    );
+    assert!(!ok && !dir.join("bad").exists(), "{e}");
+}

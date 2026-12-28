@@ -129,6 +129,7 @@ pub(crate) fn list(input: Value, ctx: &Context) -> Run {
         confirm: None,
         resolution: None,
         dimension: None,
+        cells: None,
     };
     let p = prepare(&build, ctx)?;
     Ok(p.resolved.partition.shell_listing(Some(&p.stl))?)
