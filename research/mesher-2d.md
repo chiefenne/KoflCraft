@@ -548,3 +548,155 @@ more cells.
   corner, and two stems that share a radius are refused.
 - A wall that is a curve is followed by the polygon of the layer tops; with
   no layers the nodes would have to be put on the curve itself.
+
+## Step 2, part 2b as built: blocks joined to the wall layers
+
+Part 2b makes the blocks of part 2a the way `kofl mesh --cells quads` fills
+the inside: each wall keeps its own ring of layers (PL-18), the blocks are
+laid in what the layers leave and joined to them node to node, the mesh is
+checked cell by cell (PL-21), and the free quads of part 1 are the backup
+(PL-17). Code: `mesh2d/block_quads.rs` (the join and the check), with
+changes in `mesh2d/blocks.rs` and `mesh2d/centreline.rs` (counts, corners,
+junctions) and `mesh2d/layers.rs` (the columns of each ring are kept).
+Clean-room: nothing was read for the join; the blocks are those of part 2a.
+
+### Method
+
+1. **Everything at twice the size, split once at the end.** As for the free
+   quads: the layers are built two at a time on a size field of twice the
+   size, the blocks are laid at twice the size, and every cell is split once
+   (a quad into four, the triangle at the tip of a fan into three). The split
+   leaves quads only whatever the counts of the blocks are, so the fan of a
+   sharp tip needs no pattern of its own and no count has to be even.
+2. **Nodes the blocks must have.** The loop round the inside is the tops of
+   the layer columns and the open edges. The blocks get a wall node on every
+   corner of a wall, at both ends of every fan, where a boundary changes and
+   at the ends of each ring. The corners are those of the wall itself: the
+   tops over a rounded nose turn by 30° from column to column at twice the
+   size, and taking those for corners gave a vane of the channel 18 cells
+   on one piece of its nose and the whole mesh 12,216 cells.
+3. **Columns under the wall nodes.** The blocks choose where their nodes lie
+   on the tops. Under each one a column of layer nodes is put between the
+   two built columns beside it: its foot on the curve of the wall, and every
+   node as far from the foot as the nodes of the two built columns are from
+   theirs, in the direction between the two. A node on the chord between its
+   neighbours would stand lower than its layer by 1 - cos of half the angle
+   between the built columns (3 % where they stand 30° apart), and the first
+   cell height would wave along a curved wall. A wall node of the blocks
+   closer than 0.45 cells to a node they must have is moved onto it.
+4. **Fans.** A piece of a fan is one cell at the tip. A node of the blocks
+   on its top gets no column (that would cut the sector in two: cells of
+   0.28 at the tip of the airfoil); the cell under it becomes a triangle and
+   a quad that share the node, and the split makes quads of them.
+5. **Split, smooth, check.** `quads::split` and `mesh2d::relax` as in part 1.
+   Then every cell is measured. A folded cell, or one of the inside below
+   0.2, gives the blocks up: the part gets the free quads, and the report
+   keeps the reason and the place. Cells between 0.2 and 0.4 are listed by
+   stretch.
+
+### What changed in the blocks
+
+- **Cells on a wall.** Each wall of a stretch needs the cells its length
+  asks at the sizes there. An along stretch takes the larger of its two
+  needs, and across a stretch a radius grows by what the other wall needs.
+  In part 2a the mean decided: on whole meshes that leaves the airfoil with
+  64 of the 108 wall cells its sizes ask and a vane with 50 of 66, in meshes
+  that pass every quality limit with fewer cells (airfoil 3,950 against
+  5,678, worst cell 0.54 against 0.44). The wall is where the sizes were
+  asked for, so the finer wall decides; the price is the cells of the block
+  beside it.
+- **Lines across a stretch follow its radii.** The nodes of the centre line
+  of an along stretch lie where the radii of the wall nodes on either side
+  end, half way between the two. Divided by its own length, the centre line
+  gave oblique lines beside a vane, and a cell folded where layers and
+  blocks are joined.
+- **Close junctions are one.** Two junctions with a line between them
+  shorter than one cell are joined. The outlet duct of the channel had a
+  band of cells half a cell wide from wall to wall (77 blocks and 24
+  irregular nodes, now 75 and 22; the plate 108 blocks, now 100).
+
+### Benchmark against free quads (ALG-16)
+
+`cargo run --release -p mesh-algorithms --example mesh2d_block_quads`.
+Candidate: the blocks joined to the layers. Classical side: the free quads
+of part 1. Both are whole meshes of the same outline with the same layers
+and sizes.
+
+| Outline | Inside | Quads | Least scaled Jacobian | Mean | Irregular nodes (3 / 5 / other) | Fewest | Blocks | Time |
+|---|---|---:|---:|---:|---|---:|---:|---:|
+| channel | blocks | 10,000 | 0.537 | 0.976 | 22 (1 / 21 / 0) | 20 | 75 | 259 ms |
+| | free | 7,871 | 0.591 | 0.970 | 203 (96 / 101 / 6) | | | 118 ms |
+| cylinder in a duct | blocks | 1,412 | 0.891 | 0.993 | 4 (0 / 4 / 0) | 4 | 24 | 14 ms |
+| | free | 1,568 | 0.642 | 0.971 | 33 (16 / 16 / 1) | | | 17 ms |
+| backward step | blocks | 3,266 | 0.575 | 0.981 | 4 (3 / 1 / 0) | 0 | 12 | 54 ms |
+| | free | 2,584 | 0.628 | 0.976 | 57 (32 / 22 / 3) | | | 25 ms |
+| airfoil | blocks | 5,678 | 0.436 | 0.967 | 11 (6 / 5 / 0) | 2 | 18 | 153 ms |
+| | free | 4,620 | 0.540 | 0.963 | 166 (89 / 71 / 6) | | | 78 ms |
+| plate with holes | blocks | 13,132 | 0.634 | 0.974 | 32 (4 / 20 / 8) | 36 | 100 | 103 ms |
+| | free | 12,893 | 0.578 | 0.961 | 197 (87 / 101 / 9) | | | 54 ms |
+| three-element wing | blocks | refused | | | | 6 | | |
+| | free | 8,176 | 0.540 | 0.961 | 280 (148 / 123 / 9) | | | 128 ms |
+
+"Fewest" is the least any mesh of quads of the whole outline can have; a
+node with six cells counts twice, which is why the plate lies below it.
+
+The flue gas channel from its STEP file (`kofl mesh ... --cells quads`,
+and the same with `"quads": "free"`):
+
+| Level | Inside | Cells | Blocks | Least | Mean | Irregular nodes | Largest area ratio | Non-orthogonality, at the walls | Skewness | Time |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|---:|
+| coarse | blocks | 8,140 | 75 | 0.589 | 0.981 | 22 | 17.2 | 41.2°, 8.1° | 0.23 | 0.23 s |
+| | free | 7,428 | | 0.612 | 0.965 | 253 | 17.7 | 37.9°, 4.6° | 0.37 | 0.20 s |
+| medium | blocks | 14,468 | 75 | 0.664 | 0.984 | 22 | 10.8 | 40.0°, 6.7° | 0.25 | 0.38 s |
+| | free | 13,259 | | 0.533 | 0.972 | 323 | 10.8 | 51.3°, 2.9° | 0.30 | 0.45 s |
+| fine | blocks | 24,980 | 78 | 0.596 | 0.986 | 22 | 6.7 | 39.0°, 4.0° | 0.24 | 0.84 s |
+| | free | 22,844 | | 0.564 | 0.982 | 379 | 5.8 | 40.6°, 1.5° | 0.35 | 0.79 s |
+
+FoehnCraft reads all six meshes as valid (`foehn mesh`, run by hand). No
+flow was solved on them.
+
+**Outcome.** The blocks are kept as the default of `--cells quads`, the
+free quads as the backup and on request (`mesh2d.quads: free`). On the five
+outlines the blocks can mesh, every cell is good, the irregular nodes are 6
+to 15 times fewer (4 to 32 against 33 to 203, the channel 22 at every level
+against 253 to 379) and the mean scaled Jacobian is better on all five. The
+price: 0.9 to 1.3 times the cells, up to twice the time on the scripted
+outlines, and a worst cell that is better on two outlines and on the channel
+from its STEP file at two of three levels, and worse on three (scripted
+channel 0.54 against 0.59, backward step 0.58 against 0.63, airfoil 0.44
+against 0.54). The cells at the walls lean a little more (4° to 8° against
+1.5° to 4.6° on the channel): the columns under the wall nodes of the blocks
+are not evenly spaced.
+
+What each rule is worth, each taken out by hand with the tests run: columns
+on the chords, a layer node of the cylinder stands a quarter of a percent
+low; a column under a node on a fan top, the fan of the airfoil has more
+cells at its tip than sectors, the worst at 0.28; centre-line nodes by
+length, the channel folds and falls back to free quads; the mean of two walls and junctions never joined,
+the numbers above. One rule changes nothing on the six outlines and is kept
+as the guard that the division of a wall relies on: a wall needs one cell
+more than it has corners.
+
+### What part 2b leaves open
+
+- **The backup is for the whole part.** PL-17 asks for free quads in the
+  region that fails, with the share of the area. The wing shows the need:
+  at twice the size the blocks that run out of the gap between slat and
+  main element are thinner than their cells and fold, and the whole wing
+  gets free quads. Taking out the stretches that fail and filling their
+  hole with free quads is the next step; an untangling smoother (Garanzha
+  et al. 2021) for a folded start is the other route.
+- **No refinement and retry** of a blocking that fails (PL-21: gridded and
+  checked once).
+- **Block borders.** Where a fine block meets a coarse one the grid lines
+  bend: the worst cell of the airfoil lies on the border below its trailing
+  edge, where the fine columns of the airfoil wall run out to the far
+  field. Balancing the counts against the sizes (an integer optimisation as
+  in the paper) and smoothing across borders would straighten them.
+- **Refused, so free quads:** layers that end with their side open to the
+  inside (a wall that runs on into an edge without layers), more than two
+  nodes of the blocks on one piece of a fan, a feature of the boundary
+  smaller than one cell (found on made-up steps and notches: the sides of a
+  block do not fit together), and what part 2a refuses.
+- The cross field as rival, the proposal, its alternative and the editing
+  (PL-19, PL-22, PL-23) are parts 3 and 4. No proof; no flow solved.

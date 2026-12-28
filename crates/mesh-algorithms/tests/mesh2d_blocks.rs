@@ -101,6 +101,50 @@ fn the_centre_lines_of_a_rectangle_are_its_middle_and_four_diagonals() {
     assert_eq!(corners, 4);
 }
 
+/// Keep: two junctions of the centre lines that lie closer than one cell
+/// are one junction (PL-19, PL-20). A rectangle of 1.05 x 1 has a middle
+/// line of 0.05 between the ends of its diagonals; with cells of 0.1 that
+/// line would be a block of its own, a band of cells half a cell wide
+/// from wall to wall, and two blocks more than the four that the shape
+/// needs. A rectangle of 1.3 x 1 keeps its middle line. Without the rule
+/// every grid below still fits and has good cells: only the counts of the
+/// blocks change, on the channel from 75 to 77 with two more irregular
+/// nodes.
+#[test]
+fn two_junctions_closer_than_a_cell_are_one() {
+    let lines = |width: f64| {
+        Axis::of(
+            &[vec![[0.0, 0.0], [width, 0.0], [width, 1.0], [0.0, 1.0]]],
+            &|_| 0.1,
+            &Options::default(),
+        )
+        .expect("centre lines")
+    };
+    let wide = lines(1.3);
+    assert_eq!((wide.vertices.len(), wide.branches.len()), (2, 5));
+    let near = lines(1.05);
+    assert_eq!((near.vertices.len(), near.branches.len()), (1, 4));
+    for branch in &near.branches {
+        let corners = branch
+            .tips
+            .iter()
+            .filter(|tip| matches!(tip, Tip::Corner(_)))
+            .count();
+        assert_eq!(corners, 1, "{:?}", branch.tips);
+    }
+    let (layout, grid) = grid_of(&[[0.0, 0.0], [1.05, 0.0], [1.05, 1.0], [0.0, 1.0]], 0.1);
+    assert_eq!(layout.blocks(), 4);
+    fits_together(&grid).unwrap();
+    assert_eq!(grid.irregular(), [0, 0, 0]);
+    // no band of thin cells: every cell has edges of about the size
+    for cell in &grid.cells {
+        for k in 0..4 {
+            let edge = dist(grid.nodes[cell[k]], grid.nodes[cell[(k + 1) % 4]]);
+            assert!(edge > 0.06, "an edge of {edge}");
+        }
+    }
+}
+
 /// Keep: the inside of every test outline (what its wall layers leave)
 /// gets blocks whose grid fits together, has no folded and no poor cell
 /// after smoothing, and has as few irregular nodes as its corners allow,

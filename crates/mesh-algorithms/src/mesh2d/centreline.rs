@@ -61,6 +61,10 @@ pub struct Options {
     /// A rounded end whose arc spans less than this angle is no end: the
     /// cells follow the wall round it, and no centre line runs into it.
     pub cap: f64,
+    /// A line between two junctions that is shorter than this share of
+    /// the spacing there is no line: the two are one junction. A block
+    /// along it would be thinner than a cell.
+    pub short: f64,
 }
 
 impl Default for Options {
@@ -71,6 +75,7 @@ impl Default for Options {
             round: 0.05,
             pieces: 4.0,
             cap: 100f64.to_radians(),
+            short: 1.0,
         }
     }
 }
@@ -120,6 +125,18 @@ pub struct Vertex {
     pub branches: Vec<usize>,
 }
 
+/// What the caller knows about the points of the loops, by loop and
+/// point; a loop or a point left out has no mark.
+#[derive(Clone, Debug, Default)]
+pub struct Marks {
+    /// The sharp corners. Left empty, a point is a sharp corner where the
+    /// loop turns by more than the corner angle; a loop of straight
+    /// pieces along a curved wall has no corners, whatever its turns.
+    pub sharp: Vec<Vec<bool>>,
+    /// The points a mesh must have a node at though they are no corners.
+    pub pinned: Vec<Vec<bool>>,
+}
+
 /// The centre lines of a region.
 #[derive(Clone, Debug, Default)]
 pub struct Axis {
@@ -131,9 +148,14 @@ pub struct Axis {
     /// The turn of the loop at each point (radians, left positive); 0 at a
     /// point put on an edge.
     pub turn: Vec<f64>,
-    /// Whether the loop turns at the point by more than the corner angle:
-    /// a mesh has a node there.
+    /// Whether the point is a sharp corner (the loop turns there by more
+    /// than the corner angle, or the caller said so): a mesh has a node
+    /// there.
     pub sharp: Vec<bool>,
+    /// Whether a mesh must have a node at the point though the loop does
+    /// not turn there (where two boundaries meet on a smooth wall, at
+    /// the first and the last column of a fan of wall layers).
+    pub pinned: Vec<bool>,
     pub vertices: Vec<Vertex>,
     pub branches: Vec<Branch>,
 }
@@ -226,8 +248,25 @@ impl Axis {
         spacing: &dyn Fn(P2) -> f64,
         options: &Options,
     ) -> Result<Self, Refusal> {
+        Self::of_marked(loops, &Marks::default(), spacing, options)
+    }
+
+    /// [`Axis::of`] with what the caller knows about the points of the
+    /// loops.
+    pub fn of_marked(
+        loops: &[Vec<P2>],
+        marks: &Marks,
+        spacing: &dyn Fn(P2) -> f64,
+        options: &Options,
+    ) -> Result<Self, Refusal> {
+        let mark = |of: &[Vec<bool>], ring: usize, point: usize| {
+            of.get(ring)
+                .and_then(|l| l.get(point))
+                .copied()
+                .unwrap_or(false)
+        };
         let mut axis = Axis::default();
-        for ring in loops {
+        for (index, ring) in loops.iter().enumerate() {
             let n = ring.len();
             if n < 3 {
                 continue;
@@ -237,7 +276,14 @@ impl Axis {
                 let (before, p, after) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
                 let (u, v) = (sub(p, before), sub(after, p));
                 axis.points.push(p);
-                axis.turn.push(cross(u, v).atan2(dot(u, v)));
+                axis.pinned.push(mark(&marks.pinned, index, i));
+                let turn = cross(u, v).atan2(dot(u, v));
+                axis.turn.push(turn);
+                axis.sharp.push(if marks.sharp.is_empty() {
+                    turn.abs() > options.corner
+                } else {
+                    mark(&marks.sharp, index, i)
+                });
                 let length = dist(p, after);
                 let h = spacing(scale(add(p, after), 0.5)) / options.pieces;
                 let parts = if h.is_finite() && h > 0.0 {
@@ -248,7 +294,9 @@ impl Axis {
                 for k in 1..parts {
                     let s = k as f64 / parts as f64;
                     axis.points.push(add(p, scale(sub(after, p), s)));
+                    axis.pinned.push(false);
                     axis.turn.push(0.0);
+                    axis.sharp.push(false);
                 }
             }
             let last = axis.points.len();
@@ -258,11 +306,6 @@ impl Axis {
                     .push(if i == first { last - 1 } else { i - 1 });
             }
         }
-        axis.sharp = axis
-            .turn
-            .iter()
-            .map(|turn| turn.abs() > options.corner)
-            .collect();
         if axis.points.len() < 3 {
             return Err(Refusal::new(
                 "there is no region to find centre lines in",
@@ -291,7 +334,7 @@ impl Axis {
             }
         }
         axis.absorb(&triangles, &doors, &mut groups, spacing, options);
-        axis.trace(&triangles, &doors, &groups, options);
+        axis.trace(&triangles, &doors, &groups);
         Ok(axis)
     }
 
@@ -400,8 +443,8 @@ impl Axis {
     }
 
     /// Whether a point is a sharp corner of the boundary.
-    fn is_corner(&self, point: usize, options: &Options) -> bool {
-        self.turn[point].abs() > options.corner
+    fn is_corner(&self, point: usize) -> bool {
+        self.sharp[point]
     }
 
     /// Take groups at the end of a line into their neighbour: those whose
@@ -433,7 +476,7 @@ impl Axis {
             let fits = groups.members[g].iter().all(|&m| {
                 triangles[m].points.iter().all(|&p| {
                     shared.contains(&p)
-                        || (!self.is_corner(p, options)
+                        || (!self.is_corner(p)
                             && (dist(self.points[p], centre) - radius).abs() <= tolerance)
                 })
             });
@@ -454,7 +497,7 @@ impl Axis {
                 let [door] = out[..] else { continue };
                 let t = &triangles[door.triangle];
                 let tip = t.points[door.edge];
-                let taken = if groups.members[g].len() == 1 && self.is_corner(tip, options) {
+                let taken = if groups.members[g].len() == 1 && self.is_corner(tip) {
                     self.turn[tip] < options.blunt
                 } else {
                     // the angle of the arc between the two ends of the door
@@ -506,16 +549,65 @@ impl Axis {
                 break;
             }
         }
+        // two junctions with a line between them that is too short for a
+        // cell are one junction, at the middle of that line
+        loop {
+            let mut joined = false;
+            'groups: for g in 0..triangles.len() {
+                if groups.root(g) != g {
+                    continue;
+                }
+                let out = Self::doors_of(g, doors, groups);
+                if out.len() < 3 {
+                    continue;
+                }
+                for door in out {
+                    let mut line = Vec::new();
+                    let mut from = g;
+                    let mut at = groups.root(door.across);
+                    let mut length = dist(groups.circle[g].0, groups.circle[at].0);
+                    let other = loop {
+                        let next: Vec<Door> = Self::doors_of(at, doors, groups)
+                            .into_iter()
+                            .filter(|d| groups.root(d.across) != from)
+                            .collect();
+                        match next[..] {
+                            [one] => {
+                                line.push(at);
+                                from = at;
+                                at = groups.root(one.across);
+                                length += dist(groups.circle[from].0, groups.circle[at].0);
+                                if at == g || line.contains(&at) {
+                                    break None;
+                                }
+                            }
+                            [] => break None,
+                            _ => break Some(at),
+                        }
+                    };
+                    let Some(other) = other else { continue };
+                    let (a, b) = (groups.circle[g], groups.circle[other]);
+                    let middle = scale(add(a.0, b.0), 0.5);
+                    if other == g || length >= options.short * spacing(middle) {
+                        continue;
+                    }
+                    for member in line {
+                        groups.join(member, g);
+                    }
+                    groups.join(other, g);
+                    groups.circle[g] = (middle, 0.5 * (a.1 + b.1));
+                    joined = true;
+                    break 'groups;
+                }
+            }
+            if !joined {
+                break;
+            }
+        }
     }
 
     /// Follow the branches from tip to tip.
-    fn trace(
-        &mut self,
-        triangles: &[Triangle],
-        doors: &[Vec<Door>],
-        groups: &Groups,
-        options: &Options,
-    ) {
+    fn trace(&mut self, triangles: &[Triangle], doors: &[Vec<Door>], groups: &Groups) {
         let roots: Vec<usize> = (0..triangles.len())
             .filter(|&g| groups.root(g) == g)
             .collect();
@@ -540,7 +632,7 @@ impl Axis {
                 && groups.members[g].len() == 1
             {
                 let tip = triangles[g].points[door.edge];
-                if self.is_corner(tip, options) {
+                if self.is_corner(tip) {
                     tips.insert(g, Tip::Corner(tip));
                     continue;
                 }

@@ -83,6 +83,35 @@ pub struct Layered {
     pub core: Vec<Vec<usize>>,
     pub squeezed: Vec<Squeezed>,
     pub corners: Vec<Corner>,
+    /// The stacks, chain by chain: what a mesher needs that sets columns
+    /// of its own between these.
+    pub strips: Vec<Strip>,
+}
+
+/// The stacks over one chain of edges with layers.
+#[derive(Clone, Debug, Default)]
+pub struct Strip {
+    pub loop_index: usize,
+    /// The chain is the whole loop: its last column is followed by its
+    /// first.
+    pub closed: bool,
+    /// The nodes of each column from the wall to the top. The columns of
+    /// a fan share the first.
+    pub columns: Vec<Vec<usize>>,
+    /// The edge of the loop each column stands on, the parameter of its
+    /// foot there, and the boundary of that edge.
+    pub feet: Vec<Foot>,
+}
+
+/// Where a column stands.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Foot {
+    pub edge: usize,
+    pub t: f64,
+    pub boundary: usize,
+    /// The column runs along an edge without layers, which ends the
+    /// chain there.
+    pub along: bool,
 }
 
 /// Parameters between t0 and t1 that divide a curve into cells of the
@@ -865,6 +894,7 @@ pub fn build_with(
     let mut boundary: Vec<BoundaryEdge> = Vec::new();
     let mut pieces: Vec<Piece> = Vec::new();
     let mut squeezed = Vec::new();
+    let mut strips = Vec::new();
     // the stack on an edge without layers, at its start and at its end:
     // its top node and the parameter of the edge there
     let mut stack_at_start: BTreeMap<(usize, usize), (usize, f64)> = BTreeMap::new();
@@ -975,6 +1005,21 @@ pub fn build_with(
             }
         }
         tops_of.insert((li, chain.edges[0]), ids.iter().map(|c| c[count]).collect());
+        strips.push(Strip {
+            loop_index: li,
+            closed: chain.closed,
+            feet: chain
+                .columns
+                .iter()
+                .map(|c| Foot {
+                    edge: c.edge,
+                    t: c.t,
+                    boundary: c.boundary,
+                    along: matches!(c.path, Path::Along { .. }),
+                })
+                .collect(),
+            columns: ids,
+        });
         // the squeezed stretches
         let mut i = 0;
         while i < n {
@@ -1141,5 +1186,6 @@ pub fn build_with(
         core,
         squeezed,
         corners,
+        strips,
     })
 }

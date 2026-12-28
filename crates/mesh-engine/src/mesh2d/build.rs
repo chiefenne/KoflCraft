@@ -12,13 +12,13 @@
 use std::collections::HashMap;
 
 use mesh_algorithms::mesh2d::quality::{self, Grades, Quality};
-use mesh_algorithms::mesh2d::{Edge, Loop, Mesh2, Options, Outline, P2, quads};
+use mesh_algorithms::mesh2d::{Edge, Loop, Mesh2, Options, Outline, P2, block_quads, quads};
 use mesh_core::geometry::Vec3;
 use mesh_core::units::Units;
 use mesh_io::handoff::{CellFaces, HandoffMesh, Patch, patches_from_names};
 use serde_json::{Value, json};
 
-use super::settings::{Cells, Plan, Sides};
+use super::settings::{Cells, Plan, Quads, Sides};
 use super::{Section, invalid};
 use crate::patches::PatchRole;
 use crate::{EngineError, ErrorCode};
@@ -27,12 +27,16 @@ use crate::{EngineError, ErrorCode};
 pub const MESH2D_ALGORITHM: &str = "mesh2d_layers_frontal_delaunay_v1";
 /// The same for quads only, the inside filled with free quads.
 pub const MESH2D_QUADS_ALGORITHM: &str = "mesh2d_layers_free_quads_v1";
+/// The same for quads only, the inside in blocks along its centre lines.
+pub const MESH2D_BLOCK_QUADS_ALGORITHM: &str = "mesh2d_layers_centre_line_blocks_v1";
 
-/// The name of the method a plan asks for.
-pub fn algorithm(plan: &Plan) -> &'static str {
-    match plan.cells {
-        Cells::Triangles => MESH2D_ALGORITHM,
-        Cells::Quads => MESH2D_QUADS_ALGORITHM,
+/// The name of the method a mesh was made with: `made` is what the quads
+/// were made of, none for a mesh of triangles.
+pub fn algorithm(made: Option<&quads::Report>) -> &'static str {
+    match made {
+        None => MESH2D_ALGORITHM,
+        Some(made) if made.blocks.is_some() => MESH2D_BLOCK_QUADS_ALGORITHM,
+        Some(_) => MESH2D_QUADS_ALGORITHM,
     }
 }
 
@@ -92,7 +96,11 @@ pub fn mesh_reported(
             None,
         ),
         Cells::Quads => {
-            let (mesh, made) = quads::mesh(&outline, &options).map_err(refused)?;
+            let (mesh, made) = match plan.quads {
+                Quads::Blocks => block_quads::mesh(&outline, &options),
+                Quads::Free => quads::mesh(&outline, &options),
+            }
+            .map_err(refused)?;
             if let Some(cell) = mesh.cells.iter().find(|c| c.len() != 4) {
                 let at = cell.first().map_or([0.0, 0.0], |&v| mesh.nodes[v]);
                 return Err(EngineError::new(
@@ -342,9 +350,41 @@ pub fn report(
             ));
         }
     }
+    if let Some(why) = made.and_then(|m| m.backup.as_ref()) {
+        notes.push(format!(
+            "the inside has free quads, not blocks: {why}. The blocks were tried first (mesh2d.quads = \"free\" asks for free quads at once)"
+        ));
+    }
+    if let Some(blocks) = made.and_then(|m| m.blocks.as_ref())
+        && !blocks.flagged.is_empty()
+    {
+        notes.push(format!(
+            "{} stretches of blocks have cells with a scaled Jacobian between {} and {} (see quads.blocks.flagged); mesh2d.quads = \"free\" fills the inside with free quads instead",
+            blocks.flagged.len(),
+            quality::KEPT,
+            quality::GOOD
+        ));
+    }
     let quads = made.map(|m| {
         json!({
-            "method": "free quads",
+            "method": if m.blocks.is_some() { "blocks" } else { "free quads" },
+            "blocks": m.blocks.as_ref().map(|b| json!({
+                "count": b.blocks,
+                "stretches": {
+                    "along": b.along,
+                    "across": b.across,
+                    "stems": b.stems,
+                },
+                "flagged": b.flagged.iter().map(|f| json!({
+                    "at": f.at,
+                    "least_scaled_jacobian": f.least,
+                    "cells": f.cells,
+                })).collect::<Vec<_>>(),
+            })),
+            "backup": m.backup.as_ref().map(|why| json!({
+                "why": why.message,
+                "at": why.at,
+            })),
             "triangle_pairs": m.pairs,
             "single_triangles": m.singles,
             "irregular_nodes": {
@@ -365,7 +405,7 @@ pub fn report(
     let layers = plan.levels.len() - 1;
     json!({
         "mesher": "2d",
-        "algorithm": algorithm(plan),
+        "algorithm": algorithm(made),
         "cells": plan.cells,
         "quads": quads,
         "units": section.units.name(),
@@ -471,7 +511,7 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
         .dir
         .bundle(out.name)
         .map_err(|e| EngineError::new(ErrorCode::IoError, e))?;
-    let method = algorithm(plan);
+    let method = algorithm(made.as_ref());
     let algorithm = [("koflcraft_algorithm", method.to_string())];
     if out.paraview {
         bundle

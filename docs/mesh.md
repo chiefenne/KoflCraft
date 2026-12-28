@@ -1206,6 +1206,7 @@ y of a zone are the coordinates in the plane of the section.
 | `mesh2d.y_plus` | the first height from a y+: `target` (for every wall without its own), `speed` in m/s, and `fluid` (`air` or `water` at 20 °C) or `density` and `viscosity`; `length` is the run of the flow along the wall | not used |
 | `mesh2d.zones` | zones with their own cell size: `box` (`min`, `max`), `circle` (`centre`, `radius`), `line` (`from`, `to`, `width`), `wake` (`behind` a boundary, along `direction`, default +x, for `length`; `width` defaults to 1.5 times the body); each with `size` | none |
 | `mesh2d.cells` | `triangles` (with quad layers at the walls) or `quads` (quads only, [below](#quads-only)); `--cells` | `triangles` |
+| `mesh2d.quads` | with `cells: quads`, how the inside is made: `blocks` (along its centre lines, free quads where they cannot be made) or `free` (free quads at once) | `blocks` |
 | `mesh2d.cells_per_circle` | cells on a full circle: the size at a curved wall | 24, 34, 48 by level |
 | `mesh2d.cells_across_gap` | cells across a gap between two walls, beside their layers | 4, 6, 8 by level |
 | `mesh2d.growth` | the factor from one cell to the next, away from small cells | 1.2 |
@@ -1265,11 +1266,35 @@ a mesh without triangles: quad layers at the walls as before and quads in
 the rest, hexahedra when pushed through the thickness. Sizes, layers, zones,
 names and the extrude are set as for the mixed mesh.
 
-The quads of the inside are **free quads**: they follow no blocks. The mesh
-is built at twice the size, its triangles are joined in pairs along the
-rows they lie in, and every cell is split once, which leaves quads only on
-any outline. The inside is then smoothed without folding a cell.
+The inside is meshed **in blocks**. The tool finds the centre lines of what
+the wall layers leave (the lines half way between two walls), lays blocks
+along them, and joins them to the layers node to node, so every wall and
+every body keeps its own ring of layers and the grid lines run from wall to
+wall. Every cell is then split once and the inside is smoothed without
+folding a cell.
 
+- **Checked cell by cell.** Every cell is measured after the smoothing. A
+  cell of the blocks between 0.2 and 0.4 is flagged: `quads.blocks.flagged`
+  lists the place, the least value and the count for each stretch of
+  blocks, and a note says so.
+- **Free quads are the backup.** Where the blocks cannot be made, or a cell
+  is folded or below 0.2, the part is meshed with free quads instead: the
+  mesh is built at twice the size, its triangles are joined in pairs along
+  the rows they lie in, and every cell is split once, which leaves quads
+  only on any outline. The report then names `free quads` as the method and
+  gives the reason and the place (`quads.backup` and a note), and the answer
+  of the command repeats the reason. The backup is taken for the whole
+  part, not only for the region that failed.
+- **Free quads on request.** `"mesh2d": { "cells": "quads", "quads": "free" }`
+  skips the blocks. `settings.json` of a run holds the key (`blocks` by
+  default), so changing one word and running `kofl mesh` again with
+  `--settings` gives the other mesh to compare.
+- **Irregular nodes.** `quads.irregular_nodes` in the report counts the
+  inner nodes with three or five cells in place of four and gives beside
+  them the fewest any quad mesh of the section could have
+  (`fewest_possible`: 20 for the flue gas channel; a node with six cells
+  counts as two, so a mesh with such nodes can lie below it). In blocks the
+  channel has 22 at every level; with free quads 253 to 379.
 - **The layers are the ones asked for**: first height, growth and count,
   with every wall node on its curve. They are built two at a time, so an
   **odd count gets one layer more**, at the same first height and the same
@@ -1277,24 +1302,23 @@ any outline. The inside is then smoothed without folding a cell.
   report says so in `notes` and gives both under the boundary's `layers`
   (`asked` beside what was built). Ask for an even count to get exactly
   your numbers.
+- **A wall is as fine as its sizes ask.** A block has the same count of
+  cells on its two walls; where they ask differently, the finer one
+  decides. A block mesh therefore has somewhat more cells than free quads
+  (the channel about 10 % more), and beside a fine wall the cells of the
+  inside are narrower than their size.
 - **A sharp corner into the flow keeps its fan.** The cells at the tip are
   kites, with sectors of 30° to 45°, so their scaled Jacobian is 0.5 to
   0.71.
-- **Irregular nodes.** Away from the walls the quads come in rows only
-  where the triangles did, and many inner nodes have three or five cells
-  in place of four. `quads.irregular_nodes` in the report counts them and
-  gives beside them the fewest any quad mesh of the section could have
-  (`fewest_possible`: 20 for the flue gas channel, which gets 253 at
-  `coarse`). Meshes from blocks, the next step, are measured by that
-  number.
 - The quads next to the layers are as long as the wall edges and as high.
   With few layers the step from the last layer to them is larger than with
   triangles (`quality.max_area_ratio`); more layers or a larger growth
   close it.
 
-The flue gas channel gets 7,428, 13,259 and 22,844 cells at the three
-levels (11,242, 19,802 and 36,034 with triangles), every cell at a scaled
-Jacobian of 0.53 or more.
+The flue gas channel gets 8,140, 14,468 and 24,980 cells at the three
+levels in 75 to 78 blocks (7,428, 13,259 and 22,844 with free quads, 11,242,
+19,802 and 36,034 with triangles), every cell at a scaled Jacobian of 0.59
+or more, in less than a second.
 
 ### What the report says
 
@@ -1306,7 +1330,7 @@ part:
 | `section` | plane, thickness, loops, where the outline came from (`recognised` for an STL), and every boundary with name, role, `moving`, length and its layers |
 | `sizes` | the largest and smallest cell and what they were taken from (`basis`) |
 | `cells` | `triangles` or `quads`, as asked |
-| `quads` | of a mesh of quads only: the `method` (`free quads`), the pairs of triangles joined and the triangles left single before the split, `irregular_nodes` (inner nodes with three, five or another number of cells, their `total`, and the `fewest_possible` for this section) and what the smoothing did; `null` otherwise |
+| `quads` | of a mesh of quads only: the `method` that made the inside (`blocks` or `free quads`); `blocks` with their `count`, the `stretches` of centre line they lie along and the `flagged` stretches (place, least scaled Jacobian, cells); `backup` with `why` and `at` when the blocks were tried and free quads were taken; the pairs of triangles joined and the triangles left single before the split (free quads), `irregular_nodes` (inner nodes with three, five or another number of cells, their `total`, and the `fewest_possible` for this section) and what the smoothing did; `null` otherwise |
 | `mesh` | cells, triangles and quads in the section, the area meshed, the cells of the pushed mesh |
 | `extrude` | layers over the thickness, the sides, the thickness |
 | `quality.gate` | `passed`, `passed with flagged cells` or `poor cells` |
@@ -1327,9 +1351,15 @@ in its colour; MurmelCraft opens `foehncraft.vtkhdf`.
 
 ### Limits of this step
 
-- Quads only means free quads everywhere: blocks, their proposal and
-  their editing are not built yet (requirements PL-18 to PL-23), so the
-  quads of the inside are not structured and have many irregular nodes.
+- The blocks of a mesh of quads are laid by the tool alone: the proposal
+  to look at, a second layout to pick and the editing are not built yet
+  (requirements PL-19, PL-22, PL-23). Where the blocks fail, the whole part
+  gets free quads, not only the region that failed (PL-17), and a blocking
+  is not refined and tried again (PL-21). Parts that get free quads today:
+  bodies so close that the blocks between them are thinner than a cell at
+  twice the size (a wing with a slat), layers that end with their side open
+  to the inside (a plate on a symmetry line), and features of the outline
+  smaller than one cell.
   Moving bodies (move, turn, reshape with the mesh following) and the
   combined mode are later steps (PL-16, PL-25 to PL-33).
 - A mesh of quads only takes an even count of layers; an odd count gets

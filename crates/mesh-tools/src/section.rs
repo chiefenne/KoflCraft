@@ -358,6 +358,7 @@ fn written(p: &Prepared2d) -> MeshSettings {
     s.size.max = Some(plan.size.max);
     s.size.min = Some(plan.size.min);
     s.mesh2d.cells = Some(plan.cells);
+    s.mesh2d.quads = matches!(plan.cells, Cells::Quads).then_some(plan.quads);
     s.mesh2d.cells_per_circle = Some(plan.size.per_circle);
     s.mesh2d.cells_across_gap = Some(plan.size.across_gap);
     s.mesh2d.growth = Some(plan.size.growth);
@@ -434,15 +435,30 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             " --cells quads makes quads only.".to_owned(),
         ),
         Cells::Quads => {
-            let irregular = &made.report["quads"]["irregular_nodes"];
-            (
-                "quads only: quad layers at the walls and free quads in the rest, pushed through the thickness (hexahedra)",
-                format!(
-                    " The inside is filled with free quads: at {} inner nodes not four cells meet (a blocked mesh of this section needs {} such nodes at least).",
-                    irregular["total"].as_u64().unwrap_or(0),
-                    irregular["fewest_possible"].as_u64().unwrap_or(0)
-                ),
-            )
+            let quads = &made.report["quads"];
+            let irregular = &quads["irregular_nodes"];
+            let total = irregular["total"].as_u64().unwrap_or(0);
+            let fewest = irregular["fewest_possible"].as_u64().unwrap_or(0);
+            if quads["method"] == "blocks" {
+                (
+                    "quads only: quad layers at the walls and blocks along the centre lines of the rest, pushed through the thickness (hexahedra)",
+                    format!(
+                        " The inside is meshed in {} blocks: at {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
+                        quads["blocks"]["count"].as_u64().unwrap_or(0)
+                    ),
+                )
+            } else {
+                let why = match quads["backup"]["why"].as_str() {
+                    Some(why) => format!(" The blocks were tried first and not kept: {why}."),
+                    None => String::new(),
+                };
+                (
+                    "quads only: quad layers at the walls and free quads in the rest, pushed through the thickness (hexahedra)",
+                    format!(
+                        " The inside is filled with free quads: at {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two).{why}"
+                    ),
+                )
+            }
         }
     };
     let next = format!(
