@@ -697,7 +697,10 @@ picks between two layouts, and `kofl section set-blocks PLAN/blocks.json
 NEW_PLAN --cells 12=20x8` sets the cells of a single block by its number in
 the picture, `--move 17=2,-1` moves a corner by a distance, `--split
 12=across` cuts a block in two (`--split-row` its whole row) and `--delete 14` gives its place to free
-quads; `kofl mesh NEW_PLAN/blocks.json OUT` meshes the changed blocks. Moving
+quads; `kofl mesh NEW_PLAN/blocks.json OUT` meshes the changed blocks.
+MurmelCraft makes the same changes with the mouse: Prepare ▸ Open
+blocking… on `PLAN/blocks.json`, then drag a corner, set the cells in the
+panel or right-click a block to split or delete it, and save. Moving
 bodies and the combined mode are not built yet.
 
 ### Patch and BC tools ([reference](tools.md))
@@ -861,7 +864,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | 2D mesh of a thin part | `kofl mesh part.step out` → look at `out/mesh.svg` → edit `out/settings.json` (`mesh2d`) → `kofl mesh part.step out2 --settings` |
 | 2D mesh of quads only | `kofl mesh part.step out --cells quads` → `quads.method`, `quads.blocks`, `quads.free_quads` (the places with free quads in a block mesh), `quads.backup`, `quads.irregular_nodes` and `quality` in `out/report.json`, `out/mesh.svg` (free quads in orange) |
 | 2D blocks looked at before the mesh | `kofl mesh part.step plan --cells quads --plan` → look at `plan/blocks.svg` (→ edit `plan/settings.json`, `--plan` again into a new folder) → `kofl mesh part.step out --settings plan/settings.json` |
-| 2D mesh with single blocks changed by hand (cells, corners, split, delete) | `kofl mesh part.step plan --cells quads --plan` → look at `plan/blocks.svg` → `kofl section set-blocks plan/blocks.json plan2 --cells 12=20x8 --move 17=2,-1` → look at `plan2/blocks.svg` → `kofl mesh plan2/blocks.json out` |
+| 2D mesh with single blocks changed by hand (cells, corners, split, delete) | `kofl mesh part.step plan --cells quads --plan` → look at `plan/blocks.svg` → `kofl section set-blocks plan/blocks.json plan2 --cells 12=20x8 --move 17=2,-1` → look at `plan2/blocks.svg` → `kofl mesh plan2/blocks.json out`; or with the mouse: open `plan/blocks.json` in MurmelCraft, change it, save, `kofl mesh plan/blocks.json out` |
 | 2D mesh with your names and moving bodies | `kofl section propose part.step part.section.json` → look at `part.section.svg` → `kofl section set` (`--rename`, `--role`, `--moving`, `--pick`) → `kofl mesh named.section.json out` |
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | flow inside a CAD part drawn as metal | `flow.propose` → edit names, roles, ducts in the `.flow.toml` → `flow.check` → `kofl mesh part.flow.toml out` → `bc.skeleton` (`surface` is the `.flow.toml`) → FoehnCraft |
@@ -903,7 +906,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | parts of an assembly that run into each other, or that poke out through an opening | refused with the parts and the place | leave the part out (`--part` for the others), or mend the CAD file |
 | parts that touch on a torus or a free-form surface; a gap between other surfaces than parallel planes or cylinders | not cut or closed there; the leak is shown | a small change in the CAD file; an opening with the role `wall` |
 | long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
-| 2D, quads only: adding a block, the spacing along an edge, and editing with the mouse in MurmelCraft | decided (PL-22, PL-23), not built; built: cells, corners, split and delete of single blocks (`kofl section set-blocks`), and two layouts of the blocks shown before a mesh is made (`--plan`) and picked with `mesh2d.layout` (PL-19, PL-22) | look at `blocks.svg`; sizes, layers and zones in `settings.json` move the blocks; `mesh2d.quads: free` when the blocks give a worse mesh than free quads; for a classic shape a block template |
+| 2D, quads only: adding a block, and the spacing along an edge | decided (PL-22, PL-23), not built; built: cells, corners, split and delete of single blocks (`kofl section set-blocks`, or with the mouse in MurmelCraft), and two layouts of the blocks shown before a mesh is made (`--plan`) and picked with `mesh2d.layout` (PL-19, PL-22) | look at `blocks.svg`; sizes, layers and zones in `settings.json` move the blocks; `mesh2d.quads: free` when the blocks give a worse mesh than free quads; for a classic shape a block template |
 | 2D, quads only: blocks in a rounded end of a region, in a place the layout leaves without a block, and where layers end with their side open to the inside | free quads in that place (the first two) or in the whole part (the third); the report says which and why | read `quads.free_quads` and `quads.backup`; for a rounded end pick the cross field (`mesh2d.layout: cross_field`), which lays blocks there and an O-grid in a section without a corner (an ellipse, a slot with two round ends; a disc gets it without a setting); a finer level can close a place (a three-element wing is meshed in blocks alone at half the cell size) |
 | 2D: moving bodies (move, turn, reshape), triangle and block regions in one mesh | decided (PL-16, PL-25 to PL-33), not built | mesh each position anew |
 | 2D, quads only: an odd count of wall layers | one layer more is built, same first height and thickness | ask for an even count |
