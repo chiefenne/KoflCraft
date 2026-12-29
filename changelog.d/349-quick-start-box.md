@@ -1,0 +1,1 @@
+- **The quick start stands out.** The README shows it in a picture box under the title and first in the link row.
