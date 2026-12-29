@@ -10,6 +10,17 @@
 
 <table>
   <tr>
+    <td width="46%"><a href="docs/quickstart.md"><img src="docs/figures/quickstart/cut.jpg" alt="A cut through the pipe on the coarse and the finer mesh: thin layers along the wall, polyhedral cells inside" width="400" height="196"></a></td>
+    <td>
+      <h3>New here? Start with the quick start</h3>
+      <p>You turn the STL of a pipe junction into a mesh for a flow computation, with thin layers along the wall. The first mesh takes about 25 seconds. Then you make a finer one and compute the flow. By hand, or with an AI assistant.</p>
+      <p><b><a href="docs/quickstart.md">▶ Open the quick start</a></b></p>
+    </td>
+  </tr>
+</table>
+
+<table>
+  <tr>
     <td><a href="docs/applications.md#furnace-7"><img src="assets/readme/hero_furnace_tube.jpg" alt="A cut through the seven-tube furnace next to one tube: prism layers in rings around the tube, Voronoi polyhedra growing larger away from it" width="300" height="300"></a></td>
     <td><a href="docs/gallery/block.md#naca-cgrid"><img src="assets/readme/hero_naca_cgrid.jpg" alt="The block-structured C-grid around a NACA 2412 airfoil, each block in its own colour, the grid lines clustered towards the airfoil surface" width="300" height="300"></a></td>
     <td><a href="docs/gallery/polyhedral.md#manifold"><img src="assets/readme/hero_manifold_bend.jpg" alt="A flat cut through the bend of the Manifold duct coloured by non-orthogonality: dark prism layers along both walls, light polyhedra in the core" width="300" height="300"></a></td>
@@ -30,8 +41,8 @@ airfoil. The earlier Manifold slideshow is on the
 [tools/readme-hero](tools/readme-hero/make_heroes.py).</sub>
 
 <p align="center">
-  <b><a href="#install">Install</a></b> ·
   <b><a href="docs/quickstart.md">Quick start</a></b> ·
+  <b><a href="#install">Install</a></b> ·
   <b><a href="docs/gallery.md">Example gallery</a></b> ·
   <b><a href="docs/recipes.md">Recipes</a></b> ·
   <b><a href="docs/applications.md">Application gallery</a></b> ·
