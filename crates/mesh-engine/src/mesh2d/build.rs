@@ -165,10 +165,11 @@ pub fn mesh_reported(
         ),
         Cells::Quads => {
             let (mesh, made) = match (plan.quads, plan.layout) {
-                (Quads::Blocks, BlockLayout::CentreLines) => {
+                (Quads::Blocks, None) => laid_by_default(&outline, &options)?,
+                (Quads::Blocks, Some(BlockLayout::CentreLines)) => {
                     block_quads::mesh(&outline, &options).map_err(refused)?
                 }
-                (Quads::Blocks, BlockLayout::CrossField) => {
+                (Quads::Blocks, Some(BlockLayout::CrossField)) => {
                     block_quads::mesh_from_patches(&outline, &options)
                         .map_err(|why| no_field_layout(&outline, &options, &why))?
                 }
@@ -182,6 +183,28 @@ pub fn mesh_reported(
     }
     let measured = checked(&mesh)?;
     Ok((mesh, measured, made))
+}
+
+/// The mesh in blocks when no layout was picked: the blocks along the
+/// centre lines, and the blocks from the cross field only where the centre
+/// lines give no block at all, as on a disc (maintainer card, 2026-12-29).
+/// Free quads are left for a part that has blocks from neither.
+fn laid_by_default(
+    outline: &Outline,
+    options: &Options,
+) -> Result<(Mesh2, quads::Report), EngineError> {
+    let centre = block_quads::mesh(outline, options);
+    if matches!(&centre, Ok((_, made)) if made.blocks.is_some()) {
+        return centre.map_err(refused);
+    }
+    match block_quads::mesh_from_patches(outline, options) {
+        Ok((mesh, made))
+            if made.blocks.is_some() && only_quads(&mesh).is_ok() && checked(&mesh).is_ok() =>
+        {
+            Ok((mesh, made))
+        }
+        _ => centre.map_err(refused),
+    }
 }
 
 /// Refuses a mesh of quads with another cell in it.
@@ -442,6 +465,12 @@ pub fn report(
             "the inside has free quads, not blocks: {why}. The blocks were tried first (mesh2d.quads = \"free\" asks for free quads at once)"
         ));
     }
+    if plan.layout.is_none() && made.and_then(layout_of) == Some(BlockLayout::CrossField) {
+        notes.push(
+            "the centre lines give no block for this part, so its blocks are from the cross field (mesh2d.layout = \"centre_lines\" gives free quads instead)"
+                .to_owned(),
+        );
+    }
     if let Some(m) = made
         && let Some(first) = m.regions.first()
     {
@@ -607,6 +636,8 @@ pub struct Written {
     /// The blocks of a mesh of quads in a few numbers, when it has blocks
     /// (`blocks.json` and `blocks.svg` are among the files then).
     pub blocks: Option<Value>,
+    /// The layout these blocks have, also when the plan names none.
+    pub layout: Option<BlockLayout>,
     /// Of a proposal: which layout of the blocks is the better one and why
     /// (`better`), and the layouts not chosen with their numbers
     /// (`alternatives`), as in `blocks.json`.
@@ -711,6 +742,7 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
         report,
         files,
         blocks: blocks.map(|b| b.summary),
+        layout: made.as_ref().and_then(layout_of),
         comparison: None,
     })
 }
@@ -742,10 +774,10 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
             // blocks were asked for and failed: the way out is the other
             // layout where it has some
             if failed.is_some()
-                && plan.layout == BlockLayout::CentreLines
-                && other_layout(section, plan).is_ok()
+                && plan.layout == Some(BlockLayout::CentreLines)
+                && other_layout(section, plan, BlockLayout::CrossField).is_ok()
             {
-                "the centre lines give no blocks for this part, the cross field does: set mesh2d.layout to \"cross_field\" in the settings".to_owned()
+                "the centre lines give no blocks for this part, the cross field does: leave mesh2d.layout out of the settings, or set it to \"cross_field\"".to_owned()
             } else {
                 format!(
                     "there are no blocks to propose: {why}. kofl mesh without --plan meshes the part with free quads in the inside"
@@ -753,7 +785,9 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
             },
         ));
     };
-    let comparison = blocks.compare(plan.layout, &other_layout(section, plan));
+    // the layout that was laid, which the plan need not name
+    let layout = made.as_ref().and_then(layout_of).unwrap_or_default();
+    let comparison = blocks.compare(layout, &other_layout(section, plan, layout.other()));
     let fail = crate::handoff::stream_error;
     let serial = |e: serde_json::Error| EngineError::new(ErrorCode::SerializationFailed, e);
     let json_section = serde_json::to_vec_pretty(section).map_err(serial)?;
@@ -776,20 +810,25 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
         report,
         files,
         blocks: Some(blocks.summary),
+        layout: Some(layout),
         comparison: Some(comparison),
     })
 }
 
-/// The proposal of the layout the plan does not take, or why there is
-/// none.
-fn other_layout(section: &Section, plan: &Plan) -> Result<super::blocks::Proposed, String> {
+/// The proposal of `layout`, the one the plan does not take, or why there
+/// is none.
+fn other_layout(
+    section: &Section,
+    plan: &Plan,
+    layout: BlockLayout,
+) -> Result<super::blocks::Proposed, String> {
     let plan = Plan {
-        layout: plan.layout.other(),
+        layout: Some(layout),
         ..plan.clone()
     };
     let options = options(&plan);
     let outline = outline(section).map_err(|e| e.to_string())?;
-    let laid = match plan.layout {
+    let laid = match layout {
         BlockLayout::CentreLines => block_quads::mesh_from_blocks(&outline, &options),
         BlockLayout::CrossField => block_quads::mesh_from_patches(&outline, &options),
     };

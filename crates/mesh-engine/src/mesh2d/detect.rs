@@ -11,7 +11,7 @@
 //! coordinates of its plane ([`Plane`]): for a part that lies in x-y these
 //! are x and y themselves.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use mesh_algorithms::mesh2d::{Curve, P2, recognise};
 use mesh_core::geometry::{Vec3, symmetric_eigen};
@@ -420,7 +420,9 @@ pub fn in_triangles(points: &[[f64; 3]], triangles: &[[usize; 3]]) -> Result<Fou
     // is one of them, as every wall's normal lies across it) and the
     // normals that most of the area has
     let mut m = [[0.0; 3]; 3];
-    let mut by_normal: HashMap<[i64; 3], (f64, Vec3)> = HashMap::new();
+    // both maps below are walked, so they are ordered ones: the order of a
+    // hash map would change the last digits of the section between two runs
+    let mut by_normal: BTreeMap<[i64; 3], (f64, Vec3)> = BTreeMap::new();
     for t in triangles {
         let n = (p(t[1]) - p(t[0])).cross(p(t[2]) - p(t[0]));
         let area = 0.5 * n.length();
@@ -469,7 +471,7 @@ pub fn in_triangles(points: &[[f64; 3]], triangles: &[[usize; 3]]) -> Result<Fou
     let plane = plane_at(n, bottom);
     // the outline of the lower flat face: the edges that one of its
     // facets has alone
-    let mut edges: HashMap<(usize, usize), usize> = HashMap::new();
+    let mut edges: BTreeMap<(usize, usize), usize> = BTreeMap::new();
     for t in triangles {
         if flat || t.iter().all(|&v| (p(v).dot(n) - bottom).abs() <= noise) {
             for k in 0..3 {

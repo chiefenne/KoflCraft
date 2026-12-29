@@ -367,8 +367,9 @@ fn named_solids(data: &[u8]) -> bool {
     mesh_engine::mesh2d::stl_solids(data) > 1
 }
 
-/// The settings as they were used, every choice written out.
-fn written(p: &Prepared2d) -> MeshSettings {
+/// The settings as they were used, every choice written out: `laid` is the
+/// layout the blocks have, so the same settings lay the same blocks.
+fn written(p: &Prepared2d, laid: Option<BlockLayout>) -> MeshSettings {
     let mut s = p.settings.clone();
     let plan = &p.plan;
     s.format = Some(settings::SETTINGS_FORMAT.to_owned());
@@ -381,8 +382,8 @@ fn written(p: &Prepared2d) -> MeshSettings {
     s.mesh2d.cells = Some(plan.cells);
     s.mesh2d.quads = matches!(plan.cells, Cells::Quads).then_some(plan.quads);
     // the layout only where there are blocks to lay
-    s.mesh2d.layout =
-        matches!((plan.cells, plan.quads), (Cells::Quads, Quads::Blocks)).then_some(plan.layout);
+    s.mesh2d.layout = matches!((plan.cells, plan.quads), (Cells::Quads, Quads::Blocks))
+        .then(|| laid.or(plan.layout).unwrap_or_default());
     s.mesh2d.cells_per_circle = Some(plan.size.per_circle);
     s.mesh2d.cells_across_gap = Some(plan.size.across_gap);
     s.mesh2d.growth = Some(plan.size.growth);
@@ -405,14 +406,17 @@ pub(crate) fn cells(p: &Prepared2d) -> Result<usize, Diagnostic> {
 
 /// The two layouts of the blocks in the answer of a plan: their numbers,
 /// the better one and how the other is picked (PL-19, PL-20, PL-22).
-fn layouts_note(plan: &Plan, summary: &Value, comparison: &Value) -> String {
-    let (this, that) = (plan.layout, plan.layout.other());
+fn layouts_note(this: BlockLayout, summary: &Value, comparison: &Value) -> String {
+    let that = this.other();
     let other = &comparison["alternatives"][0];
     if other["laid"] != true {
         return format!(
-            " The blocks are laid from the {}; the {} gives no layout for this part: {}.",
+            " The blocks are laid from the {}; the {} no layout for this part: {}.",
             this.words(),
-            that.words(),
+            match that {
+                BlockLayout::CentreLines => "centre lines give",
+                BlockLayout::CrossField => "cross field gives",
+            },
             other["why_not"].as_str().unwrap_or("no reason was given")
         );
     }
@@ -448,11 +452,11 @@ fn layouts_note(plan: &Plan, summary: &Value, comparison: &Value) -> String {
 /// `mesh.build` of a 2D part.
 pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
     let (dir, name) = ctx.target(&i.output)?;
-    let s = written(&p);
+    let asked = &p.settings.output;
     let out = build::Output {
-        handoff: s.output.handoff.unwrap_or_default(),
-        paraview: s.output.paraview.unwrap_or(false),
-        gmsh: s.output.gmsh.unwrap_or(false),
+        handoff: asked.handoff.unwrap_or_default(),
+        paraview: asked.paraview.unwrap_or(false),
+        gmsh: asked.gmsh.unwrap_or(false),
         dir: &dir,
         name: &name,
     };
@@ -465,6 +469,8 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         .collect();
     if p.plan_only {
         let made = build::propose(&p.section, &p.plan, &out)?;
+        let layout = made.layout.unwrap_or_default();
+        let s = written(&p, Some(layout));
         let settings_file = write_into(ctx, &i.output, "settings.json", &pretty(&s)?)?;
         let blocks = made.blocks.unwrap_or(Value::Null);
         let places = blocks["free_quads"]["places"].as_u64().unwrap_or(0);
@@ -493,11 +499,11 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         };
         let irregular = &blocks["irregular_nodes"];
         let comparison = made.comparison.unwrap_or(Value::Null);
-        let layouts = layouts_note(&p.plan, &blocks, &comparison);
+        let layouts = layouts_note(layout, &blocks, &comparison);
         let pick = if comparison["alternatives"][0]["laid"] == true {
             format!(
                 " To mesh the alternative instead, set mesh2d.layout to \"{}\" in {to}/settings.json and run the same command.",
-                p.plan.layout.other().name()
+                layout.other().name()
             )
         } else {
             String::new()
@@ -547,6 +553,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         }));
     }
     let made = build::generate(&p.section, &p.plan, &out)?;
+    let s = written(&p, made.layout);
     let settings_file = write_into(ctx, &i.output, "settings.json", &pretty(&s)?)?;
     let layers = p.plan.levels.len() - 1;
     let sides = match (p.plan.sides, layers) {
@@ -588,7 +595,12 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             let irregular = &quads["irregular_nodes"];
             let total = irregular["total"].as_u64().unwrap_or(0);
             let fewest = irregular["fewest_possible"].as_u64().unwrap_or(0);
-            let field = quads["layout"] == BlockLayout::CrossField.name();
+            let field = made.layout == Some(BlockLayout::CrossField);
+            let by_itself = if field && p.plan.layout.is_none() {
+                " The centre lines, taken unless mesh2d.layout says otherwise, give no block for this part, so the blocks are from the cross field."
+            } else {
+                ""
+            };
             if quads["method"] == "blocks and free quads" {
                 let free = &quads["free_quads"];
                 let places = free["regions"].as_array().map_or(0, Vec::len);
@@ -599,7 +611,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                         "quads only: quad layers at the walls, blocks along the centre lines of the rest and free quads where the blocks fail, pushed through the thickness (hexahedra)"
                     },
                     format!(
-                        " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg); {} free quads, {:.1} % of the area, tinted in {to}/mesh.svg: {}. At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
+                        " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg).{by_itself} {} free quads, {:.1} % of the area, tinted in {to}/mesh.svg: {}. At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
                         quads["blocks"]["count"].as_u64().unwrap_or(0),
                         if places == 1 {
                             "1 place has".to_owned()
@@ -620,7 +632,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                         "quads only: quad layers at the walls and blocks along the centre lines of the rest, pushed through the thickness (hexahedra)"
                     },
                     format!(
-                        " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg; --plan shows them before a mesh is made): at {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
+                        " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg; --plan shows them before a mesh is made).{by_itself} At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
                         quads["blocks"]["count"].as_u64().unwrap_or(0)
                     ),
                 )

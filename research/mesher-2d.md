@@ -2062,3 +2062,20 @@ The cross field is the better one on all of them. Outcome (ALG-16): kept.
   part 3h.
 - **A plain ring** has no line either, like the plain rectangle. The centre
   lines mesh it.
+
+## Step 2, part 3k: the cross field where the centre lines give no block
+
+Maintainer card, 2026-12-29: "Blocks for a disc without a setting". When
+`mesh2d.layout` is left out and the centre lines keep no block of a part,
+`mesh2d::build::laid_by_default` lays the cross field; the part gets free
+quads only when that has no layout either. A part with even one block along
+its centre lines is not touched, so no mesh that had blocks changes. The
+report has a note, and `settings.json` holds the layout that was laid. A
+layout that is picked is never replaced. A disc of 20 mm at level coarse:
+320 quads in 5 blocks with the 4 irregular nodes it needs at least.
+
+The test of the command found two runs of the same STL that differed in the
+tenth digit of the worst cell: the outline was read off hash maps, so the
+way round a loop and the flat face it is read from changed between runs
+(`mesh2d::detect`). Both maps are ordered now. Six runs each of a disc, a
+slot and an ellipse give the same section, blocks and picture.
