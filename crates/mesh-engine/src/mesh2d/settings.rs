@@ -53,6 +53,44 @@ pub enum Quads {
     Free,
 }
 
+/// `mesh2d.layout`: the lines the blocks of the inside are laid along
+/// (PL-19, PL-22). Left out it is the centre lines (maintainer card,
+/// 2026-12-29), so a mesh changes its layout only when somebody picks it.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BlockLayout {
+    /// Along the centre lines of the inside. The default.
+    #[default]
+    CentreLines,
+    /// Between the lines of its cross field.
+    CrossField,
+}
+
+impl BlockLayout {
+    /// As the settings and `blocks.json` name it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CentreLines => "centre_lines",
+            Self::CrossField => "cross_field",
+        }
+    }
+
+    /// In words.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::CentreLines => "centre lines",
+            Self::CrossField => "cross field",
+        }
+    }
+
+    pub fn other(self) -> Self {
+        match self {
+            Self::CentreLines => Self::CrossField,
+            Self::CrossField => Self::CentreLines,
+        }
+    }
+}
+
 /// The object `mesh2d` of the settings.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
@@ -63,6 +101,10 @@ pub struct Mesh2dSettings {
     /// With `cells: quads`: `blocks` (the default) or `free`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quads: Option<Quads>,
+    /// With `quads: blocks`: `centre_lines` (the default) or
+    /// `cross_field`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<BlockLayout>,
     /// The layers of single boundaries, by name; they replace `layers`
     /// there. `count: 0` grows none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -204,6 +246,8 @@ pub struct Plan {
     pub cells: Cells,
     /// How the inside is made when the cells are quads only.
     pub quads: Quads,
+    /// The layout of the blocks, when the inside is made of blocks.
+    pub layout: BlockLayout,
     pub size: SizeOptions,
     /// The layers of each boundary of the section.
     pub layers: Vec<Option<LayerSpec>>,
@@ -698,10 +742,20 @@ pub fn plan(
         },
         s.layers.growth.unwrap_or(1.2),
     );
+    let cells = m.cells.unwrap_or_default();
+    let quads = m.quads.unwrap_or_default();
+    let layout = m.layout.unwrap_or_default();
+    if layout != BlockLayout::default() && (cells, quads) != (Cells::Quads, Quads::Blocks) {
+        notes.push(format!(
+            "mesh2d.layout = \"{}\" was not used: it picks the layout of the blocks, and this mesh has no blocks (it takes mesh2d.cells = \"quads\" and mesh2d.quads = \"blocks\")",
+            layout.name()
+        ));
+    }
     Ok(Plan {
         level,
-        cells: m.cells.unwrap_or_default(),
-        quads: m.quads.unwrap_or_default(),
+        cells,
+        quads,
+        layout,
         size,
         layers,
         fan_above: fan_above.to_radians(),

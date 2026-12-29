@@ -17,11 +17,17 @@ use mesh_algorithms::mesh2d::{Mesh2, quality};
 use serde_json::{Value, json};
 
 use super::Section;
+use super::settings::BlockLayout;
 
 pub const BLOCKS_FORMAT: &str = "koflcraft.section-blocks";
 pub const BLOCKS_FORMAT_VERSION: u32 = 1;
-/// The name of the layout of the blocks along the centre lines.
-pub const CENTRE_LINES: &str = "centre_lines";
+/// How much better the worst cell of a layout must be (scaled Jacobian)
+/// to decide between two layouts; within it the blocks are counted. The
+/// margin of the layouts of `block.propose`.
+pub const LAYOUT_MARGIN: f64 = crate::block_propose::LAYOUT_MARGIN;
+/// The least difference of the area with free quads that decides between
+/// two layouts, as a share of the section.
+const FREE_MARGIN: f64 = 1e-3;
 
 /// The proposal of the blocks of a mesh: the file and the picture.
 pub struct Proposed {
@@ -153,7 +159,10 @@ pub fn proposed(
                 .collect()
         })
         .unwrap_or_default();
-    let least = report["quality"]["quad_scaled_jacobian"]["least"].clone();
+    let quality_of_quads = &report["quality"]["quad_scaled_jacobian"];
+    let least = quality_of_quads["least"].clone();
+    let count = |key: &str| quality_of_quads[key].as_u64().unwrap_or(0);
+    let layout = super::build::layout_of(made)?;
     let irregular = json!({
         "total": made.irregular.total(),
         "three_cells": made.irregular.three,
@@ -162,9 +171,10 @@ pub fn proposed(
         "fewest_possible": made.least_irregular,
     });
     let summary = json!({
-        "layout": CENTRE_LINES,
+        "layout": layout.name(),
         "blocks": blocks.laid.len(),
         "flagged_blocks": flagged,
+        "flagged_cells": count("flagged") + count("poor"),
         "corners": corners.len(),
         "edges": edges.len(),
         "cells": mesh.cells.len(),
@@ -184,7 +194,8 @@ pub fn proposed(
         "state": "proposal",
         "units": section.units.name(),
         "source": section.source,
-        "layout": CENTRE_LINES,
+        "layout": layout.name(),
+        "better": null,
         "alternatives": [],
         "summary": summary,
         "corners": corners,
@@ -196,8 +207,12 @@ pub fn proposed(
 
     // the lines below the picture
     let mut notes = vec![format!(
-        "{} along the centre lines of the inside; {} cells in the section: {} in the blocks, {} in the wall layers{}.",
+        "{} along the {} of the inside; {} cells in the section: {} in the blocks, {} in the wall layers{}.",
         plural(blocks.laid.len(), "block", "blocks"),
+        match layout {
+            BlockLayout::CentreLines => "centre lines",
+            BlockLayout::CrossField => "lines of the cross field",
+        },
         mesh.cells.len(),
         in_blocks,
         in_layers,
@@ -244,4 +259,183 @@ pub fn proposed(
         picture,
         summary,
     })
+}
+
+/// What two layouts of one section are judged by (PL-20).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Judged {
+    /// The least scaled Jacobian of the whole mesh.
+    pub least: f64,
+    /// The share of the area with free quads, where the blocks fail.
+    pub free: f64,
+    pub blocks: u64,
+    /// The inner nodes where not four cells meet.
+    pub irregular: u64,
+}
+
+impl Judged {
+    fn of(summary: &Value) -> Self {
+        Self {
+            least: summary["least_scaled_jacobian"].as_f64().unwrap_or(0.0),
+            free: summary["free_quads"]["share_of_area"]
+                .as_f64()
+                .unwrap_or(0.0),
+            blocks: summary["blocks"].as_u64().unwrap_or(0),
+            irregular: summary["irregular_nodes"]["total"].as_u64().unwrap_or(0),
+        }
+    }
+
+    fn grade(self) -> u8 {
+        u8::from(self.least >= quality::KEPT) + u8::from(self.least >= quality::GOOD)
+    }
+}
+
+/// Whether the cross field is better than the centre lines, and why the
+/// better one is (PL-20): the quality of the cells first, by the grade of
+/// the worst cell (good, flagged, poor) and then by its scaled Jacobian
+/// when that differs by more than [`LAYOUT_MARGIN`]; then less area with
+/// free quads (a layout that gives up most of the part has few blocks,
+/// which is no merit); then fewer blocks;
+/// then fewer irregular nodes. The centre lines on a tie.
+pub fn field_is_better(centre: Judged, field: Judged) -> (bool, String) {
+    let apart = (field.least - centre.least).abs() > LAYOUT_MARGIN;
+    if apart || field.grade() != centre.grade() {
+        let better = field.least > centre.least;
+        let (won, lost) = if better {
+            (field, centre)
+        } else {
+            (centre, field)
+        };
+        return (
+            better,
+            format!(
+                "its worst cell is better, a scaled Jacobian of {:.2} against {:.2}",
+                won.least, lost.least
+            ),
+        );
+    }
+    let alike = format!(
+        "the worst cells are about as good ({:.2} and {:.2})",
+        centre.least, field.least
+    );
+    if (field.free - centre.free).abs() > FREE_MARGIN {
+        return (
+            field.free < centre.free,
+            format!(
+                "{alike}, and its blocks leave less of the area to free quads, {:.1} % against {:.1} %",
+                100.0 * field.free.min(centre.free),
+                100.0 * field.free.max(centre.free)
+            ),
+        );
+    }
+    if field.blocks != centre.blocks {
+        return (
+            field.blocks < centre.blocks,
+            format!(
+                "{alike}, and it has fewer blocks, {} against {}",
+                field.blocks.min(centre.blocks),
+                field.blocks.max(centre.blocks)
+            ),
+        );
+    }
+    if field.irregular != centre.irregular {
+        return (
+            field.irregular < centre.irregular,
+            format!(
+                "{alike}, the blocks are as many, and it has fewer inner nodes where not four cells meet, {} against {}",
+                field.irregular.min(centre.irregular),
+                field.irregular.max(centre.irregular)
+            ),
+        );
+    }
+    (
+        false,
+        format!(
+            "{alike}, with as many blocks and irregular nodes, and the centre lines are the default"
+        ),
+    )
+}
+
+impl Proposed {
+    /// Set the other layout beside this one, which `chosen` names: the
+    /// file and the picture get both, and the better one is named. `other`
+    /// is the other layout as a proposal, or why there is none. Returns
+    /// what the file got, for the answer of a tool.
+    pub fn compare(&mut self, chosen: BlockLayout, other: &Result<Self, String>) -> Value {
+        let rival = chosen.other();
+        let (better, why, alternative) = match other {
+            Ok(o) => {
+                let (this, that) = (Judged::of(&self.summary), Judged::of(&o.summary));
+                let (field, why) = match chosen {
+                    BlockLayout::CentreLines => field_is_better(this, that),
+                    BlockLayout::CrossField => field_is_better(that, this),
+                };
+                let better = if field {
+                    BlockLayout::CrossField
+                } else {
+                    BlockLayout::CentreLines
+                };
+                let entry = json!({
+                    "layout": rival.name(),
+                    "laid": true,
+                    "why_not": null,
+                    "summary": o.summary,
+                });
+                (better, why, entry)
+            }
+            Err(why) => (
+                chosen,
+                format!("the {} cannot be laid here", rival.words()),
+                json!({
+                    "layout": rival.name(),
+                    "laid": false,
+                    "why_not": why,
+                    "summary": null,
+                }),
+            ),
+        };
+        let mark = |layout: BlockLayout| {
+            if layout == better && other.is_ok() {
+                format!(" The better one: {why}.")
+            } else {
+                String::new()
+            }
+        };
+        let title = |number: usize, layout: BlockLayout, text: &str| {
+            format!(
+                "{number}. Blocks from the {}: {text}{}",
+                layout.words(),
+                mark(layout)
+            )
+        };
+        let first = title(1, chosen, "what these settings mesh.");
+        let (second, picture) = match other {
+            Ok(o) => (
+                title(
+                    2,
+                    rival,
+                    &format!(
+                        "the alternative, picked with mesh2d.layout = \"{}\" in settings.json.",
+                        rival.name()
+                    ),
+                ),
+                o.picture.as_str(),
+            ),
+            Err(why) => (
+                title(2, rival, &format!("no layout for this part: {why}.")),
+                "",
+            ),
+        };
+        self.picture = mesh_algorithms::mesh2d::proposal::stacked(&[
+            (&first, &self.picture),
+            (&second, picture),
+        ]);
+        let comparison = json!({
+            "better": {"layout": better.name(), "why": why},
+            "alternatives": [alternative],
+        });
+        self.file["better"] = comparison["better"].clone();
+        self.file["alternatives"] = comparison["alternatives"].clone();
+        comparison
+    }
 }

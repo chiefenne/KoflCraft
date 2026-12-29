@@ -1209,6 +1209,7 @@ y of a zone are the coordinates in the plane of the section.
 | `mesh2d.zones` | zones with their own cell size: `box` (`min`, `max`), `circle` (`centre`, `radius`), `line` (`from`, `to`, `width`), `wake` (`behind` a boundary, along `direction`, default +x, for `length`; `width` defaults to 1.5 times the body); each with `size` | none |
 | `mesh2d.cells` | `triangles` (with quad layers at the walls) or `quads` (quads only, [below](#quads-only)); `--cells` | `triangles` |
 | `mesh2d.quads` | with `cells: quads`, how the inside is made: `blocks` (along its centre lines, free quads only in the places where a block fails) or `free` (free quads at once) | `blocks` |
+| `mesh2d.layout` | with `quads: blocks`, what the blocks are laid from: `centre_lines` or `cross_field` ([the two layouts](#two-layouts-of-the-blocks)) | `centre_lines` |
 | `mesh2d.cells_per_circle` | cells on a full circle: the size at a curved wall | 24, 34, 48 by level |
 | `mesh2d.cells_across_gap` | cells across a gap between two walls, beside their layers | 4, 6, 8 by level |
 | `mesh2d.growth` | the factor from one cell to the next, away from small cells | 1.2 |
@@ -1346,7 +1347,7 @@ picture to open and the command that meshes these blocks:
 
 | File | What it holds |
 | --- | --- |
-| `blocks.svg` | the picture: the edges of the blocks as dark blue lines over the cells, in every block its cells along its two directions (`18×16`; for a block beside a wall, along the wall × away from it), a dot at every inner node where three (green) or five (red) cells meet, a numbered marker in every place with free quads, the wall layers light blue, and the boundaries in their colours with their names. The lines below the picture give the counts and, for each place with free quads, its share of the area and the reason |
+| `blocks.svg` | the picture, with the two layouts below each other ([below](#two-layouts-of-the-blocks)); of each the edges of the blocks as dark blue lines over the cells, in every block its cells along its two directions (`18×16`; for a block beside a wall, along the wall × away from it), a dot at every inner node where three (green) or five (red) cells meet, a numbered marker in every place with free quads, the wall layers light blue, and the boundaries in their colours with their names. The lines below the picture give the counts and, for each place with free quads, its share of the area and the reason |
 | `blocks.json` | the same to read by a program: every corner, edge and block, the layers of each wall, the places with free quads (below) |
 | `section.json` | the outline and the names of the boundaries, as for a mesh |
 | `settings.json` | every setting written out; it meshes exactly these blocks |
@@ -1358,14 +1359,58 @@ kofl mesh channel.step quads --settings plan/settings.json
 The blocks shown are those of a mesh that was made with these settings and
 thrown away, so the picture is exact and not an estimate: the mesh of the
 second command has the same blocks, node for node. Looking first costs the
-time of one mesh (less than a second for the channel). To change the
+time of two meshes, one per layout (1.6 to 2.4 s for the channel). To change the
 blocks, change the sizes, the layers or the zones in `settings.json` and
 run `--plan` again into a new folder. The blocks cannot be edited one by
 one yet (PL-23).
 
 A mesh of blocks writes `blocks.svg` and `blocks.json` beside `mesh.svg`
 as well, and the answer of the command points to them (`blocks`), so the
-blocks of a finished mesh can be looked at in the same way.
+blocks of a finished mesh can be looked at in the same way. They hold the
+layout that was meshed only; the comparison is made by `--plan`.
+
+#### Two layouts of the blocks
+
+`--plan` lays the blocks in two ways, each as a whole mesh with the same
+wall layers and the same check of every cell (PL-19):
+
+- **`centre_lines`**: along the centre lines between the walls. It is what
+  every mesh gets unless you pick, so a mesh never changes its layout by
+  itself, for example between the levels of a grid study.
+- **`cross_field`**: between the lines of a cross field, the smooth field
+  of directions that follows the walls. It has fewer blocks on most parts.
+
+The answer gives the numbers of both (blocks, cells, the worst cell,
+irregular nodes) and names the better one with the reason. Better means, in
+this order (PL-20):
+
+1. the worst cell: its grade first (good from a scaled Jacobian of 0.4,
+   flagged from 0.2, poor below), then its value when the two differ by more
+   than 0.05;
+2. less of the area with free quads;
+3. fewer blocks;
+4. fewer inner nodes where not four cells meet.
+
+To take the other layout, change one word in `plan/settings.json` and mesh
+as before:
+
+```json
+{ "mesh2d": { "layout": "cross_field" } }
+```
+
+| Flue gas channel | Centre lines: blocks, cells, worst cell | Cross field | Better |
+| --- | --- | --- | --- |
+| `coarse` | 75, 8,140, 0.59 | 43, 6,580, 0.69 | cross field (worst cell) |
+| `medium` | 75, 14,468, 0.66 | 42, 12,328, 0.60 | centre lines (worst cell) |
+| `fine` | 78, 24,980, 0.60 | 41, 22,072, 0.55 | cross field (fewer blocks) |
+
+The better one can change with the level, as here: for a grid study pick one
+layout and keep it. Some parts have no layout from the cross field: a
+rectangle (none of its lines starts anywhere), a section whose wall has no
+corner such as an ellipse, a corner far from a right angle, and gaps finer
+than the field. The proposal then says why in place of the numbers. With
+`cross_field` picked, such a part is refused with that reason, and nothing
+is written.
 
 `blocks.json` (`"format": "koflcraft.section-blocks"`, version 1; lengths
 in the unit of the part, x and y in the plane of the section):
@@ -1373,11 +1418,13 @@ in the unit of the part, x and y in the plane of the section):
 | Key | What it holds |
 | --- | --- |
 | `state` | `proposal` |
-| `layout` | what laid the blocks: `centre_lines`; `alternatives` lists other layouts to pick (none yet, PL-19) |
-| `summary` | the counts: `blocks`, `flagged_blocks`, `corners`, `edges`, `cells` with `cells_in_blocks`, `cells_in_wall_layers` and `cells_in_free_quads`, `free_quads` (`places`, `share_of_area`), `irregular_nodes` as in the report, `least_scaled_jacobian` |
+| `layout` | what laid the blocks: `centre_lines` or `cross_field` |
+| `alternatives` | of a plan, the other layout: its `layout`, `laid`, and its `summary` with the same keys as below, or `why_not` when it cannot be laid; empty beside a mesh |
+| `better` | of a plan, the better of the two: `layout` and `why`; `null` beside a mesh |
+| `summary` | the counts: `blocks`, `flagged_blocks`, `flagged_cells` (cells below a scaled Jacobian of 0.4), `corners`, `edges`, `cells` with `cells_in_blocks`, `cells_in_wall_layers` and `cells_in_free_quads`, `free_quads` (`places`, `share_of_area`), `irregular_nodes` as in the report, `least_scaled_jacobian` |
 | `corners` | every corner of a block: `at`, the `cells` that meet there, `on_boundary`. A corner also lies where a side of one block ends on the side of another (a T) |
 | `edges` | every piece of a block side between two corners: its `corners`, its `cells`, the `blocks` it belongs to, what lies `across` it (`block`, `wall layers`, `free quads` or `boundary`) and its `points` from corner to corner |
-| `blocks` | every block: its four `corners` (counter-clockwise), its `sides` (the edges of each of the four sides, in the order of the corners), its `cells` along sides one and three and along sides two and four, its `pattern` (`along` or `across` the centre line), its `part` (`beside a wall` or `kite`), the `stretch` of the centre lines it belongs to, its `least_scaled_jacobian` and its `grade` (`good` or `flagged`) |
+| `blocks` | every block: its four `corners` (counter-clockwise), its `sides` (the edges of each of the four sides, in the order of the corners), its `cells` along sides one and three and along sides two and four, its `pattern` (`along` or `across` the centre line, or `along the lines of the cross field`), its `part` (`beside a wall`, `kite`, or `patch` of the cross field), the `stretch` of the centre lines it belongs to, its `least_scaled_jacobian` and its `grade` (`good` or `flagged`) |
 | `wall_layers` | per boundary with layers: `count`, `first_height`, `growth`, `height`, and `asked` when the count was changed |
 | `free_quads` | every place with free quads, numbered as in the picture: `why`, `at`, `also`, its box (`from`, `to`), `cells`, `area`, `share_of_area`, `least_scaled_jacobian` |
 
@@ -1398,7 +1445,7 @@ part:
 | `section` | plane, thickness, loops, where the outline came from (`recognised` for an STL), and every boundary with name, role, `moving`, length and its layers |
 | `sizes` | the largest and smallest cell and what they were taken from (`basis`) |
 | `cells` | `triangles` or `quads`, as asked |
-| `quads` | of a mesh of quads only: the `method` that made the inside (`blocks`, `blocks and free quads` or `free quads`); `blocks` with their `count`, the `stretches` of centre line they lie along and the `flagged` stretches (place, least scaled Jacobian, cells); `free_quads` when some places of a block mesh have free quads: their `share_of_area`, their `cells`, and the `regions`, the largest first, each with `why` and `at` (the first reason found there; further ones under `also`), the box it lies in (`from`, `to`), its `cells`, `area`, `share_of_area`, `least_scaled_jacobian` and the `stretches_taken_out`; `backup` with `why` and `at` when the blocks were tried and the whole inside got free quads; the pairs of triangles joined and the triangles left single before the split (free quads), `irregular_nodes` (inner nodes with three, five or another number of cells, their `total`, and the `fewest_possible` for this section) and what the smoothing did; `null` otherwise |
+| `quads` | of a mesh of quads only: the `method` that made the inside (`blocks`, `blocks and free quads` or `free quads`); the `layout` of the blocks (`centre_lines` or `cross_field`); `blocks` with their `count`, the `stretches` of centre line they lie along and the `flagged` stretches (place, least scaled Jacobian, cells); `free_quads` when some places of a block mesh have free quads: their `share_of_area`, their `cells`, and the `regions`, the largest first, each with `why` and `at` (the first reason found there; further ones under `also`), the box it lies in (`from`, `to`), its `cells`, `area`, `share_of_area`, `least_scaled_jacobian` and the `stretches_taken_out`; `backup` with `why` and `at` when the blocks were tried and the whole inside got free quads; the pairs of triangles joined and the triangles left single before the split (free quads), `irregular_nodes` (inner nodes with three, five or another number of cells, their `total`, and the `fewest_possible` for this section) and what the smoothing did; `null` otherwise |
 | `mesh` | cells, triangles and quads in the section, the area meshed, the cells of the pushed mesh |
 | `extrude` | layers over the thickness, the sides, the thickness |
 | `quality.gate` | `passed`, `passed with flagged cells` or `poor cells` |
@@ -1424,11 +1471,11 @@ MurmelCraft opens `foehncraft.vtkhdf`.
 ### Limits of this step
 
 - The blocks of a mesh of quads are laid by the tool alone. They can be
-  looked at before a mesh is made (`--plan`); a second layout to pick and
-  the editing of single blocks are not built yet (requirements PL-19,
-  PL-23), so the blocks change only with the sizes, the layers and the
-  zones. The proposal is one mesh made and thrown away: it is exact, and
-  it takes as long as that mesh. Places that get free quads today: a
+  looked at before a mesh is made (`--plan`) and picked from two layouts;
+  the editing of single blocks is not built yet (requirement PL-23), so
+  the blocks of a layout change only with the sizes, the layers and the
+  zones. The proposal is two meshes made and thrown away: it is exact, and
+  it takes as long as they do. Places that get free quads today: a
   rounded end of a region (the closed end of a slot), blocks between bodies
   so close that they are thinner than a cell at twice the size and do not
   come out good when untangled (above the slat of a wing), and a place the

@@ -611,7 +611,10 @@ fn the_answer_names_the_places_with_free_quads() {
 /// count of the blocks and the cells the mesh would have, and names the
 /// command that meshes these blocks. That command, with the settings of
 /// the plan, writes a mesh whose `blocks.json` and `blocks.svg` are those
-/// of the plan byte for byte, and its answer points to them. The call is
+/// of the plan but for the other layout, and its answer points to them.
+/// The plan gives the numbers of both layouts, names the better one and
+/// the key that picks the other, and one word changed in its settings
+/// meshes that one (PL-19, PL-22). The call is
 /// estimated at no cells, a place where a block fails shows in the
 /// proposal with its reason, and `--plan` without blocks to show (a mesh
 /// of triangles, or free quads asked for in the settings) is refused
@@ -676,6 +679,52 @@ fn the_blocks_are_shown_before_a_mesh_is_made() {
     assert_eq!(settings["mesh2d"]["cells"], "quads");
     assert_eq!(settings["mesh2d"]["quads"], "blocks");
     assert!(settings.get("plan").is_none(), "the plan is no setting");
+    assert_eq!(settings["mesh2d"]["layout"], "centre_lines");
+
+    // the other layout: its numbers, the better one, and how to pick it
+    let other = &r["blocks"]["alternatives"][0];
+    assert_eq!(other["layout"], "cross_field");
+    let blocks_of_other = other["summary"]["blocks"].as_u64().unwrap();
+    assert!(blocks_of_other > 20 && blocks_of_other < count, "{other}");
+    assert_eq!(r["blocks"]["better"]["layout"], "cross_field");
+    assert_eq!(blocks["better"], r["blocks"]["better"]);
+    assert_eq!(blocks["alternatives"], r["blocks"]["alternatives"]);
+    assert!(
+        next.contains(&format!("from the centre lines: {count} blocks"))
+            && next.contains(&format!("from the cross field: {blocks_of_other} blocks"))
+            && next.contains("The better one is the cross field: its worst cell")
+            && next.contains(
+                "set mesh2d.layout to \"cross_field\" in plan/settings.json and run the same command"
+            ),
+        "{next}"
+    );
+    let mut picked = settings.clone();
+    picked["mesh2d"]["layout"] = "cross_field".into();
+    std::fs::write(dir.join("picked.json"), picked.to_string()).unwrap();
+    let (ok, field) = kofl(
+        &dir,
+        &[
+            "mesh",
+            "Flue_Gas_Channel.step",
+            "field",
+            "--settings",
+            "picked.json",
+        ],
+    );
+    assert!(ok, "{field}");
+    assert_eq!(field["blocks"]["summary"], other["summary"]);
+    assert!(
+        field["mesher"]["made"]
+            .as_str()
+            .unwrap()
+            .contains("lines of the cross field"),
+        "{}",
+        field["mesher"]
+    );
+    assert_eq!(
+        read(dir.join("field/settings.json"))["mesh2d"]["layout"],
+        "cross_field"
+    );
 
     // the mesh of the plan's settings has the blocks of the plan
     let (ok, mesh) = kofl(
@@ -689,12 +738,11 @@ fn the_blocks_are_shown_before_a_mesh_is_made() {
         ],
     );
     assert!(ok, "{mesh}");
-    for file in ["blocks.json", "blocks.svg"] {
-        assert_eq!(
-            std::fs::read(dir.join("plan").join(file)).unwrap(),
-            std::fs::read(dir.join("mesh").join(file)).unwrap(),
-            "{file} of the mesh is not that of the plan"
-        );
+    let of_mesh = read(dir.join("mesh/blocks.json"));
+    for key in blocks.as_object().unwrap().keys() {
+        if key != "better" && key != "alternatives" {
+            assert_eq!(blocks[key], of_mesh[key], "{key} of the mesh");
+        }
     }
     assert_eq!(mesh["blocks"]["picture"], "mesh/blocks.svg");
     assert_eq!(&mesh["blocks"]["summary"], summary);

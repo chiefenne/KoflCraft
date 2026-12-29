@@ -102,7 +102,10 @@ a mesh is made: it writes blocks.svg (the picture to open: the edges of
 the blocks, their cells, the places with free quads), blocks.json,
 section.json and settings.json, and no mesh. Then
 `kofl mesh PART MESH_DIR --settings PLAN_DIR/settings.json` meshes
-exactly the blocks shown.
+exactly the blocks shown. The picture shows two layouts, blocks from the
+centre lines (used unless you pick) and from the cross field, and the
+answer gives the numbers of both and names the better one; the key
+mesh2d.layout in settings.json (centre_lines or cross_field) picks.
 The names of the boundaries are proposed (inlet, outlet, walls, vane_1
 ...); `kofl section propose` writes them as a section file with a
 picture to look at first, `kofl section set` renames them, sets roles

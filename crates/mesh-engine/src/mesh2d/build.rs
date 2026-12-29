@@ -12,13 +12,15 @@
 use std::collections::HashMap;
 
 use mesh_algorithms::mesh2d::quality::{self, Grades, Quality};
-use mesh_algorithms::mesh2d::{Edge, Loop, Mesh2, Options, Outline, P2, block_quads, quads};
+use mesh_algorithms::mesh2d::{
+    Edge, Loop, Mesh2, Options, Outline, P2, Refusal, block_quads, quads,
+};
 use mesh_core::geometry::Vec3;
 use mesh_core::units::Units;
 use mesh_io::handoff::{CellFaces, HandoffMesh, Patch, patches_from_names};
 use serde_json::{Value, json};
 
-use super::settings::{Cells, Plan, Quads, Sides};
+use super::settings::{BlockLayout, Cells, Plan, Quads, Sides};
 use super::{Section, invalid};
 use crate::patches::PatchRole;
 use crate::{EngineError, ErrorCode};
@@ -33,6 +35,11 @@ pub const MESH2D_BLOCK_QUADS_ALGORITHM: &str = "mesh2d_layers_centre_line_blocks
 /// places where the blocks fail.
 pub const MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM: &str =
     "mesh2d_layers_centre_line_blocks_free_quads_v1";
+/// The two of a mesh whose blocks lie between the lines of the cross
+/// field of the inside.
+pub const MESH2D_FIELD_BLOCK_QUADS_ALGORITHM: &str = "mesh2d_layers_cross_field_blocks_v1";
+pub const MESH2D_FIELD_BLOCK_AND_FREE_QUADS_ALGORITHM: &str =
+    "mesh2d_layers_cross_field_blocks_free_quads_v1";
 
 /// What the picture and the report call the free quads in a mesh of
 /// blocks.
@@ -43,12 +50,53 @@ const FREE_IN_BLOCKS: &str = "free quads where the blocks fail";
 pub fn algorithm(made: Option<&quads::Report>) -> &'static str {
     match made {
         None => MESH2D_ALGORITHM,
-        Some(made) if made.blocks.is_some() && !made.regions.is_empty() => {
-            MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM
-        }
-        Some(made) if made.blocks.is_some() => MESH2D_BLOCK_QUADS_ALGORITHM,
-        Some(_) => MESH2D_QUADS_ALGORITHM,
+        Some(made) => match (layout_of(made), made.regions.is_empty()) {
+            (Some(BlockLayout::CentreLines), true) => MESH2D_BLOCK_QUADS_ALGORITHM,
+            (Some(BlockLayout::CentreLines), false) => MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM,
+            (Some(BlockLayout::CrossField), true) => MESH2D_FIELD_BLOCK_QUADS_ALGORITHM,
+            (Some(BlockLayout::CrossField), false) => MESH2D_FIELD_BLOCK_AND_FREE_QUADS_ALGORITHM,
+            (None, _) => MESH2D_QUADS_ALGORITHM,
+        },
     }
+}
+
+/// The layout of the blocks a mesh of quads really has; none without
+/// blocks.
+pub fn layout_of(made: &quads::Report) -> Option<BlockLayout> {
+    let blocks = made.blocks.as_ref()?;
+    let field = |b: &quads::Block| b.pattern == quads::Pattern::Patch;
+    Some(if blocks.laid.iter().any(field) {
+        BlockLayout::CrossField
+    } else {
+        BlockLayout::CentreLines
+    })
+}
+
+/// A cross field that was picked and cannot be laid: the reason, and the
+/// centre lines as the way out where they give a mesh.
+fn no_field_layout(outline: &Outline, options: &Options, why: &Refusal) -> EngineError {
+    match block_quads::mesh(outline, options) {
+        Ok((_, made)) => EngineError::new(
+            ErrorCode::GenerationFailed,
+            format!(
+                "the cross field gives no block layout for this part: {why}. {}: set mesh2d.layout to \"centre_lines\" in the settings, or leave the key out",
+                if made.blocks.is_some() {
+                    "The centre lines can be laid"
+                } else {
+                    "Without it the part is meshed with free quads"
+                }
+            ),
+        ),
+        // not the layout: the part has no mesh of quads at all
+        Err(why) => refused(why),
+    }
+}
+
+fn refused(why: Refusal) -> EngineError {
+    EngineError::new(
+        ErrorCode::GenerationFailed,
+        format!("the 2D mesh was not built: {why}"),
+    )
 }
 
 /// The cells of the free quads in a mesh of blocks.
@@ -84,6 +132,17 @@ pub fn outline(section: &Section) -> Result<Outline, EngineError> {
     })
 }
 
+/// The options of the core for a plan.
+fn options(plan: &Plan) -> Options {
+    Options {
+        size: plan.size.clone(),
+        layers: plan.layers.clone(),
+        fan_above: plan.fan_above,
+        smoothing: SMOOTHING,
+        placement: mesh_algorithms::mesh2d::Placement::Frontal,
+    }
+}
+
 /// The 2D mesh of a section. A place where no valid mesh can be built is
 /// an error that names it (PL-06); a folded cell never leaves here.
 pub fn mesh(section: &Section, plan: &Plan) -> Result<(Mesh2, Quality), EngineError> {
@@ -97,19 +156,7 @@ pub fn mesh_reported(
     section: &Section,
     plan: &Plan,
 ) -> Result<(Mesh2, Quality, Option<quads::Report>), EngineError> {
-    let options = Options {
-        size: plan.size.clone(),
-        layers: plan.layers.clone(),
-        fan_above: plan.fan_above,
-        smoothing: SMOOTHING,
-        placement: mesh_algorithms::mesh2d::Placement::Frontal,
-    };
-    let refused = |r: mesh_algorithms::mesh2d::Refusal| {
-        EngineError::new(
-            ErrorCode::GenerationFailed,
-            format!("the 2D mesh was not built: {r}"),
-        )
-    };
+    let options = options(plan);
     let outline = outline(section)?;
     let (mesh, made) = match plan.cells {
         Cells::Triangles => (
@@ -117,28 +164,47 @@ pub fn mesh_reported(
             None,
         ),
         Cells::Quads => {
-            let (mesh, made) = match plan.quads {
-                Quads::Blocks => block_quads::mesh(&outline, &options),
-                Quads::Free => quads::mesh(&outline, &options),
-            }
-            .map_err(refused)?;
-            if let Some(cell) = mesh.cells.iter().find(|c| c.len() != 4) {
-                let at = cell.first().map_or([0.0, 0.0], |&v| mesh.nodes[v]);
-                return Err(EngineError::new(
-                    ErrorCode::ValidationFailed,
-                    format!(
-                        "the mesh of quads has a cell with {} corners at x {:.6}, y {:.6}; no mesh is written",
-                        cell.len(),
-                        at[0],
-                        at[1]
-                    ),
-                ));
-            }
+            let (mesh, made) = match (plan.quads, plan.layout) {
+                (Quads::Blocks, BlockLayout::CentreLines) => {
+                    block_quads::mesh(&outline, &options).map_err(refused)?
+                }
+                (Quads::Blocks, BlockLayout::CrossField) => {
+                    block_quads::mesh_from_patches(&outline, &options)
+                        .map_err(|why| no_field_layout(&outline, &options, &why))?
+                }
+                (Quads::Free, _) => quads::mesh(&outline, &options).map_err(refused)?,
+            };
             (mesh, Some(made))
         }
     };
-    quality::check(&mesh).map_err(refused)?;
-    let measured = quality::measure(&mesh);
+    if made.is_some() {
+        only_quads(&mesh)?;
+    }
+    let measured = checked(&mesh)?;
+    Ok((mesh, measured, made))
+}
+
+/// Refuses a mesh of quads with another cell in it.
+fn only_quads(mesh: &Mesh2) -> Result<(), EngineError> {
+    if let Some(cell) = mesh.cells.iter().find(|c| c.len() != 4) {
+        let at = cell.first().map_or([0.0, 0.0], |&v| mesh.nodes[v]);
+        return Err(EngineError::new(
+            ErrorCode::ValidationFailed,
+            format!(
+                "the mesh of quads has a cell with {} corners at x {:.6}, y {:.6}; no mesh is written",
+                cell.len(),
+                at[0],
+                at[1]
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The quality of a mesh that covers its section with no cell folded.
+fn checked(mesh: &Mesh2) -> Result<Quality, EngineError> {
+    quality::check(mesh).map_err(refused)?;
+    let measured = quality::measure(mesh);
     if measured.quad.folded + measured.triangle.folded > 0 {
         let at = measured
             .quad
@@ -156,7 +222,7 @@ pub fn mesh_reported(
             ),
         ));
     }
-    Ok((mesh, measured, made))
+    Ok(measured)
 }
 
 /// The 2D mesh pushed through the thickness, in the unit of the section:
@@ -400,8 +466,12 @@ pub fn report(
         && !blocks.flagged.is_empty()
     {
         notes.push(format!(
-            "{} stretches of blocks have cells with a scaled Jacobian between {} and {} (see quads.blocks.flagged); mesh2d.quads = \"free\" fills the inside with free quads instead",
+            "{} {} have cells with a scaled Jacobian between {} and {} (see quads.blocks.flagged); mesh2d.quads = \"free\" fills the inside with free quads instead",
             blocks.flagged.len(),
+            match made.and_then(layout_of) {
+                Some(BlockLayout::CrossField) => "blocks",
+                _ => "stretches of blocks",
+            },
             quality::KEPT,
             quality::GOOD
         ));
@@ -413,6 +483,7 @@ pub fn report(
                 (Some(_), false) => "blocks and free quads",
                 (None, _) => "free quads",
             },
+            "layout": layout_of(m).map(BlockLayout::name),
             "blocks": m.blocks.as_ref().map(|b| json!({
                 "count": b.blocks,
                 "stretches": {
@@ -536,6 +607,10 @@ pub struct Written {
     /// The blocks of a mesh of quads in a few numbers, when it has blocks
     /// (`blocks.json` and `blocks.svg` are among the files then).
     pub blocks: Option<Value>,
+    /// Of a proposal: which layout of the blocks is the better one and why
+    /// (`better`), and the layouts not chosen with their numbers
+    /// (`alternatives`), as in `blocks.json`.
+    pub comparison: Option<Value>,
 }
 
 /// Everything a 2D build is given beside the section.
@@ -636,6 +711,7 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
         report,
         files,
         blocks: blocks.map(|b| b.summary),
+        comparison: None,
     })
 }
 
@@ -643,7 +719,9 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
 /// section is meshed as [`generate`] meshes it, so the proposal is what
 /// that makes with the same plan, and only `blocks.json`, `blocks.svg`
 /// and the section with its names (`section.json`) are written. The
-/// report of the mesh that was tried is returned and not written. A part
+/// report of the mesh that was tried is returned and not written. The
+/// other layout of the blocks is laid in the same way and set beside the
+/// chosen one, with the better of the two named (PL-19, PL-20). A part
 /// that keeps no block has no proposal: an error says why.
 pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Written, EngineError> {
     section.check()?;
@@ -653,7 +731,7 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
     let blocks = made
         .as_ref()
         .and_then(|m| super::blocks::proposed(section, &flat, m, &report));
-    let Some(blocks) = blocks else {
+    let Some(mut blocks) = blocks else {
         let why = match made.as_ref().and_then(|m| m.backup.as_ref()) {
             Some(why) => format!("no block of this part can be kept: {why}"),
             None => "the inside is not meshed in blocks".to_owned(),
@@ -665,6 +743,7 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
             ),
         ));
     };
+    let comparison = blocks.compare(plan.layout, &other_layout(section, plan));
     let fail = crate::handoff::stream_error;
     let serial = |e: serde_json::Error| EngineError::new(ErrorCode::SerializationFailed, e);
     let json_section = serde_json::to_vec_pretty(section).map_err(serial)?;
@@ -687,7 +766,30 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
         report,
         files,
         blocks: Some(blocks.summary),
+        comparison: Some(comparison),
     })
+}
+
+/// The proposal of the layout the plan does not take, or why there is
+/// none.
+fn other_layout(section: &Section, plan: &Plan) -> Result<super::blocks::Proposed, String> {
+    let plan = Plan {
+        layout: plan.layout.other(),
+        ..plan.clone()
+    };
+    let options = options(&plan);
+    let outline = outline(section).map_err(|e| e.to_string())?;
+    let laid = match plan.layout {
+        BlockLayout::CentreLines => block_quads::mesh_from_blocks(&outline, &options),
+        BlockLayout::CrossField => block_quads::mesh_from_patches(&outline, &options),
+    };
+    let (flat, made) = laid.map_err(|why| why.to_string())?;
+    only_quads(&flat).map_err(|e| e.to_string())?;
+    let measured = checked(&flat).map_err(|e| e.to_string())?;
+    let cells = flat.cells.len() * (plan.levels.len() - 1);
+    let report = report(section, &plan, &flat, &measured, cells, Some(&made));
+    super::blocks::proposed(section, &flat, &made, &report)
+        .ok_or_else(|| "no block of it can be kept".to_owned())
 }
 
 /// A window of the mesh as a picture, for a closer look.

@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use mesh_engine::mesh2d::edit::{self, Change};
-use mesh_engine::mesh2d::settings::{Cells, Dimension, Plan, Quads, Sides};
+use mesh_engine::mesh2d::settings::{BlockLayout, Cells, Dimension, Plan, Quads, Sides};
 use mesh_engine::mesh2d::{self, Part, SECTION_FORMAT, Section, build};
 use mesh_engine::settings::{self, MeshSettings};
 use mesh_engine::{Units, step_input, surface};
@@ -380,6 +380,9 @@ fn written(p: &Prepared2d) -> MeshSettings {
     s.size.min = Some(plan.size.min);
     s.mesh2d.cells = Some(plan.cells);
     s.mesh2d.quads = matches!(plan.cells, Cells::Quads).then_some(plan.quads);
+    // the layout only where there are blocks to lay
+    s.mesh2d.layout =
+        matches!((plan.cells, plan.quads), (Cells::Quads, Quads::Blocks)).then_some(plan.layout);
     s.mesh2d.cells_per_circle = Some(plan.size.per_circle);
     s.mesh2d.cells_across_gap = Some(plan.size.across_gap);
     s.mesh2d.growth = Some(plan.size.growth);
@@ -398,6 +401,48 @@ fn written(p: &Prepared2d) -> MeshSettings {
 pub(crate) fn cells(p: &Prepared2d) -> Result<usize, Diagnostic> {
     let (flat, _) = build::mesh(&p.section, &p.plan)?;
     Ok(flat.cells.len() * (p.plan.levels.len() - 1))
+}
+
+/// The two layouts of the blocks in the answer of a plan: their numbers,
+/// the better one and how the other is picked (PL-19, PL-20, PL-22).
+fn layouts_note(plan: &Plan, summary: &Value, comparison: &Value) -> String {
+    let (this, that) = (plan.layout, plan.layout.other());
+    let other = &comparison["alternatives"][0];
+    if other["laid"] != true {
+        return format!(
+            " The blocks are laid from the {}; the {} gives no layout for this part: {}.",
+            this.words(),
+            that.words(),
+            other["why_not"].as_str().unwrap_or("no reason was given")
+        );
+    }
+    let numbers = |s: &Value| {
+        format!(
+            "{} blocks, {} cells in the section, worst cell {:.2}{}, {} irregular nodes",
+            s["blocks"],
+            s["cells"],
+            s["least_scaled_jacobian"].as_f64().unwrap_or(0.0),
+            match s["flagged_cells"].as_u64().unwrap_or(0) {
+                0 => String::new(),
+                n => format!(" ({n} below the good limit)"),
+            },
+            s["irregular_nodes"]["total"]
+        )
+    };
+    let better = if comparison["better"]["layout"] == that.name() {
+        that
+    } else {
+        this
+    };
+    format!(
+        " Two layouts were laid, both in the picture. 1, chosen, from the {}: {}. 2, the alternative, from the {}: {}. The better one is the {}: {}.",
+        this.words(),
+        numbers(summary),
+        that.words(),
+        numbers(&other["summary"]),
+        better.words(),
+        comparison["better"]["why"].as_str().unwrap_or(""),
+    )
 }
 
 /// `mesh.build` of a 2D part.
@@ -447,8 +492,18 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             ),
         };
         let irregular = &blocks["irregular_nodes"];
+        let comparison = made.comparison.unwrap_or(Value::Null);
+        let layouts = layouts_note(&p.plan, &blocks, &comparison);
+        let pick = if comparison["alternatives"][0]["laid"] == true {
+            format!(
+                " To mesh the alternative instead, set mesh2d.layout to \"{}\" in {to}/settings.json and run the same command.",
+                p.plan.layout.other().name()
+            )
+        } else {
+            String::new()
+        };
         let next = format!(
-            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the numbers in a block its cells along its two directions, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note} No mesh was written. To mesh these blocks: kofl mesh {} NEW_OUTPUT_DIR --settings {to}/settings.json. To change them first, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
+            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the numbers in a block its cells along its two directions, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note}{layouts} No mesh was written. To mesh these blocks: kofl mesh {} NEW_OUTPUT_DIR --settings {to}/settings.json.{pick} To change the blocks first, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
             blocks["blocks"].as_u64().unwrap_or(0),
             irregular["total"].as_u64().unwrap_or(0),
             irregular["fewest_possible"].as_u64().unwrap_or(0),
@@ -477,6 +532,8 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             "blocks": {
                 "file": format!("{to}/blocks.json"),
                 "summary": blocks,
+                "better": comparison["better"],
+                "alternatives": comparison["alternatives"],
             },
             "would_mesh": {
                 "cells": made.report["mesh"]["cells"],
@@ -531,11 +588,16 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             let irregular = &quads["irregular_nodes"];
             let total = irregular["total"].as_u64().unwrap_or(0);
             let fewest = irregular["fewest_possible"].as_u64().unwrap_or(0);
+            let field = quads["layout"] == BlockLayout::CrossField.name();
             if quads["method"] == "blocks and free quads" {
                 let free = &quads["free_quads"];
                 let places = free["regions"].as_array().map_or(0, Vec::len);
                 (
-                    "quads only: quad layers at the walls, blocks along the centre lines of the rest and free quads where the blocks fail, pushed through the thickness (hexahedra)",
+                    if field {
+                        "quads only: quad layers at the walls, blocks between the lines of the cross field of the rest and free quads where the blocks fail, pushed through the thickness (hexahedra)"
+                    } else {
+                        "quads only: quad layers at the walls, blocks along the centre lines of the rest and free quads where the blocks fail, pushed through the thickness (hexahedra)"
+                    },
                     format!(
                         " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg); {} free quads, {:.1} % of the area, tinted in {to}/mesh.svg: {}. At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
                         quads["blocks"]["count"].as_u64().unwrap_or(0),
@@ -552,7 +614,11 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                 )
             } else if quads["method"] == "blocks" {
                 (
-                    "quads only: quad layers at the walls and blocks along the centre lines of the rest, pushed through the thickness (hexahedra)",
+                    if field {
+                        "quads only: quad layers at the walls and blocks between the lines of the cross field of the rest, pushed through the thickness (hexahedra)"
+                    } else {
+                        "quads only: quad layers at the walls and blocks along the centre lines of the rest, pushed through the thickness (hexahedra)"
+                    },
                     format!(
                         " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg; --plan shows them before a mesh is made): at {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
                         quads["blocks"]["count"].as_u64().unwrap_or(0)
