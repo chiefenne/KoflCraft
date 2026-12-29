@@ -8,6 +8,10 @@
   An open-source polyhedral mesh generator for CFD and multi-physics simulations, written in Rust. The companion mesher of <a href="https://github.com/chiefenne/Foehncraft">Foehncraft</a>.
 </p>
 
+<p align="center">
+  New here? Take the <b><a href="docs/quickstart.md">quick start</a></b>: a mesh for a pipe junction in about 25 seconds.
+</p>
+
 <table>
   <tr>
     <td><a href="docs/applications.md#furnace-7"><img src="assets/readme/hero_furnace_tube.jpg" alt="A cut through the seven-tube furnace next to one tube: prism layers in rings around the tube, Voronoi polyhedra growing larger away from it" width="300" height="300"></a></td>
@@ -30,8 +34,8 @@ airfoil. The earlier Manifold slideshow is on the
 [tools/readme-hero](tools/readme-hero/make_heroes.py).</sub>
 
 <p align="center">
-  <b><a href="#install">Install</a></b> ·
   <b><a href="docs/quickstart.md">Quick start</a></b> ·
+  <b><a href="#install">Install</a></b> ·
   <b><a href="docs/gallery.md">Example gallery</a></b> ·
   <b><a href="docs/recipes.md">Recipes</a></b> ·
   <b><a href="docs/applications.md">Application gallery</a></b> ·
