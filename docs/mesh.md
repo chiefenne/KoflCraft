@@ -1375,8 +1375,10 @@ layout that was meshed only; the comparison is made by `--plan`.
 wall layers and the same check of every cell (PL-19):
 
 - **`centre_lines`**: along the centre lines between the walls. It is what
-  every mesh gets unless you pick, so a mesh never changes its layout by
-  itself, for example between the levels of a grid study.
+  every mesh gets unless you pick, so a mesh does not change its layout by
+  itself, for example between the levels of a grid study. The one exception
+  is a part whose centre lines give no block at all, such as a disc: it gets
+  the blocks of the cross field, and the report says so.
 - **`cross_field`**: between the lines of a cross field, the smooth field
   of directions that follows the walls. It has fewer blocks on most parts.
 
@@ -1414,8 +1416,10 @@ picked, such a part is refused with that reason, and nothing is written.
 A section without a corner (a disc, an ellipse, a slot with two round ends,
 a rounded square) is an O-grid with the cross field, without free quads,
 where the centre lines leave free quads at the rounded ends. On a disc the
-centre lines give no block at all: `--plan` is refused there and names the
-key to set ([recipe 342](recipes/2d.md#blocks-in-round-sections)).
+centre lines give no block at all, so it gets the O-grid without the key;
+the others need it ([recipe 342](recipes/2d.md#blocks-in-round-sections)).
+`settings.json` holds the layout that was laid. With `centre_lines` picked
+such a part keeps its free quads, and `--plan` is refused.
 
 `blocks.json` (`"format": "koflcraft.section-blocks"`, version 1; lengths
 in the unit of the part, x and y in the plane of the section):

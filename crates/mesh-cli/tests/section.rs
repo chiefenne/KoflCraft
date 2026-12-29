@@ -909,3 +909,74 @@ fn the_blocks_are_shown_before_a_mesh_is_made() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Keep: `kofl mesh` on a disc needs no layout (the maintainer's choice,
+/// 2026-12-29): the plan shows the O-grid of the cross field and says that
+/// the centre lines give none, `settings.json` holds the layout that was
+/// laid, and with it the mesh has the blocks of the plan; the mesh without
+/// a plan says why its layout is not the usual one. The engine tests do not
+/// write `settings.json`: with the default in it the mesh of a plan would
+/// be free quads. The section, with the numbers of the last digit, is the
+/// same in every run: read in the order of a hash map it was not, and the
+/// mesh of a plan differed from the plan in the tenth digit.
+#[test]
+fn a_disc_is_meshed_in_blocks_without_a_setting() {
+    let dir = fresh("disc");
+    let n = 48;
+    let at = |k: usize, z: f64| {
+        let a = std::f64::consts::TAU * (k % n) as f64 / n as f64;
+        [10.0 * a.cos(), 10.0 * a.sin(), z]
+    };
+    let mut stl = "solid part\n".to_owned();
+    let mut facet = |t: [[f64; 3]; 3]| {
+        stl += "facet normal 0 0 0\nouter loop\n";
+        for v in t {
+            stl += &format!("vertex {} {} {}\n", v[0], v[1], v[2]);
+        }
+        stl += "endloop\nendfacet\n";
+    };
+    for k in 0..n {
+        let (a, b, c, d) = (at(k, 0.0), at(k + 1, 0.0), at(k + 1, 1.0), at(k, 1.0));
+        facet([a, b, c]);
+        facet([a, c, d]);
+        facet([[0.0, 0.0, 0.0], b, a]);
+        facet([[0.0, 0.0, 1.0], d, c]);
+    }
+    stl += "endsolid part\n";
+    std::fs::write(dir.join("disc.stl"), stl).unwrap();
+
+    let coarse = ["--cells", "quads", "--level", "coarse"];
+    let run = |args: &[&str]| {
+        let (ok, answer) = kofl(&dir, args);
+        assert!(ok, "{answer}");
+        answer
+    };
+    let plan = run(&[&["mesh", "disc.stl", "plan"], &coarse[..], &["--plan"]].concat());
+    let next = plan["next"].as_str().unwrap();
+    assert!(
+        next.contains("laid from the cross field; the centre lines give no layout for this part"),
+        "{next}"
+    );
+    assert_eq!(plan["blocks"]["summary"]["blocks"], 5);
+    let layout = |of: &str| read(dir.join(of))["mesh2d"]["layout"].clone();
+    assert_eq!(layout("plan/settings.json"), "cross_field");
+
+    let of_plan = run(&[
+        "mesh",
+        "disc.stl",
+        "of-plan",
+        "--settings",
+        "plan/settings.json",
+    ]);
+    let at_once = run(&[&["mesh", "disc.stl", "at-once"], &coarse[..]].concat());
+    assert_eq!(layout("at-once/settings.json"), "cross_field");
+    let section = |of: &str| std::fs::read(dir.join(of).join("section.json")).unwrap();
+    for of in ["of-plan", "at-once"] {
+        assert!(section(of) == section("plan"), "{of}: another section");
+    }
+    assert_eq!(of_plan["blocks"]["summary"], plan["blocks"]["summary"]);
+    assert_eq!(at_once["blocks"]["summary"], plan["blocks"]["summary"]);
+    let says = "The centre lines, taken unless mesh2d.layout says otherwise, give no block";
+    assert!(at_once["next"].as_str().unwrap().contains(says));
+    assert!(!of_plan["next"].as_str().unwrap().contains(says));
+}

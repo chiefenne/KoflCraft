@@ -54,8 +54,10 @@ pub enum Quads {
 }
 
 /// `mesh2d.layout`: the lines the blocks of the inside are laid along
-/// (PL-19, PL-22). Left out it is the centre lines (maintainer card,
-/// 2026-12-29), so a mesh changes its layout only when somebody picks it.
+/// (PL-19, PL-22). Left out it is the centre lines, and the cross field
+/// only for a part whose centre lines give no block at all (maintainer
+/// cards, 2026-12-29): a mesh with blocks changes its layout only when
+/// somebody picks it.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockLayout {
@@ -101,8 +103,8 @@ pub struct Mesh2dSettings {
     /// With `cells: quads`: `blocks` (the default) or `free`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quads: Option<Quads>,
-    /// With `quads: blocks`: `centre_lines` (the default) or
-    /// `cross_field`.
+    /// With `quads: blocks`: `centre_lines` or `cross_field`. Left out:
+    /// `centre_lines`, and `cross_field` where those give no block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<BlockLayout>,
     /// The layers of single boundaries, by name; they replace `layers`
@@ -246,8 +248,9 @@ pub struct Plan {
     pub cells: Cells,
     /// How the inside is made when the cells are quads only.
     pub quads: Quads,
-    /// The layout of the blocks, when the inside is made of blocks.
-    pub layout: BlockLayout,
+    /// The layout of the blocks that was picked, when the inside is made
+    /// of blocks; none leaves it to the default.
+    pub layout: Option<BlockLayout>,
     pub size: SizeOptions,
     /// The layers of each boundary of the section.
     pub layers: Vec<Option<LayerSpec>>,
@@ -744,8 +747,10 @@ pub fn plan(
     );
     let cells = m.cells.unwrap_or_default();
     let quads = m.quads.unwrap_or_default();
-    let layout = m.layout.unwrap_or_default();
-    if layout != BlockLayout::default() && (cells, quads) != (Cells::Quads, Quads::Blocks) {
+    if let Some(layout) = m.layout
+        && layout != BlockLayout::default()
+        && (cells, quads) != (Cells::Quads, Quads::Blocks)
+    {
         notes.push(format!(
             "mesh2d.layout = \"{}\" was not used: it picks the layout of the blocks, and this mesh has no blocks (it takes mesh2d.cells = \"quads\" and mesh2d.quads = \"blocks\")",
             layout.name()
@@ -755,7 +760,7 @@ pub fn plan(
         level,
         cells,
         quads,
-        layout,
+        layout: m.layout,
         size,
         layers,
         fan_above: fan_above.to_radians(),

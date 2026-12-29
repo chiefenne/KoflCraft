@@ -1304,9 +1304,9 @@ fn the_other_layout_of_the_blocks_is_listed_and_can_be_picked() {
         None,
     )
     .unwrap();
-    assert_eq!(left_out.layout, BlockLayout::CentreLines);
-    assert_eq!(with("centre_lines").layout, BlockLayout::CentreLines);
-    assert_eq!(with("cross_field").layout, BlockLayout::CrossField);
+    assert_eq!(left_out.layout, None);
+    assert_eq!(with("centre_lines").layout, Some(BlockLayout::CentreLines));
+    assert_eq!(with("cross_field").layout, Some(BlockLayout::CrossField));
 
     let centre = build::propose(&section, &left_out, &out(&directory, "centre")).unwrap();
     let field = build::propose(&section, &with("cross_field"), &out(&directory, "field")).unwrap();
@@ -1463,14 +1463,16 @@ fn a_part_without_a_cross_field_layout_says_so_and_keeps_its_blocks() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Keep: a disc, whose centre lines give no block, is not left without
-/// a way to blocks: the plan is refused and names the key that lays them,
-/// and with the key set the disc is an O-grid of five blocks without free
-/// quads. Without the hint the engineer is told to take free quads for a
-/// part that has a better mesh. The other parts have blocks from the
-/// centre lines or from neither layout.
+/// Keep: a disc, whose centre lines give no block, gets the O-grid of its
+/// cross field without a setting (the maintainer's choice, 2026-12-29):
+/// five blocks, no free quads, the very mesh of the picked cross field,
+/// and a note that says why the layout is not the usual one. A layout that
+/// was picked is kept: the centre lines leave free quads, and their plan
+/// is refused with the way out. The other parts have blocks from the
+/// centre lines or from neither layout, so none sees the change of layout,
+/// nor a fallback that overrules the engineer.
 #[test]
-fn a_disc_is_sent_to_the_cross_field_for_its_blocks() {
+fn a_disc_gets_the_blocks_of_the_cross_field_by_itself() {
     let dir = std::env::temp_dir().join(format!("kofl-2d-disc-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -1481,22 +1483,49 @@ fn a_disc_is_sent_to_the_cross_field_for_its_blocks() {
         .collect();
     let (points, triangles) = pushed(&disc, &AXES, [0.0; 3], 0.2, 1.0);
     let section = section_of(&stl(&points, &triangles), Units::Metres);
+    let with = |more: &str| {
+        let s = settings(&format!(
+            r#"{{"size": {{"level": "coarse"}}, "mesh2d": {{"cells": "quads"{more}}}}}"#
+        ));
+        plan(&section, &s, None).unwrap()
+    };
+    let (left_out, centre, field) = (
+        with(""),
+        with(r#", "layout": "centre_lines""#),
+        with(r#", "layout": "cross_field""#),
+    );
+    let notes = |r: &serde_json::Value| r["notes"].to_string();
+    let says = "the centre lines give no block for this part";
 
-    let quads = settings(r#"{"mesh2d": {"cells": "quads"}}"#);
-    let p = plan(&section, &quads, None).unwrap();
-    let Err(e) = build::propose(&section, &p, &out(&directory, "plan")) else {
+    let shown = build::propose(&section, &left_out, &out(&directory, "plan")).unwrap();
+    let blocks = shown.blocks.unwrap();
+    assert_eq!(shown.layout, Some(BlockLayout::CrossField));
+    assert_eq!(blocks["layout"], "cross_field");
+    assert_eq!(blocks["blocks"], 5);
+    assert_eq!(blocks["free_quads"]["places"], 0);
+    let compared = shown.comparison.unwrap();
+    assert_eq!(compared["better"]["layout"], "cross_field");
+    assert_eq!(compared["alternatives"][0]["layout"], "centre_lines");
+    assert_eq!(compared["alternatives"][0]["laid"], false);
+
+    let meshed = build::generate(&section, &left_out, &out(&directory, "mesh")).unwrap();
+    assert_eq!(meshed.layout, Some(BlockLayout::CrossField));
+    assert_eq!(meshed.blocks.unwrap(), blocks);
+    assert_eq!(meshed.report["quads"]["layout"], "cross_field");
+    assert!(notes(&meshed.report).contains(says), "{}", meshed.report);
+    let picked = build::generate(&section, &field, &out(&directory, "field")).unwrap();
+    assert_eq!(picked.report["quality"], meshed.report["quality"]);
+    assert!(!notes(&picked.report).contains(says));
+
+    let kept = build::generate(&section, &centre, &out(&directory, "centre")).unwrap();
+    assert_eq!(kept.layout, None);
+    assert_eq!(kept.report["quads"]["method"], "free quads");
+    let Err(e) = build::propose(&section, &centre, &out(&directory, "none")) else {
         panic!("a proposal without blocks");
     };
     let e = e.to_string();
-    assert!(e.contains("set mesh2d.layout to \"cross_field\""), "{e}");
-    assert!(!dir.join("plan").exists());
-
-    let picked = settings(r#"{"mesh2d": {"cells": "quads", "layout": "cross_field"}}"#);
-    let p = plan(&section, &picked, None).unwrap();
-    let made = build::propose(&section, &p, &out(&directory, "field")).unwrap();
-    let blocks = made.blocks.unwrap();
-    assert_eq!(blocks["blocks"], 5);
-    assert_eq!(blocks["free_quads"]["places"], 0);
+    assert!(e.contains("leave mesh2d.layout out"), "{e}");
+    assert!(!dir.join("none").exists());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
