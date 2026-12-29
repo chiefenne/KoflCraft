@@ -1845,3 +1845,109 @@ name the better one.
   for the centre lines.
 - The crescents of the plate, the sheared cells of the airfoil, the
   cells coarser than asked and the wing, as in part 3f.
+
+## Step 2, part 3h: an edge has a node where a line of the field crosses it
+
+Requirements section 4h, PL-19 (second part), ALG-16. Part 3g left
+grid lines that lean: the nodes of an edge of the patches were spread
+along the whole edge by the sizes asked, each edge by itself, so the
+nodes on the two sides of a patch did not face each other. This part changes
+where the nodes of an edge lie, and nothing else: the counts, the
+patches, the join to the wall layers and the checks are those of
+parts 3f and 3g. No command changes.
+
+### Method
+
+The counts of part 3f come from the strips of all lines traced to the
+wall: an edge of the patches is made of the pieces between the lines
+that cross it, and each piece has the whole number of cells of its
+strip. In the quantization of Campen, Bommes and Kobbelt (2015) that
+is the whole length of an arc of the T-mesh, and the ends of an arc
+are points of the grid. Part 3g kept the counts and gave the ends up.
+
+Now an edge has a **node where a line of the field crosses it**
+between two strips that have cells: each piece takes its own length of
+the edge, and inside a piece the nodes cut it into parts that ask for
+the same number of cells, as before along the whole edge. A piece
+whose strip has no cell gives its length to the others. The two sides
+of a patch are crossed by the same lines, so their nodes face each
+other there.
+
+On a wall the points that must have a node (part 3g) are met after
+that: the node nearest to such a point is moved onto it, and the nodes
+between two that were moved keep their shares of the way between them
+(`at_shares`). Before, the cells of the edge were dealt out to the
+pieces between such points.
+
+### Measured against the spacing along the whole edge (ALG-16)
+
+The classical choice is the one of part 3g: the nodes of an edge by
+the sizes asked along it, as a block mesher spaces an edge. Six
+variants were run on the whole meshes of the five outlines that have
+a layout (`--example mesh2d_block_quads`, the cell size as the
+outlines ask; worst cell, mean, cells between the limits 0.2 and 0.4):
+
+| Outline | part 3g: along the whole edge | **kept: a node at each line** | one spacing for a whole strip | evened with the pieces across, weight 0.5 |
+|---|---|---|---|---|
+| channel | 0.676, 0.964, 0 | **0.648, 0.978, 0** | 0.604, 0.983, 0 | 0.647, 0.978, 0 |
+| cylinder in a duct | 0.801, 0.993, 0 | **0.802, 0.993, 0** | 0.819, 0.992, 0 | 0.811, 0.993, 0 |
+| backward step | 0.557, 0.975, 0 | **0.563, 0.977, 0** | 0.663, 0.991, 0 | 0.619, 0.988, 0 |
+| airfoil | 0.317, 0.869, 5 | **0.309, 0.875, 5** | 0.211, 0.985, 3 | 0.211, 0.962, 3 |
+| plate with holes | 0.325, 0.949, 53 | **0.533, 0.963, 0** | 0.271, 0.942, 212 | 0.514, 0.955, 0 |
+
+- **Kept.** The plate has no cell below 0.4 left (53 before) and its
+  worst cell rises from 0.33 to 0.53; the centre lines have 0.63
+  there. Every mean rises or stays. The worst cells of the channel
+  and the airfoil fall by 0.03 and 0.01: the smoothing of the airfoil
+  does not converge in its 300 steps, and its worst cell moved by as
+  much between two runs that differ in the last digit of a share. At
+  the five other cell sizes (0.5 to 3 times) all 30 meshes are valid
+  with every patch kept and no free quads: channel 0.58 to 0.68,
+  cylinder 0.77 to 0.84, step 0.51 to 0.68, airfoil 0.26 to 0.35 with
+  3 to 26 cells between the limits, plate 0.53 to 0.54 with none.
+- **One spacing for a whole strip** (the mean of what its pieces ask,
+  so that the lines of the grid cross a strip at the same shares on
+  every one of its sides) makes the lines across the leg of the
+  channel straight, and it gives the best means: the airfoil 0.99 against
+  0.88. It was not kept: a strip is long, and its pieces lie at
+  places that ask for different gradings, which one spacing cannot
+  follow. The plate has 212 cells below 0.4, and three cells behind
+  the trailing edge of the airfoil fall to 0.21 at every cell size.
+- **Evened with the pieces across** (each piece takes its own shares
+  and, with a weight, those of the pieces on the far sides of its two
+  faces, until that settles): weight 0.5 keeps the plate (no cell
+  below 0.4) and lifts the step and the mean of the airfoil, but the
+  three cells of the airfoil fall to 0.21 again. With weights of 2, 8
+  and 32 the plate has 65, 186 and 206 cells below 0.4. Not kept as
+  long as the three cells are not understood.
+- **Thin strips are not the cause.** With one spacing for a strip and
+  the cells of a piece held within 1, 1.5 and 3 times the even cell
+  of its edge, the plate stays at 184 to 265 cells below 0.4 and the
+  worst cell of the channel is 0.53, 0.57 and 0.60: the wider the
+  bound, the better.
+
+Before the join, on the loops (`--example mesh2d_patch_grid`, worst
+cell after smoothing, cells below 0.4, mean; in brackets part 3g):
+channel 0.65, 0, 0.96 (0.64, 0, 0.92); cylinder 0.84, 0, 0.99 (the
+same); step 0.63, 0, 0.97 (0.62, 0, 0.96); airfoil 0.36, 2, 0.83
+(0.37, 2, 0.82); plate 0.56, 0, 0.92 (0.31, 18, 0.86).
+
+Outcome: the node at each line is far better than the classical
+spacing on the plate and within 0.03 of it elsewhere, with a better
+mean on every part, and it is kept. By the worst cell the centre lines still win on the
+airfoil, the plate and the wing, the patches on the channel.
+
+### What part 3h leaves open
+
+- **Lines that lean between two lines of the field**: where the two
+  sides of a patch ask for different gradings and no line of the field
+  crosses them. The long leg of the channel is such a place (its two
+  walls are one piece each, and the lines across it still lean), the
+  airfoil another (mean 0.88). Evening the shares with the pieces
+  across is the way; first the three cells behind the trailing edge
+  that fall to 0.21 with any evening have to be understood.
+- **A strip without a cell that stays without one** is on none of
+  the test parts (every thin strip there is an edge by itself and
+  gets a cell), so the step over such a piece has not run.
+- The pick, a patch that fails, the time of the field and the wing,
+  as in part 3g.

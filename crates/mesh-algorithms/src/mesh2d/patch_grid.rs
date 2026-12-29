@@ -24,11 +24,15 @@
 //! one cell.
 //!
 //! Each patch is then a grid of its counts, one block of the grid
-//! ([`Grid::blocks`]): the nodes on an edge cut it
-//! into pieces that each ask for the same number of cells (closer
-//! together where the cells asked for are small), the nodes inside are
-//! laid by transfinite interpolation (Gordon & Hall 1973), and the free
-//! nodes are smoothed by the caller ([`Grid::smooth`]).
+//! ([`Grid::blocks`]). An edge has a node where a line of the field
+//! crosses it between two strips that have cells (part 3h): the two
+//! sides of a patch then have their nodes at the same lines of the
+//! field, and the lines of the grid follow the field there.
+//! Between two such nodes the nodes cut the piece into parts that each
+//! ask for the same number of cells (closer together where the cells
+//! asked for are small). The nodes inside are laid by transfinite
+//! interpolation (Gordon & Hall 1973), and the free nodes are smoothed
+//! by the caller ([`Grid::smooth`]).
 //!
 //! The field is laid on a copy of the walls: tight roundings are corners
 //! there, and the walls are sampled anew ([`super::field::of`]). With
@@ -39,9 +43,10 @@
 //! nodes, and a line that ends on a wall is bent to its new end over
 //! its last edge. Where the wall layers need a node (a corner the field
 //! has none at, the two ends of the top of a fan), an edge has a node:
-//! the cells of the edge are dealt out to its pieces between such
-//! points, a cell at least to each, by what the pieces ask for. An edge
-//! with fewer cells than pieces gets more through its strips.
+//! the node nearest to such a point is moved onto it, and the nodes
+//! between two that were moved keep their shares of the way between
+//! them. An edge with fewer cells than such points and one gets more
+//! through its strips.
 
 use std::collections::HashMap;
 
@@ -126,18 +131,24 @@ fn asks(points: &[P2], cell: &dyn Fn(P2) -> f64) -> f64 {
         .sum()
 }
 
-/// The points that cut a path into `n` pieces that each ask for the same
-/// number of cells: where the cells asked for are small the points lie
-/// closer together.
-fn spread(points: &[P2], n: usize, cell: &dyn Fn(P2) -> f64) -> Vec<P2> {
+/// Where a path is cut into `n` pieces that each ask for the same
+/// number of cells, as shares of its length: closer together where the
+/// cells asked for are small.
+fn shares(points: &[P2], n: usize, cell: &dyn Fn(P2) -> f64) -> Vec<f64> {
     let pieces: Vec<f64> = points.windows(2).map(|w| asks(w, cell)).collect();
+    let lengths: Vec<f64> = points.windows(2).map(|w| dist(w[0], w[1])).collect();
     let total: f64 = pieces.iter().sum();
+    let whole: f64 = lengths.iter().sum();
+    if pieces.is_empty() || whole <= 0.0 {
+        return (1..n).map(|i| i as f64 / n as f64).collect();
+    }
     let mut out = Vec::with_capacity(n.saturating_sub(1));
-    let (mut k, mut before) = (0, 0.0);
+    let (mut k, mut before, mut way) = (0, 0.0, 0.0);
     for i in 1..n {
         let want = total * i as f64 / n as f64;
         while k + 1 < pieces.len() && before + pieces[k] < want {
             before += pieces[k];
+            way += lengths[k];
             k += 1;
         }
         let t = if pieces[k] > 0.0 {
@@ -145,54 +156,79 @@ fn spread(points: &[P2], n: usize, cell: &dyn Fn(P2) -> f64) -> Vec<P2> {
         } else {
             0.0
         };
-        out.push(add(points[k], scale(sub(points[k + 1], points[k]), t)));
+        out.push((way + t * lengths[k]) / whole);
     }
     out
 }
 
-/// The points that cut a path into `n` cells with a point at each of
-/// `stations` (points of the path, in its order): the cells are dealt
-/// out to the pieces between the stations, one at least to each and the
-/// next always to the piece whose cells are the longest for what they
-/// ask.
-fn spread_through(
-    points: &[P2],
-    n: usize,
-    cell: &dyn Fn(P2) -> f64,
-    stations: &[P2],
-) -> Result<Vec<P2>, String> {
-    if stations.is_empty() {
-        return Ok(spread(points, n, cell));
+/// The points of a path at these shares of its length. Where the path
+/// has `stations` (points of it that must be among them, in its order),
+/// the point nearest to each station is moved onto it, and the points
+/// between two that were moved keep their places between the two.
+fn at_shares(points: &[P2], shares: &[f64], stations: &[P2]) -> Result<Vec<P2>, String> {
+    let mut way = vec![0.0];
+    for w in points.windows(2) {
+        way.push(way[way.len() - 1] + dist(w[0], w[1]));
     }
-    let mut cuts = vec![0];
-    for station in stations {
-        let from = cuts[cuts.len() - 1] + 1;
-        let at = (from..points.len().saturating_sub(1))
-            .find(|&i| points[i] == *station)
-            .ok_or("a point that must have a node is not on its edge")?;
-        cuts.push(at);
-    }
-    cuts.push(points.len() - 1);
-    let pieces: Vec<&[P2]> = cuts.windows(2).map(|w| &points[w[0]..=w[1]]).collect();
-    if n < pieces.len() {
-        return Err("an edge on a wall has fewer cells than points that must have a node".into());
-    }
-    let asked: Vec<f64> = pieces.iter().map(|piece| asks(piece, cell)).collect();
-    let mut cells = vec![1usize; pieces.len()];
-    for _ in pieces.len()..n {
-        let most = (0..pieces.len())
-            .max_by(|&a, &b| (asked[a] / cells[a] as f64).total_cmp(&(asked[b] / cells[b] as f64)))
-            .unwrap_or(0);
-        cells[most] += 1;
-    }
-    let mut out = Vec::with_capacity(n.saturating_sub(1));
-    for (k, piece) in pieces.iter().enumerate() {
-        if k > 0 {
-            out.push(piece[0]);
+    let whole = way[way.len() - 1];
+    let mut at: Vec<f64> = shares.iter().map(|t| t * whole).collect();
+    if !stations.is_empty() {
+        if at.len() < stations.len() {
+            return Err(
+                "an edge on a wall has fewer cells than points that must have a node".into(),
+            );
         }
-        out.extend(spread(piece, cells[k], cell));
+        // the node for each station, and how far along the path it is
+        let mut fixed: Vec<(usize, f64)> = Vec::with_capacity(stations.len() + 1);
+        let (mut from_point, mut from_node) = (1, 0);
+        for (k, station) in stations.iter().enumerate() {
+            let i = (from_point..points.len().saturating_sub(1))
+                .find(|&i| points[i] == *station)
+                .ok_or("a point that must have a node is not on its edge")?;
+            from_point = i + 1;
+            // the stations after it need a node each
+            let last = at.len() - (stations.len() - k);
+            let j = (from_node..=last)
+                .min_by(|&a, &b| (at[a] - way[i]).abs().total_cmp(&(at[b] - way[i]).abs()))
+                .ok_or("a point that must have a node has no node")?;
+            from_node = j + 1;
+            fixed.push((j, way[i]));
+        }
+        fixed.push((at.len(), whole));
+        let old = at.clone();
+        // the node before, where it was and where it is
+        let (mut first, mut was, mut is) = (0, 0.0, 0.0);
+        for &(j, to) in &fixed {
+            let was_to = old.get(j).copied().unwrap_or(whole);
+            for i in first..j {
+                at[i] = if was_to > was {
+                    is + (old[i] - was) * (to - is) / (was_to - was)
+                } else {
+                    is + (to - is) * (i - first + 1) as f64 / (j - first + 1) as f64
+                };
+            }
+            if let Some(node) = at.get_mut(j) {
+                *node = to;
+            }
+            (first, was, is) = (j + 1, was_to, to);
+        }
     }
-    Ok(out)
+    let mut k = 0;
+    Ok(at
+        .iter()
+        .map(|&s| {
+            while k + 2 < way.len() && way[k + 1] < s {
+                k += 1;
+            }
+            let piece = way[k + 1] - way[k];
+            let t = if piece > 0.0 {
+                ((s - way[k]) / piece).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            add(points[k], scale(sub(points[k + 1], points[k]), t))
+        })
+        .collect())
 }
 
 /// The patches moved from the walls of the field onto the loops of the
@@ -535,7 +571,54 @@ fn laid(
         }
     };
 
-    let grid = grid(&coarse, &counts, cell, &stations)?;
+    // The nodes of each edge of the patches, as shares of its length: a
+    // node where a line of the field crosses it between two strips that
+    // have cells, and in each piece the nodes its sizes ask for. The
+    // edges on the two sides of a patch then have their nodes at the same
+    // lines of the field, and the lines of the grid follow the field.
+    let mut spacing: Vec<Vec<f64>> = Vec::with_capacity(coarse.edges.len());
+    for (e, inside) in within.iter().enumerate() {
+        let edge = &coarse.edges[e];
+        // how far along the edge a piece starts
+        let start = |f: usize| -> f64 {
+            let from = fine.edges[f].span[0];
+            match edge.on {
+                On::Line(_) => from - edge.span[0],
+                On::Wall(k) => {
+                    let ahead = (from - edge.span[0]).rem_euclid(laps[k]);
+                    if ahead > laps[k] - tol { 0.0 } else { ahead }
+                }
+            }
+        };
+        let mut ordered = inside.clone();
+        ordered.sort_by(|&a, &b| start(a).total_cmp(&start(b)));
+        let mut widths: Vec<f64> = Vec::with_capacity(counts[e]);
+        for f in ordered {
+            let n = cells[&find(&mut strip, f)];
+            if n == 0 {
+                continue;
+            }
+            let piece = &fine.edges[f].points;
+            let mut cuts = vec![0.0];
+            cuts.extend(shares(piece, n, cell));
+            cuts.push(1.0);
+            let long = length(piece);
+            widths.extend(cuts.windows(2).map(|w| long * (w[1] - w[0])));
+        }
+        let whole: f64 = widths.iter().sum();
+        let mut way = 0.0;
+        spacing.push(
+            widths[..widths.len().saturating_sub(1)]
+                .iter()
+                .map(|w| {
+                    way += w;
+                    if whole > 0.0 { way / whole } else { 0.0 }
+                })
+                .collect(),
+        );
+    }
+
+    let grid = grid(&coarse, &counts, &stations, &spacing)?;
     Ok(Laid {
         counts,
         strips: cells.len(),
@@ -554,8 +637,8 @@ fn laid(
 fn grid(
     found: &Patches,
     counts: &[usize],
-    cell: &dyn Fn(P2) -> f64,
     stations: &[Vec<P2>],
+    spacing: &[Vec<f64>],
 ) -> Result<Grid, String> {
     let mut nodes: Vec<P2> = Vec::new();
     let mut of_node: Vec<usize> = vec![usize::MAX; found.nodes.len()];
@@ -572,7 +655,10 @@ fn grid(
             if matches!(edge.on, On::Wall(_)) != on_wall {
                 continue;
             }
-            for at in spread_through(&edge.points, counts[e], cell, &stations[e])? {
+            if spacing[e].len() + 1 != counts[e] {
+                return Err("an edge of the patches has not a node for each of its cells".into());
+            }
+            for at in at_shares(&edge.points, &spacing[e], &stations[e])? {
                 along[e].push(nodes.len());
                 nodes.push(at);
             }
