@@ -732,14 +732,19 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
         .as_ref()
         .and_then(|m| super::blocks::proposed(section, &flat, m, &report));
     let Some(mut blocks) = blocks else {
-        let why = match made.as_ref().and_then(|m| m.backup.as_ref()) {
+        let failed = made.as_ref().and_then(|m| m.backup.as_ref());
+        let why = match failed {
             Some(why) => format!("no block of this part can be kept: {why}"),
             None => "the inside is not meshed in blocks".to_owned(),
         };
         return Err(EngineError::new(
             ErrorCode::GenerationFailed,
-            // the way out is the other layout where it has blocks
-            if plan.layout == BlockLayout::CentreLines && other_layout(section, plan).is_ok() {
+            // blocks were asked for and failed: the way out is the other
+            // layout where it has some
+            if failed.is_some()
+                && plan.layout == BlockLayout::CentreLines
+                && other_layout(section, plan).is_ok()
+            {
                 "the centre lines give no blocks for this part, the cross field does: set mesh2d.layout to \"cross_field\" in the settings".to_owned()
             } else {
                 format!(
