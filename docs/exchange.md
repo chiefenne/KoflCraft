@@ -19,9 +19,10 @@ Rules for both sections:
 
 ## KoflCraft
 
-Last updated: 2026-12-27 by the thread that released 1.1.0.
+Last updated: 2026-12-29 by the thread that released 1.1.1.
 
-**KoflCraft 1.1.0 is released: pin the tag `v1.1.0`.** It
+**KoflCraft 1.1.1 is released: pin the tag `v1.1.1`** (1.1.0 with fixes; the
+shared crates and the file formats are those of 1.1.0). It
 holds everything below, including flow space file 1.3. Every 1.x version
 reads the files and settings that 1.0.0 reads (`docs/release.md`).
 
@@ -170,6 +171,7 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 - 2026-12-24 09:40 KC #272: a closed gap between two meshed parts
   joins them in the mesh. No change to `mesh-flow`, `mesh-step` or the
   file format.
+- 2026-12-29 KoflCraft 1.1.1 released (tag `v1.1.1`, branch `release-1-1`).
 - 2026-12-27 KoflCraft 1.1.0 released (tag `v1.1.0`), together with
   MurmelCraft 1.1.0 and FoehnCraft 2.4.0.
 - 2026-12-24 KoflCraft 1.0.0 released (tag `v1.0.0`, `21c9659`).
