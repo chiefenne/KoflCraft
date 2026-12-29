@@ -596,7 +596,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             )
         };
         let next = format!(
-            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the text in a block its number and its cells along the text and across, the blue numbers the corners, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note}{layouts} No mesh was written. To mesh these blocks: {command}.{pick} To set the cells of a block by hand: kofl section set-blocks {to}/blocks.json NEW_PLAN_DIR --cells NUMBER=ALONGxACROSS (12=20x8 gives block 12 20 cells along its text in the picture and 8 across); to move a corner: --move NUMBER=X,Y (17=2,-1 moves corner 17 by 2 in x and -1 in y; the picture has a ruler). To change all blocks, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
+            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the text in a block its number and its cells along the text and across, the blue numbers the corners, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note}{layouts} No mesh was written. To mesh these blocks: {command}.{pick} To set the cells of a block by hand: kofl section set-blocks {to}/blocks.json NEW_PLAN_DIR --cells NUMBER=ALONGxACROSS (12=20x8 gives block 12 20 cells along its text in the picture and 8 across); to move a corner: --move NUMBER=X,Y (17=2,-1 moves corner 17 by 2 in x and -1 in y; the picture has a ruler); to cut a block in two: --split NUMBER=across, or along its text (--split-row through the whole row); to give its place to free quads: --delete NUMBER. To change all blocks, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
             blocks["blocks"].as_u64().unwrap_or(0),
             irregular["total"].as_u64().unwrap_or(0),
             irregular["fewest_possible"].as_u64().unwrap_or(0),
@@ -948,6 +948,27 @@ pub enum BlockChange {
     Cells { block: usize, cells: [usize; 2] },
     /// Move a corner by a distance in x and y.
     Move { corner: usize, by: [f64; 2] },
+    /// Cut a block in two, across the text of the block in the picture or
+    /// along it, at a share of its length (the middle when absent); with
+    /// `row` through all blocks of the row.
+    Split {
+        block: usize,
+        line: SplitLine,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        at: Option<f64>,
+        #[serde(default)]
+        row: bool,
+    },
+    /// Take a block out: free quads in its place.
+    Delete { block: usize },
+}
+
+/// How the new line of a split runs against the text of the block.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SplitLine {
+    Across,
+    Along,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -981,7 +1002,7 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
     if i.changes.is_empty() {
         return Err(Diagnostic::new(
             "invalid_arguments",
-            "no change was given; --cells NUMBER=ALONGxACROSS sets the cells of a block, --move NUMBER=X,Y moves a corner",
+            "no change was given; --cells NUMBER=ALONGxACROSS sets the cells of a block, --move NUMBER=X,Y moves a corner, --split NUMBER=across cuts a block in two (--split-row its whole row), --delete NUMBER takes one out",
         ));
     }
     let build: BuildInput = decode(json!({
@@ -1000,10 +1021,23 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         })
     };
     let (mut changes, mut moves) = (Vec::new(), Vec::new());
+    let (mut splits, mut deleted) = (Vec::new(), Vec::new());
     for change in &i.changes {
         match *change {
             BlockChange::Cells { block, cells } => changes.push((from_1(block)?, cells)),
             BlockChange::Move { corner, by } => moves.push((from_1(corner)?, by)),
+            BlockChange::Split {
+                block,
+                line,
+                at,
+                row,
+            } => splits.push(build::Split {
+                block: from_1(block)?,
+                direction: usize::from(line == SplitLine::Along),
+                share: at.unwrap_or(0.5),
+                row,
+            }),
+            BlockChange::Delete { block } => deleted.push(from_1(block)?),
         }
     }
     let seen: Vec<[f64; 2]> = p
@@ -1019,6 +1053,18 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
     let before = cells(&p);
     let mut notes = build::move_corners(&p.section, &mut p.plan, &moves)?;
     notes.extend(build::set_cells(&p.section, &mut p.plan, &changes)?);
+    let wanted: Vec<[f64; 2]> = p.plan.given.as_ref().map_or_else(Vec::new, |g| {
+        moves.iter().map(|m| g.corners[m.0].at).collect()
+    });
+    let of = build::split_and_delete(&p.section, &mut p.plan, &splits, &deleted)?;
+    let renumbered = match (deleted.is_empty(), splits.is_empty()) {
+        (false, _) => "Corners, and the blocks after a deleted one, have new numbers",
+        (true, false) => "Corners have new numbers",
+        (true, true) => "",
+    };
+    if !renumbered.is_empty() {
+        notes.push(format!("{renumbered}; look them up in the new picture"));
+    }
     p.changed = Some(notes);
     let mut answer = run(&build, p, ctx)?;
     // what the change took along, read from the file as it was written
@@ -1026,18 +1072,61 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         ctx,
         &format!("{}/blocks.json", i.output.trim_end_matches('/')),
     )?;
-    let changed: Vec<Value> = before
+    let none = Vec::new();
+    let blocks = after["blocks"].as_array().unwrap_or(&none);
+    // the blocks that were cut: those named first, then the rest of a row
+    let mut in_parts: Vec<usize> = splits.iter().map(|s| s.block).collect();
+    for (k, &b) in of.iter().enumerate() {
+        if of[..k].contains(&b) && !in_parts.contains(&b) {
+            in_parts.push(b);
+        }
+    }
+    // every block with the one it was, but for the parts of a cut one
+    let same: Vec<(usize, &Value)> = of
         .iter()
-        .zip(after["blocks"].as_array().unwrap_or(&Vec::new()))
-        .filter(|(before, after)| json!(before) != after["cells"])
-        .map(|(before, after)| {
-            json!({"block": after["number"], "from": before, "to": after["cells"]})
+        .copied()
+        .zip(blocks)
+        .filter(|(b, _)| !in_parts.contains(b))
+        .filter(|(b, after)| json!(before[*b]) != after["cells"])
+        .collect();
+    let changed: Vec<Value> = same
+        .iter()
+        .map(
+            |(b, after)| json!({"block": after["number"], "from": before[*b], "to": after["cells"]}),
+        )
+        .collect();
+    let along: Vec<String> = same
+        .iter()
+        .filter(|(b, _)| !changes.iter().any(|c| c.0 == *b))
+        .map(|(_, after)| after["number"].to_string())
+        .collect();
+    let parts: Vec<Value> = in_parts
+        .iter()
+        .map(|&cut| {
+            let parts: Vec<Value> = of
+                .iter()
+                .zip(blocks)
+                .filter(|(b, _)| **b == cut)
+                .map(|(_, after)| json!({"block": after["number"], "cells": after["cells"]}))
+                .collect();
+            json!({"block": cut + 1, "from": before[cut], "into": parts})
         })
         .collect();
-    let along: Vec<String> = changed
+    let in_two: String = parts
         .iter()
-        .filter(|c| !changes.iter().any(|(b, _)| json!(b + 1) == c["block"]))
-        .map(|c| c["block"].to_string())
+        .map(|p| {
+            let into: Vec<String> = p["into"]
+                .as_array()
+                .unwrap_or(&none)
+                .iter()
+                .map(|b| b["block"].to_string())
+                .collect();
+            format!(
+                "Block {} is now blocks {}. ",
+                p["block"],
+                into.join(" and ")
+            )
+        })
         .collect();
     let took = match along.len() {
         0 if changes.is_empty() => "The cells of the blocks stay.".to_owned(),
@@ -1049,18 +1138,27 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         ),
     };
     answer["next"] = json!(format!(
-        "{took} {}",
+        "{in_two}{took} {}",
         answer["next"].as_str().unwrap_or_default()
     ));
     answer["changed"] = json!(changed);
+    answer["split"] = json!(parts);
+    answer["deleted"] = deleted.iter().map(|b| b + 1).collect();
+    // the corners can have new numbers: the one that is where it was put
+    let place =
+        |c: &Value| -> Option<[f64; 2]> { Some([c["at"][0].as_f64()?, c["at"][1].as_f64()?]) };
+    let off = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     answer["moved"] = moves
         .iter()
-        .map(|&(c, _)| {
-            json!({
-                "corner": c + 1,
-                "from": seen[c],
-                "to": after["corners"][c]["at"],
-            })
+        .zip(&wanted)
+        .map(|(&(c, _), &to)| {
+            let at = after["corners"]
+                .as_array()
+                .unwrap_or(&none)
+                .iter()
+                .filter_map(place)
+                .min_by(|a, b| off(*a, to).total_cmp(&off(*b, to)));
+            json!({"corner": c + 1, "from": seen[c], "to": at})
         })
         .collect();
     Ok(answer)

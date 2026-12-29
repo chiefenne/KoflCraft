@@ -839,6 +839,272 @@ pub fn move_corners(
     Ok(moves.iter().map(|m| given.corners[m.0].at).collect())
 }
 
+impl Given {
+    /// Cut edge `e` in two at its node `at`: a new corner and a new edge
+    /// (the second part), in every block that has it.
+    fn cut_edge(&mut self, e: usize, at: usize, cell: &dyn Fn(P2) -> f64) -> usize {
+        let corner = self.corners.len();
+        let new = self.edges.len();
+        let edge = &mut self.edges[e];
+        let place = edge.points[at];
+        let second = edge.points[at..].to_vec();
+        edge.points.truncate(at + 1);
+        let (a, b) = (
+            patch_grid::asks(&edge.points, cell),
+            patch_grid::asks(&second, cell),
+        );
+        let share = if a + b > 0.0 { a / (a + b) } else { 0.5 };
+        let (asked, end, on_wall) = (edge.asked, edge.corners[1], edge.on_wall);
+        edge.asked = asked * share;
+        edge.corners[1] = corner;
+        self.edges.push(Edge {
+            corners: [corner, end],
+            points: second,
+            on_wall,
+            asked: asked * (1.0 - share),
+        });
+        self.corners.push(Corner {
+            at: place,
+            on_wall,
+            seen: place,
+            held: false,
+        });
+        for side in self.blocks.iter_mut().flat_map(|b| b.sides.iter_mut()) {
+            if let Some(k) = side.iter().position(|s| s.0 == e) {
+                if side[k].1 {
+                    side.insert(k + 1, (new, true));
+                } else {
+                    side.insert(k, (new, false));
+                }
+            }
+        }
+        corner
+    }
+
+    /// The corner at node `station` of side `s` of a block, made when
+    /// there is none, and how many edges of the side come before it.
+    fn corner_at(
+        &mut self,
+        block: usize,
+        s: usize,
+        station: usize,
+        cell: &dyn Fn(P2) -> f64,
+    ) -> (usize, usize) {
+        let mut before = 0;
+        for (k, (e, forward)) in self.blocks[block].sides[s].clone().into_iter().enumerate() {
+            let n = self.edges[e].points.len() - 1;
+            if station < before + n {
+                let into = station - before;
+                if into == 0 {
+                    return (self.edges[e].corners[usize::from(!forward)], k);
+                }
+                let at = if forward { into } else { n - into };
+                return (self.cut_edge(e, at, cell), k + 1);
+            }
+            before += n;
+        }
+        let side = &self.blocks[block].sides[s];
+        let (e, forward) = side[side.len() - 1];
+        (self.edges[e].corners[usize::from(forward)], side.len())
+    }
+
+    /// Cut a block in two across its direction `d`, at the line of nodes
+    /// nearest to `share` of the way along it: the first part keeps the
+    /// number, the second is the last block. The cut ends on the sides of
+    /// the block; the blocks beside it stay whole, with a corner more.
+    pub fn split(
+        &mut self,
+        block: usize,
+        d: usize,
+        share: f64,
+        cell: &dyn Fn(P2) -> f64,
+    ) -> Result<(), String> {
+        let n = self.cells(block)[d] / 2;
+        let at = ((share * n as f64).round() as usize).clamp(1, n.saturating_sub(1).max(1));
+        self.cut(block, d, at, cell).map(|_| ())
+    }
+
+    /// [`Given::split`] through the whole row: the cut runs on into the
+    /// block on the other side of each end, until it meets a wall, a place
+    /// without a block or a corner where a line of the blocks goes on.
+    /// Comes back with the block each new one was cut from, in the order
+    /// they were added.
+    pub fn split_row(
+        &mut self,
+        block: usize,
+        d: usize,
+        share: f64,
+        cell: &dyn Fn(P2) -> f64,
+    ) -> Result<Vec<usize>, String> {
+        let n = self.cells(block)[d] / 2;
+        let at = ((share * n as f64).round() as usize).clamp(1, n.saturating_sub(1).max(1));
+        let mut ends = self.cut(block, d, at, cell)?.to_vec();
+        let mut cut_from = vec![block];
+        while let Some(corner) = ends.pop() {
+            // the block that has the corner inside one of its sides
+            let Some((next, s, before)) = self.across(corner) else {
+                continue;
+            };
+            let n = self.cells(next)[s % 2] / 2;
+            let at = if s < 2 { before } else { n - before };
+            let [from, to] = self.cut(next, s % 2, at, cell)?;
+            ends.push(if from == corner { to } else { from });
+            cut_from.push(next);
+        }
+        Ok(cut_from)
+    }
+
+    /// The block and its side that have a corner between two edges of the
+    /// side, and the cells of the side before it.
+    fn across(&self, corner: usize) -> Option<(usize, usize, usize)> {
+        self.blocks.iter().enumerate().find_map(|(b, block)| {
+            block.sides.iter().enumerate().find_map(|(s, side)| {
+                let mut before = 0;
+                side[..side.len() - 1].iter().find_map(|&(e, forward)| {
+                    before += self.edges[e].points.len() - 1;
+                    (self.edges[e].corners[usize::from(forward)] == corner)
+                        .then_some((b, s, before))
+                })
+            })
+        })
+    }
+
+    /// Cut a block in two at node `cut` along its direction `d`; comes back
+    /// with the corners at the ends of the cut.
+    fn cut(
+        &mut self,
+        block: usize,
+        d: usize,
+        cut: usize,
+        cell: &dyn Fn(P2) -> f64,
+    ) -> Result<[usize; 2], String> {
+        self.check()?;
+        let number = block + 1;
+        let has = self.cells(block)[d];
+        let n = has / 2;
+        if n < 2 || self.blocks[block].by_hand[d].is_some_and(|c| c < 4) {
+            return Err(format!(
+                "block {number} has {has} cells there, and each part needs 2 at least; set 4 or more first"
+            ));
+        }
+        let (from, before) = self.corner_at(block, d, cut, cell);
+        let (to, after) = self.corner_at(block, d + 2, n - cut, cell);
+        let rows = &self.blocks[block].rows;
+        let fits = |rows: &[Vec<P2>]| match d {
+            0 => rows.first().is_some_and(|r| r.len() == n + 1),
+            _ => rows.len() == n + 1,
+        };
+        // the cut from its corner on side `d` to the one opposite, along
+        // the nodes the block has there
+        let (mut points, parts) = if !fits(rows) {
+            let m = (self.cells(block)[1 - d] / 2).max(1);
+            let (a, b) = (self.corners[from].at, self.corners[to].at);
+            let straight = (0..=m)
+                .map(|k| add(a, scale(sub(b, a), k as f64 / m as f64)))
+                .collect();
+            (straight, [Vec::new(), Vec::new()])
+        } else if d == 0 {
+            let column: Vec<P2> = rows.iter().map(|r| r[cut]).collect();
+            let first = rows.iter().map(|r| r[..=cut].to_vec()).collect();
+            let second = rows.iter().map(|r| r[cut..].to_vec()).collect();
+            (column, [first, second])
+        } else {
+            let mut row = rows[cut].clone();
+            row.reverse();
+            (row, [rows[..=cut].to_vec(), rows[cut..].to_vec()])
+        };
+        let last = points.len() - 1;
+        points[0] = self.corners[from].at;
+        points[last] = self.corners[to].at;
+        let e = self.edges.len();
+        self.edges.push(Edge {
+            corners: [from, to],
+            asked: patch_grid::asks(&points, cell),
+            points,
+            on_wall: false,
+        });
+        let old = self.blocks[block].clone();
+        let (s, t) = (&old.sides[d], &old.sides[d + 2]);
+        let mut sides = [old.sides.clone(), old.sides.clone()];
+        sides[0][d] = s[..before].to_vec();
+        sides[1][d] = s[before..].to_vec();
+        sides[1][d + 2] = t[..after].to_vec();
+        sides[0][d + 2] = t[after..].to_vec();
+        // side 1 of the first part and side 3 of the second, or side 2 of
+        // the first and side 0 of the second
+        sides[0][d + 1] = vec![(e, true)];
+        sides[1][(d + 3) % 4] = vec![(e, false)];
+        let mut hands = [old.by_hand; 2];
+        if let Some(cells) = old.by_hand[d] {
+            let half = cells / 2;
+            let first = ((half * cut) as f64 / n as f64).round() as usize;
+            let first = first.clamp(1, half - 1);
+            hands[0][d] = Some(2 * first);
+            hands[1][d] = Some(2 * (half - first));
+        }
+        let [first, second] = sides;
+        let [rows, more] = parts;
+        self.blocks[block] = Block {
+            sides: first,
+            by_hand: hands[0],
+            rows,
+            ..old.clone()
+        };
+        self.blocks.push(Block {
+            sides: second,
+            by_hand: hands[1],
+            rows: more,
+            ..old
+        });
+        self.check()?;
+        Ok([from, to])
+    }
+
+    /// Take blocks out, with the edges and corners no other block has.
+    /// The rest keep their order. What they leave open gets free quads.
+    pub fn delete(&mut self, blocks: &[usize]) {
+        let mut number = 0..;
+        self.blocks
+            .retain(|_| number.next().is_some_and(|b: usize| !blocks.contains(&b)));
+        let mut used = vec![false; self.edges.len()];
+        for &(e, _) in self.blocks.iter().flat_map(|b| b.sides.iter().flatten()) {
+            used[e] = true;
+        }
+        let edge_of = renumbered(&used);
+        let mut number = used.iter();
+        self.edges.retain(|_| number.next() == Some(&true));
+        for (e, _) in self
+            .blocks
+            .iter_mut()
+            .flat_map(|b| b.sides.iter_mut().flatten())
+        {
+            *e = edge_of[*e];
+        }
+        let mut used = vec![false; self.corners.len()];
+        for edge in &self.edges {
+            edge.corners.iter().for_each(|&c| used[c] = true);
+        }
+        let corner_of = renumbered(&used);
+        let mut number = used.iter();
+        self.corners.retain(|_| number.next() == Some(&true));
+        for edge in &mut self.edges {
+            edge.corners = edge.corners.map(|c| corner_of[c]);
+        }
+    }
+}
+
+/// The new number of each of the used ones when the others go.
+fn renumbered(used: &[bool]) -> Vec<usize> {
+    let mut next = 0;
+    used.iter()
+        .map(|&u| {
+            let number = next;
+            next += usize::from(u);
+            number
+        })
+        .collect()
+}
+
 /// What was asked for by hand before and does not fit what `now` (blocks
 /// and directions) asks for is let go: comes back with those. Refused when
 /// what is asked for now does not hold by itself.

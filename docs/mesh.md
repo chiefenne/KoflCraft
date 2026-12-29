@@ -1456,7 +1456,7 @@ kofl mesh plan2/blocks.json out
 `--cells` can be given several times. Blocks that share an edge share its
 cells, so the number runs through the whole row of blocks, and the answer
 lists every block that changed. The numbers are even; an odd one gets one
-cell more. `plan2` is a plan like the first one, and `plan` stays as it is.
+cell more. A block given the cells it has already is held at them. `plan2` is a plan like the first one, and `plan` stays as it is.
 A change is refused, and nothing written, when a block would get a folded
 cell or one below the quality limit, or when the number does not fit the
 corners of the walls; the answer says which block and why.
@@ -1476,6 +1476,25 @@ a little further on, where the wall layers have a node. One that lies in a
 corner of the wall stays. The blocks keep their cells (`--cells` changes them,
 also in the same command), and the answer says under `moved` where each corner
 went. A move that would spoil a block is refused like a number of cells.
+
+**Split a block, or delete one.**
+
+```
+kofl section set-blocks plan/blocks.json plan2 --split 4=across --delete 14
+```
+
+`4=across` cuts block 4 in two by a line across its text in the picture,
+`4=along` by one along it, in the middle or at a share of the length
+(`4=across:0.3`), always at the nearest second line of its cells, so each part
+has two cells at least. The cut ends on the sides of the block; the blocks
+beside it stay whole. `--split-row 4=across` runs the cut on through every
+block of the row, until it meets a wall, a place with free quads or a corner
+where a line of the blocks goes on already. The first part keeps the number and the second gets the
+next one after all others. The mesh stays the same until the parts get cells
+or corners of their own. `--delete` takes a block out: free quads fill its
+place, and the blocks after it move up by one number. All numbers of one
+command are those of the picture it starts from; the answer lists the parts
+under `split`.
 
 The sizes and wall layers are those of the `settings.json` beside the
 file, or of `--settings FILE`. With other sizes (`--max-size`, or the

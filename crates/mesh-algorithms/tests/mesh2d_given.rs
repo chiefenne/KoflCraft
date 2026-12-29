@@ -276,3 +276,132 @@ fn a_corner_on_a_wall_slides_along_it() {
     );
     assert!(go(999, middle).unwrap_err().contains("no corner 1000"));
 }
+
+/// Keep: a block cut in two gives the mesh it gave whole: the first part
+/// keeps its number, the second is the last block, their cells add up, and
+/// the blocks beside them stay whole with a corner more; the parts then
+/// get cells of their own.
+/// Breaks when: the cut runs from the wrong node on the side across (the
+/// block folds), the edge is cut in one of its two blocks only (the sides
+/// do not close), or the cells by hand are not shared out.
+#[test]
+fn a_split_block_gives_the_same_mesh() {
+    for (name, field) in [("backward step", false), ("cylinder in a duct", true)] {
+        let (outline, options, m, report) = made(name, field);
+        let g = given_of(&outline, &options, &m, &report);
+        let (_, size) = block_quads::inside_with_size(&outline, &options).unwrap();
+        let cell = |p| size.at(p);
+        let count = g.blocks.len();
+        for b in 0..count {
+            for d in 0..2 {
+                let has = g.cells(b);
+                let mut cut = g.clone();
+                if has[d] < 4 {
+                    let why = cut.split(b, d, 0.5, &cell).unwrap_err();
+                    assert!(why.contains("set 4 or more"), "{why}");
+                    continue;
+                }
+                cut.blocks[b].by_hand[d] = Some(has[d]);
+                cut.split(b, d, 0.3, &cell).unwrap();
+                let (first, second) = (cut.cells(b), cut.cells(count));
+                assert_eq!(first[d] + second[d], has[d], "{name}, {b}, {d}");
+                assert_eq!([first[1 - d], second[1 - d]], [has[1 - d]; 2]);
+                assert!(first[d] <= second[d]);
+                assert_eq!(cut.blocks[b].by_hand[d], Some(first[d]));
+                assert_eq!(cut.blocks[count].by_hand[d], Some(second[d]));
+                // every block of the smaller case, some of the other
+                if count > 10 && b % 5 != 0 {
+                    continue;
+                }
+                let (n, back) = again(&outline, &options, &cut);
+                assert_eq!(m.cells.len(), n.cells.len(), "{name}, {b}, {d}");
+                assert!((least(&m) - least(&n)).abs() < 0.01, "{name}, {b}, {d}");
+                assert_eq!([back.cells(b), back.cells(count)], [first, second]);
+            }
+        }
+    }
+}
+
+/// Keep: a cut through the row leaves no T corner of its own: every new
+/// corner lies on a wall or ends the sides of all blocks round it, the
+/// cut blocks are pairs, also round a body where the row closes to a ring,
+/// and the mesh stays the same.
+/// Breaks when: the cut goes on at the wrong node of the next block (it
+/// folds), stops after the first neighbour, or runs one way only.
+#[test]
+fn a_split_row_runs_to_the_walls() {
+    let (outline, options, m, report) = made("cylinder in a duct", true);
+    let g = given_of(&outline, &options, &m, &report);
+    let (_, size) = block_quads::inside_with_size(&outline, &options).unwrap();
+    let cell = |p| size.at(p);
+    let inside_a_side = |g: &Given, c: usize| {
+        g.blocks.iter().flat_map(|b| &b.sides).any(|side| {
+            side[..side.len() - 1]
+                .iter()
+                .any(|&(e, forward)| g.edges[e].corners[usize::from(forward)] == c)
+        })
+    };
+    let mut longest = 0;
+    for b in 0..g.blocks.len() {
+        for d in 0..2 {
+            if g.cells(b)[d] < 4 {
+                continue;
+            }
+            let mut cut = g.clone();
+            let from = cut.split_row(b, d, 0.5, &cell).unwrap();
+            assert_eq!(from[0], b);
+            assert_eq!(cut.blocks.len(), g.blocks.len() + from.len());
+            for c in g.corners.len()..cut.corners.len() {
+                assert!(
+                    cut.corners[c].on_wall || !inside_a_side(&cut, c),
+                    "corner {c}"
+                );
+            }
+            let (n, _) = again(&outline, &options, &cut);
+            assert_eq!(m.cells.len(), n.cells.len(), "block {b}, {d}");
+            assert!((least(&m) - least(&n)).abs() < 0.01, "block {b}, {d}");
+            longest = longest.max(from.len());
+        }
+    }
+    assert!(longest >= 3, "{longest}");
+}
+
+/// Keep: a deleted block leaves free quads in its place and nothing else:
+/// the other blocks keep their order and their cells, and no edge or
+/// corner stays that no block has.
+/// Breaks when: the numbers of the edges or corners are not moved up with
+/// those taken out (sides do not close), or a leftover edge on a wall asks
+/// for nodes there.
+#[test]
+fn a_deleted_block_leaves_free_quads() {
+    for name in ["backward step", "cylinder in a duct"] {
+        let (outline, options, m, report) = made(name, false);
+        assert!(report.regions.is_empty());
+        let g = given_of(&outline, &options, &m, &report);
+        for b in [0, 5, g.blocks.len() - 1] {
+            let mut less = g.clone();
+            less.delete(&[b]);
+            assert_eq!(less.check(), Ok(()));
+            for c in 0..less.corners.len() {
+                assert!(less.edges.iter().any(|e| e.corners.contains(&c)));
+            }
+            for e in 0..less.edges.len() {
+                assert!(
+                    less.blocks
+                        .iter()
+                        .any(|b| b.sides.iter().flatten().any(|s| s.0 == e))
+                );
+            }
+            let (n, made) = block_quads::mesh_from_given(&outline, &options, &less).unwrap();
+            quality::check(&n).expect("a covering");
+            assert_eq!(made.regions.len(), 1, "{name}, block {b}");
+            let back = given_of(&outline, &options, &n, &made);
+            let cells = |g: &Given| -> Vec<[usize; 2]> {
+                (0..g.blocks.len()).map(|b| g.cells(b)).collect()
+            };
+            let mut kept = cells(&g);
+            kept.remove(b);
+            assert_eq!(cells(&back), kept, "{name}, block {b}");
+        }
+    }
+}

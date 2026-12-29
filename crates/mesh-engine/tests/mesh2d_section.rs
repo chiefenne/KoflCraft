@@ -1227,7 +1227,7 @@ fn the_proposal_of_the_blocks_is_what_the_mesh_gets() {
         assert!(picture.contains("edge of a block"), "{name}");
         assert!(picture.contains(&format!("{} blocks along the centre lines", listed.len())));
         assert_eq!(
-            picture.contains("free quads where a block failed"),
+            picture.contains("free quads in place of a block"),
             places > 0,
             "{name}"
         );

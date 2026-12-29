@@ -340,6 +340,103 @@ pub fn move_corners(
     Ok(notes)
 }
 
+/// A cut of a block in two by hand (PL-23).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Split {
+    /// Its number from 0.
+    pub block: usize,
+    /// The direction whose cells the two parts share.
+    pub direction: usize,
+    /// How far along that direction, between 0 and 1.
+    pub share: f64,
+    /// Whether the cut runs on through the blocks beside it.
+    pub row: bool,
+}
+
+/// Split and delete blocks by hand (PL-23) in the blocks the plan gives.
+/// The second part of a split block gets the next number after all
+/// others; deleted blocks leave their place to free quads, and the blocks
+/// after them move up. Comes back with the block every block is or was a
+/// part of, by the numbers before.
+pub fn split_and_delete(
+    section: &Section,
+    plan: &mut Plan,
+    splits: &[Split],
+    deleted: &[usize],
+) -> Result<Vec<usize>, EngineError> {
+    let (_, size) = inside(section, plan)?;
+    let given = plan
+        .given
+        .as_mut()
+        .ok_or_else(|| invalid("no blocks are given"))?;
+    let count = given.blocks.len();
+    let mut named: Vec<usize> = Vec::new();
+    for b in splits
+        .iter()
+        .map(|s| s.block)
+        .chain(deleted.iter().copied())
+    {
+        if b >= count {
+            return Err(invalid(format!(
+                "there is no block {}; the blocks have the numbers 1 to {count}",
+                b + 1
+            )));
+        }
+        if named.contains(&b) {
+            return Err(invalid(format!(
+                "block {} is split or deleted twice; one of the two at a time, then look at the new picture",
+                b + 1
+            )));
+        }
+        named.push(b);
+    }
+    if deleted.len() == count {
+        return Err(invalid(
+            "no block would be left; mesh2d.quads = \"free\" in the settings gives free quads without blocks",
+        ));
+    }
+    let mut of: Vec<usize> = (0..count).collect();
+    for s in splits {
+        if !(s.share > 0.0 && s.share < 1.0) {
+            return Err(invalid(format!(
+                "block {} is split at a share between 0 and 1 of its length, not {}",
+                s.block + 1,
+                s.share
+            )));
+        }
+        if of[count..].contains(&s.block) {
+            return Err(invalid(format!(
+                "block {} is cut already by the split of a row in this command; split it in a next one, from the new picture",
+                s.block + 1
+            )));
+        }
+        let cell = |p| size.at(p);
+        let cut = if s.row {
+            given.split_row(s.block, s.direction, s.share, &cell)
+        } else {
+            given
+                .split(s.block, s.direction, s.share, &cell)
+                .map(|()| vec![s.block])
+        };
+        let cut = cut.map_err(|why| {
+            EngineError::new(
+                ErrorCode::GenerationFailed,
+                format!("the change is not made: {why}. Nothing was written"),
+            )
+        })?;
+        for b in cut {
+            of.push(of[b]);
+        }
+    }
+    // with every part of them, when a row was cut through one
+    let gone: Vec<usize> = (0..of.len())
+        .filter(|&b| deleted.contains(&of[b]))
+        .collect();
+    given.delete(&gone);
+    of.retain(|b| !deleted.contains(b));
+    Ok(of)
+}
+
 /// Set the cells of blocks by hand (PL-23) in the blocks the plan gives:
 /// `changes` are a block (its number from 0) and its cells along its two
 /// directions, the later one first where two do not go together. An odd
@@ -372,7 +469,9 @@ pub fn set_cells(
                     b + 1
                 )));
             }
-            if asked[d] == has[d] {
+            // a block named with the cells it has keeps them; with one new
+            // number the other one is not held
+            if asked[d] == has[d] && asked != has {
                 continue;
             }
             let cells = asked[d].next_multiple_of(2);

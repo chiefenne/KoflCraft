@@ -1198,3 +1198,127 @@ fn a_corner_of_a_block_is_moved_by_hand() {
     refused("28=0.05,0", "get free quads");
     refused("5=0.7,0", "would pass corner 11");
 }
+
+/// Keep: `--split` cuts a block in two and `--delete` takes one out
+/// (PL-23), all numbers those of the picture the command starts from; the
+/// answer names the parts, the mesh of the file has the same blocks and
+/// free quads, and what cannot be done is refused with nothing written.
+/// Breaks when: a block is deleted before another is split (the numbers
+/// have moved then), or the line runs along the text for `across`.
+#[test]
+fn a_block_is_split_and_one_deleted_by_hand() {
+    let dir = fresh("split-delete");
+    let part = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-fixtures/flue-gas-channel/Flue_Gas_Channel.step");
+    std::fs::copy(part, dir.join("channel.step")).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let (ok, r) = kofl(&dir, args);
+        assert!(ok, "{args:?}: {r}");
+        r
+    };
+    run(&[
+        "mesh",
+        "channel.step",
+        "plan",
+        "--cells",
+        "quads",
+        "--level",
+        "coarse",
+        "--plan",
+    ]);
+    let set = |from: &str, to: &str, flags: &[&str]| -> (bool, Value) {
+        let mut args = vec!["section", "set-blocks", from, to];
+        args.extend(flags);
+        kofl(&dir, &args)
+    };
+    let plan = read(dir.join("plan/blocks.json"));
+    let cells = |file: &Value, block: usize| file["blocks"][block - 1]["cells"].clone();
+    let (ok, r) = set(
+        "plan/blocks.json",
+        "one",
+        &[
+            "--delete",
+            "14",
+            "--split",
+            "4=across:0.25",
+            "--split",
+            "15=along",
+        ],
+    );
+    assert!(ok, "{r}");
+    let one = read(dir.join("one/blocks.json"));
+    // 4 keeps its number, 15 moves up for 14, the two new ones are last
+    let was = cells(&plan, 4);
+    let (first, second) = (cells(&one, 4), cells(&one, 75));
+    let number = |v: &Value| v.as_u64().unwrap();
+    assert_eq!(number(&first[0]) + number(&second[0]), number(&was[0]));
+    assert!(number(&first[0]) < number(&second[0]));
+    assert_eq!([&first[1], &second[1]], [&was[1]; 2]);
+    let was = cells(&plan, 15);
+    assert_eq!([&cells(&one, 14)[0], &cells(&one, 76)[0]], [&was[0]; 2]);
+    assert_eq!(
+        number(&cells(&one, 14)[1]) + number(&cells(&one, 76)[1]),
+        number(&was[1])
+    );
+    assert_eq!(cells(&one, 15), cells(&plan, 16));
+    assert_eq!(r["split"][1]["block"], 15);
+    assert_eq!(r["split"][1]["into"][0]["block"], 14);
+    assert_eq!(r["split"][1]["into"][1]["block"], 76);
+    assert_eq!(r["deleted"], serde_json::json!([14]));
+    assert_eq!(r["changed"], serde_json::json!([]));
+    assert_eq!(r["blocks"]["summary"]["free_quads"]["places"], 1);
+    let next = r["next"].as_str().unwrap();
+    assert!(next.contains("Block 4 is now blocks 4 and 75"), "{next}");
+    assert!(next.contains("have new numbers"), "{next}");
+
+    let mesh = run(&["mesh", "one/blocks.json", "mesh"]);
+    assert_eq!(mesh["blocks"]["summary"]["cells"], r["would_mesh"]["cells"]);
+    assert_eq!(mesh["blocks"]["summary"]["blocks"], 76);
+
+    // a part held at the cells it has, the other one finer
+    let part = |b: &Value, more: u64| format!("{}x{}", number(&b[0]) + more, b[1]);
+    let (held, finer) = (
+        format!("4={}", part(&first, 0)),
+        format!("75={}", part(&second, 8)),
+    );
+    let (ok, r) = set(
+        "one/blocks.json",
+        "two",
+        &["--cells", &held, "--cells", &finer],
+    );
+    assert!(ok, "{r}");
+    let two = read(dir.join("two/blocks.json"));
+    assert_eq!(cells(&two, 4), first);
+    assert_eq!(number(&cells(&two, 75)[0]), number(&second[0]) + 8);
+
+    // through the row: block 5 below 4 is cut too, and nothing else
+    let (ok, r) = set("plan/blocks.json", "row", &["--split-row", "4=across"]);
+    assert!(ok, "{r}");
+    let cut: Vec<&Value> = r["split"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| &s["block"])
+        .collect();
+    assert_eq!(cut, [4, 5]);
+    assert_eq!(r["blocks"]["summary"]["blocks"], 77);
+
+    for (flags, says) in [
+        (["--split", "21=across"], "set 4 or more"),
+        (["--split", "4=diagonal"], "NUMBER=across"),
+        (["--split", "4=across:1.5"], "between 0 and 1"),
+        (["--split", "99=across"], "1 to 75"),
+        (["--delete", "four"], "number of a block"),
+        (["--delete", "99"], "1 to 75"),
+    ] {
+        let (ok, e) = set("plan/blocks.json", "refused", &flags);
+        assert!(!ok && e.to_string().contains(says), "{flags:?}: {e}");
+        assert!(!dir.join("refused").exists(), "{flags:?}");
+    }
+    let (ok, e) = set(
+        "plan/blocks.json",
+        "refused",
+        &["--split", "4=across", "--delete", "4"],
+    );
+    assert!(!ok && e.to_string().contains("twice"), "{e}");
+}
