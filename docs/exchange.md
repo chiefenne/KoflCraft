@@ -28,11 +28,14 @@ reads the files and settings that 1.0.0 reads (`docs/release.md`).
 
 ### Running threads
 
-"Edit 2D blocks in MurmelCraft": the 2D blocks of a section in the
-blocking editor, first the shared crate, then MurmelCraft.
+None.
 
 ### Merged since last update (to `main`)
 
+- KC #347 the 2D blocks of a section are in the shared crate
+  (`mesh_blocking::section`: `change::Edited` opens a `blocks.json` and
+  changes it). MurmelCraft pins `5cce829` and edits them in its flat view
+  (MC #287 to #289).
 - KC #245 `mesh-blocking` (K1 to K4: KC #181, #185, #186, #188, #189,
   #193, #196) is on `main`, joined with what `main` gained since. It was
   merged with a merge commit, so `33d8e93` (MurmelCraft's pin) is part of
