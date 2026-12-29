@@ -1951,3 +1951,44 @@ airfoil, the plate and the wing, the patches on the channel.
   gets a cell), so the step over such a piece has not run.
 - The pick, a patch that fails, the time of the field and the wing,
   as in part 3g.
+
+## Step 2, part 3i: the pick between the two layouts
+
+The maintainer decided the default on a card (2026-12-29): the centre lines
+unless the engineer picks. `--plan` lays both layouts and names the better
+one in the order of PL-20 (`mesh_engine::mesh2d::blocks::field_is_better`):
+the grade of the worst cell, its scaled Jacobian when the two differ by more
+than 0.05 (the margin `block.propose` uses between the layouts of a region),
+the area left to free quads, the blocks, the irregular nodes.
+
+Through `kofl mesh --plan`, centre lines against cross field (blocks / cells
+/ worst cell / irregular nodes):
+
+| Part | Centre lines | Cross field | Better |
+|---|---|---|---|
+| channel, coarse | 75 / 8,140 / 0.59 / 22 | 43 / 6,580 / 0.69 / 22 | field, worst cell |
+| channel, medium | 75 / 14,468 / 0.66 / 22 | 42 / 12,328 / 0.60 / 22 | centre lines, worst cell |
+| channel, fine | 78 / 24,980 / 0.60 / 22 | 41 / 22,072 / 0.55 / 22 | field, blocks |
+| slot with a rounded end | 4 + 8.8 % free quads / 703 / 0.77 / 8 | 4 / 736 / 0.83 / 2 | field, worst cell |
+| hexagon | 6 / 384 / 0.86 / 7 | 9 / 236 / 0.86 / 8 | centre lines, blocks |
+| half disc | 4 / 1,536 / 0.62 / 4 | 4 / 660 / 0.56 / 4 | centre lines, worst cell |
+| quarter disc | 7 / 1,424 / 0.66 / 6 | 3 / 596 / 0.66 / 4 | field, blocks |
+| L-shape | 9 / 1,294 / 0.69 / 4 | 3 / 1,098 / 0.48 / 4 | centre lines, worst cell |
+
+- **The area with free quads is in the rule** though PL-20 does not name
+  it. On a triangle the centre lines leave 98.4 % of the area to
+  free quads: judged by the number of blocks, a layout that
+  gives up nearly the whole part would win every near tie.
+- **The better layout changes with the level** on the channel, by worst
+  cells of 0.55 to 0.69 that are all good. This is what the default is for:
+  picked anew at every level, a grid study would compare two layouts.
+
+### What part 3i leaves open
+
+- **Sections without a corner have no layout from the field**: an ellipse, a
+  square with rounded corners, a slot with two rounded ends and a disc are
+  refused because a line does not end (it spirals). A layout exists (the
+  O-grid), so this is a limit of the tracing, not of the section.
+- **A plain rectangle** is refused because no line starts anywhere. It is
+  one block.
+- The leaning lines, the weak spots and the wing, as in part 3h.

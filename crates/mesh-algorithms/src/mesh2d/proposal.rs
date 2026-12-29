@@ -532,3 +532,47 @@ pub fn svg(
     out.push_str("</svg>\n");
     out
 }
+
+/// Pictures of [`svg`] below each other as one, each under its title; an
+/// empty picture leaves its title alone.
+pub fn stacked(parts: &[(&str, &str)]) -> String {
+    const TITLE: f64 = 34.0;
+    // the number after `key="` in the opening tag of a picture
+    let size = |picture: &str, key: &str| -> f64 {
+        let tag = picture.split('>').next().unwrap_or("");
+        tag.split(&format!(r#" {key}=""#))
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|number| number.parse().ok())
+            .unwrap_or(0.0)
+    };
+    let width = parts
+        .iter()
+        .map(|(_, picture)| size(picture, "width"))
+        .fold(0.0, f64::max);
+    let height: f64 = parts
+        .iter()
+        .map(|(_, picture)| TITLE + size(picture, "height"))
+        .sum();
+    let mut out = format!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="{width:.0}" height="{height:.0}" viewBox="0 0 {width:.0} {height:.0}" font-family="sans-serif">"#
+    );
+    out.push('\n');
+    let _ = writeln!(out, r#"<rect width="100%" height="100%" fill="white"/>"#);
+    let mut y = 0.0;
+    for (title, picture) in parts {
+        let _ = writeln!(
+            out,
+            r##"<text x="10" y="{:.0}" font-size="16" font-weight="700" fill="#1f2933">{}</text>"##,
+            y + 23.0,
+            escaped(title)
+        );
+        y += TITLE;
+        if let Some(rest) = picture.strip_prefix("<svg ") {
+            let _ = write!(out, r#"<svg y="{y:.0}" {rest}"#);
+        }
+        y += size(picture, "height");
+    }
+    out.push_str("</svg>\n");
+    out
+}

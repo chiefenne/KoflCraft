@@ -4,9 +4,10 @@
 
 use mesh_algorithms::mesh2d::Curve;
 use mesh_core::units::Units;
+use mesh_engine::mesh2d::blocks::{Judged, field_is_better};
 use mesh_engine::mesh2d::detect::{Found, in_step, in_triangles};
 use mesh_engine::mesh2d::edit::{Change, apply};
-use mesh_engine::mesh2d::settings::{Sides, levels, plan, wall_height};
+use mesh_engine::mesh2d::settings::{BlockLayout, Sides, levels, plan, wall_height};
 use mesh_engine::mesh2d::{Part, Section, build, part, thin};
 use mesh_engine::patches::PatchRole;
 use mesh_engine::settings::{Level, MeshSettings};
@@ -929,6 +930,17 @@ fn the_report_names_the_quads_that_were_really_made() {
     assert!(serde_json::from_str::<MeshSettings>(r#"{"mesh2d": {"quads": "tiles"}}"#).is_err());
 }
 
+/// Where a build of a test writes: the folder `name` in `dir`.
+fn out<'a>(dir: &'a mesh_engine::MeshDirectory, name: &'a str) -> build::Output<'a> {
+    build::Output {
+        handoff: mesh_engine::handoff::HandoffFormat::Vtu,
+        paraview: false,
+        gmsh: false,
+        dir,
+        name: std::ffi::OsStr::new(name),
+    }
+}
+
 /// A slot of 3 x 1 that ends in a half circle, 0.2 thick, as triangles.
 fn slot_with_a_rounded_end() -> Section {
     let mut polygon = vec![[0.0, 0.0], [3.0, 0.0]];
@@ -1084,15 +1096,6 @@ fn the_proposal_of_the_blocks_is_what_the_mesh_gets() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let directory = mesh_engine::MeshDirectory::open(&dir).unwrap();
-    fn out<'a>(dir: &'a mesh_engine::MeshDirectory, name: &'a str) -> build::Output<'a> {
-        build::Output {
-            handoff: mesh_engine::handoff::HandoffFormat::Vtu,
-            paraview: false,
-            gmsh: false,
-            dir,
-            name: std::ffi::OsStr::new(name),
-        }
-    }
     let read = |path: &str| -> serde_json::Value {
         serde_json::from_slice(&std::fs::read(dir.join(path)).unwrap()).unwrap()
     };
@@ -1114,13 +1117,23 @@ fn the_proposal_of_the_blocks_is_what_the_mesh_gets() {
         let meshed = build::generate(&section, &p, &out(&directory, &mesh_dir)).unwrap();
         assert!(meshed.files.iter().any(|f| f == "blocks.json"), "{name}");
         assert!(meshed.files.iter().any(|f| f == "blocks.svg"), "{name}");
-        for file in ["blocks.json", "blocks.svg"] {
-            assert_eq!(
-                std::fs::read(dir.join(&plan_dir).join(file)).unwrap(),
-                std::fs::read(dir.join(&mesh_dir).join(file)).unwrap(),
-                "{name}: {file} of the proposal is not that of the mesh"
-            );
+        // the same file but for the other layout, which only a plan lays
+        let mut of_plan = read(&format!("{plan_dir}/blocks.json"));
+        let of_mesh = read(&format!("{mesh_dir}/blocks.json"));
+        assert!(of_mesh["better"].is_null(), "{name}");
+        assert_eq!(of_mesh["alternatives"], serde_json::json!([]), "{name}");
+        assert_eq!(of_plan["alternatives"].as_array().unwrap().len(), 1);
+        for key in ["better", "alternatives"] {
+            of_plan[key] = of_mesh[key].clone();
         }
+        assert_eq!(of_plan, of_mesh, "{name}: the plan has other blocks");
+        let svg =
+            |folder: &str| std::fs::read_to_string(dir.join(folder).join("blocks.svg")).unwrap();
+        let own = svg(&mesh_dir);
+        assert!(
+            svg(&plan_dir).contains(own.strip_prefix("<svg ").unwrap()),
+            "{name}: the picture of the mesh's blocks is not in that of the plan"
+        );
         assert_eq!(proposed.blocks, meshed.blocks, "{name}");
         assert_eq!(proposed.report, meshed.report, "{name}");
 
@@ -1258,6 +1271,280 @@ fn the_proposal_of_the_blocks_is_what_the_mesh_gets() {
     assert!(e.to_string().contains("no blocks to propose"), "{e}");
     assert!(!dir.join("none").exists());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keep: the engineer picks between two layouts of the blocks (PL-19,
+/// PL-22), and what the plan says of the one not taken is what picking it
+/// gives. Left out, `mesh2d.layout` is the centre lines (the maintainer's
+/// choice). On the slot with a rounded end the plan names the cross field
+/// as the better one, since its worst cell is, and lists it with its
+/// numbers; the mesh made with the key set has those numbers to the last
+/// digit, no place with free quads, a method name of its own, and blocks
+/// that say what they are. The plan from the other side lists the centre
+/// lines and names the same better one. The picture holds both under
+/// their titles, at the height of the two. A key that was read and not
+/// used, or numbers taken from the chosen layout twice, would pass every
+/// other test: they mesh the centre lines or look at one layout only.
+#[test]
+fn the_other_layout_of_the_blocks_is_listed_and_can_be_picked() {
+    let dir = std::env::temp_dir().join(format!("kofl-2d-layout-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let directory = mesh_engine::MeshDirectory::open(&dir).unwrap();
+    let section = slot_with_a_rounded_end();
+    let with = |layout: &str| {
+        let s = settings(&format!(
+            r#"{{"mesh2d": {{"cells": "quads", "layout": "{layout}"}}}}"#
+        ));
+        plan(&section, &s, None).unwrap()
+    };
+    let left_out = plan(
+        &section,
+        &settings(r#"{"mesh2d": {"cells": "quads"}}"#),
+        None,
+    )
+    .unwrap();
+    assert_eq!(left_out.layout, BlockLayout::CentreLines);
+    assert_eq!(with("centre_lines").layout, BlockLayout::CentreLines);
+    assert_eq!(with("cross_field").layout, BlockLayout::CrossField);
+
+    let centre = build::propose(&section, &left_out, &out(&directory, "centre")).unwrap();
+    let field = build::propose(&section, &with("cross_field"), &out(&directory, "field")).unwrap();
+    let meshed = build::generate(&section, &with("cross_field"), &out(&directory, "mesh")).unwrap();
+    let compared = [centre.comparison.unwrap(), field.comparison.unwrap()];
+    let summaries = [centre.blocks.unwrap(), field.blocks.unwrap()];
+    assert_eq!(summaries[0]["layout"], "centre_lines");
+    assert_eq!(summaries[1]["layout"], "cross_field");
+    for (k, c) in compared.iter().enumerate() {
+        let other = &c["alternatives"][0];
+        assert_eq!(other["layout"], summaries[1 - k]["layout"]);
+        assert_eq!(other["laid"], true);
+        assert_eq!(other["summary"], summaries[1 - k]);
+        assert_eq!(c["better"]["layout"], "cross_field", "{c}");
+        assert!(
+            c["better"]["why"]
+                .as_str()
+                .unwrap()
+                .contains("worst cell is better"),
+            "{c}"
+        );
+    }
+    assert_eq!(compared[0]["better"], compared[1]["better"]);
+
+    // the mesh of the picked layout
+    assert_eq!(meshed.blocks.as_ref(), Some(&summaries[1]));
+    let report = &meshed.report;
+    assert_eq!(
+        report["algorithm"],
+        build::MESH2D_FIELD_BLOCK_QUADS_ALGORITHM
+    );
+    assert_eq!(report["quads"]["layout"], "cross_field");
+    assert_eq!(report["quads"]["method"], "blocks");
+    assert_eq!(centre.report["quads"]["layout"], "centre_lines");
+    assert_eq!(summaries[0]["free_quads"]["places"], 1);
+    assert_eq!(summaries[1]["free_quads"]["places"], 0);
+    let read = |path: &str| std::fs::read_to_string(dir.join(path)).unwrap();
+    assert!(read("mesh/mesh-evidence.json").contains(build::MESH2D_FIELD_BLOCK_QUADS_ALGORITHM));
+    let blocks: serde_json::Value = serde_json::from_str(&read("mesh/blocks.json")).unwrap();
+    assert_eq!(blocks["layout"], "cross_field");
+    for block in blocks["blocks"].as_array().unwrap() {
+        assert_eq!(block["part"], "patch");
+    }
+
+    // one picture with both, the chosen one first
+    let picture = read("centre/blocks.svg");
+    let first = picture.find("1. Blocks from the centre lines").unwrap();
+    let second = picture.find("2. Blocks from the cross field").unwrap();
+    assert!(first < second);
+    assert!(picture[second..].contains("mesh2d.layout = \"cross_field\""));
+    assert!(picture[second..].contains("The better one: its worst cell"));
+    assert!(!picture[first..second].contains("The better one"));
+    let heights: Vec<f64> = picture
+        .match_indices("<svg ")
+        .map(|(at, _)| {
+            let tag = picture[at..].split('>').next().unwrap();
+            let height = tag.split(" height=\"").nth(1).unwrap();
+            height.split('"').next().unwrap().parse().unwrap()
+        })
+        .collect();
+    assert_eq!(heights.len(), 3);
+    assert_eq!(heights[0], heights[1] + heights[2] + 2.0 * 34.0);
+
+    // picked where there are no blocks, the key is named and not used
+    for (cells, quads) in [("quads", "free"), ("triangles", "blocks")] {
+        let s = settings(&format!(
+            r#"{{"mesh2d": {{"cells": "{cells}", "quads": "{quads}", "layout": "cross_field"}}}}"#
+        ));
+        let p = plan(&section, &s, None).unwrap();
+        assert!(
+            p.notes.iter().any(|n| n.contains("mesh2d.layout")),
+            "{cells} {quads}: {:?}",
+            p.notes
+        );
+    }
+    assert!(!left_out.notes.iter().any(|n| n.contains("mesh2d.layout")));
+    assert!(
+        !with("cross_field")
+            .notes
+            .iter()
+            .any(|n| n.contains("mesh2d.layout"))
+    );
+    assert!(serde_json::from_str::<MeshSettings>(r#"{"mesh2d": {"layout": "medial"}}"#).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keep: a part whose cross field has no layout still gets its proposal
+/// and its mesh from the centre lines, with the reason why there is no
+/// alternative; picked there, the cross field is refused with that reason
+/// and the way out, and nothing is written. A rectangle has no line of
+/// the field to lay blocks from. On a disc neither layout holds, so the
+/// refusal must not promise blocks from the centre lines. An alternative
+/// that ended the plan when it fails would take the proposal from every
+/// such part, and the parts of the other tests have both layouts.
+#[test]
+fn a_part_without_a_cross_field_layout_says_so_and_keeps_its_blocks() {
+    let dir = std::env::temp_dir().join(format!("kofl-2d-no-field-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let directory = mesh_engine::MeshDirectory::open(&dir).unwrap();
+    let flat = |polygon: &[[f64; 2]]| {
+        let (points, triangles) = pushed(polygon, &AXES, [0.0; 3], 0.2, 1.0);
+        section_of(&stl(&points, &triangles), Units::Metres)
+    };
+    let quads = settings(r#"{"mesh2d": {"cells": "quads"}}"#);
+    let picked = settings(r#"{"mesh2d": {"cells": "quads", "layout": "cross_field"}}"#);
+
+    let section = flat(&rectangle(3.0, 1.0));
+    let p = plan(&section, &quads, None).unwrap();
+    let made = build::propose(&section, &p, &out(&directory, "plan")).unwrap();
+    let c = made.comparison.unwrap();
+    assert_eq!(c["better"]["layout"], "centre_lines");
+    let other = &c["alternatives"][0];
+    assert_eq!(
+        (&other["layout"], &other["laid"]),
+        (&"cross_field".into(), &false.into())
+    );
+    assert!(other["summary"].is_null());
+    let why = other["why_not"].as_str().unwrap();
+    assert!(why.contains("the cross field has no line"), "{why}");
+    let picture = std::fs::read_to_string(dir.join("plan/blocks.svg")).unwrap();
+    assert!(picture.contains(&format!("no layout for this part: {why}")));
+    assert!(!picture.contains("The better one"));
+
+    let p = plan(&section, &picked, None).unwrap();
+    let Err(e) = build::generate(&section, &p, &out(&directory, "mesh")) else {
+        panic!("a mesh without a layout");
+    };
+    let e = e.to_string();
+    assert!(
+        e.contains(why)
+            && e.contains("The centre lines can be laid")
+            && e.contains("mesh2d.layout to \"centre_lines\""),
+        "{e}"
+    );
+    assert!(!dir.join("mesh").exists());
+
+    let disc: Vec<[f64; 2]> = (0..96)
+        .map(|k| std::f64::consts::TAU * f64::from(k) / 96.0)
+        .map(|a| [a.cos(), a.sin()])
+        .collect();
+    let section = flat(&disc);
+    let p = plan(&section, &picked, None).unwrap();
+    let e = build::mesh(&section, &p).unwrap_err().to_string();
+    assert!(
+        e.contains("meshed with free quads") && !e.contains("can be laid"),
+        "{e}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keep: the better of two layouts is found in the order of PL-20: the
+/// grade of the worst cell, its scaled Jacobian beyond the margin, then
+/// the area left to free quads, the blocks, the irregular nodes, and the
+/// centre lines when all is equal. Each row differs from an even pair in
+/// the points that decide and in one that must not. The parts of the
+/// other tests are all decided by the worst cell.
+#[test]
+fn the_better_layout_is_judged_by_its_cells_first() {
+    let judged = |least, free, blocks, irregular| Judged {
+        least,
+        free,
+        blocks,
+        irregular,
+    };
+    let even = judged(0.60, 0.0, 10, 20);
+    for (what, centre, field, better, says) in [
+        (
+            "worst cell",
+            even,
+            judged(0.70, 0.5, 90, 90),
+            true,
+            "0.70 against 0.60",
+        ),
+        (
+            "worst cell",
+            even,
+            judged(0.50, 0.0, 1, 1),
+            false,
+            "0.60 against 0.50",
+        ),
+        // closer than the margin, but one of them has a flagged cell
+        (
+            "grade",
+            judged(0.41, 0.0, 90, 20),
+            judged(0.39, 0.0, 10, 20),
+            false,
+            "0.41 against 0.39",
+        ),
+        (
+            "grade",
+            judged(0.19, 0.0, 10, 20),
+            judged(0.21, 0.0, 90, 20),
+            true,
+            "0.21 against 0.19",
+        ),
+        // few blocks, because most of the part has none
+        (
+            "free quads",
+            judged(0.60, 0.98, 1, 20),
+            judged(0.57, 0.0, 9, 20),
+            true,
+            "0.0 % against 98.0 %",
+        ),
+        (
+            "blocks",
+            even,
+            judged(0.56, 0.0, 9, 90),
+            true,
+            "9 against 10",
+        ),
+        (
+            "blocks",
+            even,
+            judged(0.64, 0.0, 11, 1),
+            false,
+            "10 against 11",
+        ),
+        (
+            "irregular nodes",
+            even,
+            judged(0.60, 0.0, 10, 19),
+            true,
+            "19 against 20",
+        ),
+        (
+            "irregular nodes",
+            even,
+            judged(0.60, 0.0, 10, 21),
+            false,
+            "20 against 21",
+        ),
+        ("a tie", even, even, false, "default"),
+    ] {
+        let (got, why) = field_is_better(centre, field);
+        assert_eq!(got, better, "{what}: {why}");
+        assert!(why.contains(says), "{what}: {why}");
+    }
 }
 
 /// Keep: the names can be changed by hand and the section stays whole
