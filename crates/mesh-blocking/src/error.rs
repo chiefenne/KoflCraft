@@ -20,6 +20,10 @@ pub enum ErrorCode {
     UnknownPatch,
     /// A value that could not be written as JSON.
     SerializationFailed,
+    /// The 2D mesh of the blocks could not be made.
+    GenerationFailed,
+    /// The 2D mesh was made and did not pass its check.
+    ValidationFailed,
 }
 
 #[derive(Debug, Serialize)]

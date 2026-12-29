@@ -84,36 +84,8 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
 
-/// How fine the mesh is: each level is √2 finer than the one before.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "lowercase")]
-pub enum Level {
-    #[default]
-    Coarse,
-    Medium,
-    Fine,
-}
-
-impl Level {
-    /// The `size_factor` of [`duct::setup`]: `fine` is its default sizing.
-    pub fn factor(self) -> f64 {
-        match self {
-            Self::Coarse => 2.0,
-            Self::Medium => std::f64::consts::SQRT_2,
-            Self::Fine => 1.0,
-        }
-    }
-
-    /// Cells around a swept section (`mesher.default: auto`): 16, 24, 32
-    /// (maintainer, 2026-11-30; 32 is the fill's own default).
-    pub fn cells_around(self) -> usize {
-        match self {
-            Self::Coarse => 16,
-            Self::Medium => 24,
-            Self::Fine => 32,
-        }
-    }
-}
+/// How fine the mesh is (shared with the 2D blocks of MurmelCraft).
+pub use mesh_blocking::section::settings::Level;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]

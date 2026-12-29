@@ -131,6 +131,8 @@ impl From<mesh_blocking::BlockError> for EngineError {
             Block::InvalidArguments => ErrorCode::InvalidArguments,
             Block::UnknownPatch => ErrorCode::UnknownPatch,
             Block::SerializationFailed => ErrorCode::SerializationFailed,
+            Block::GenerationFailed => ErrorCode::GenerationFailed,
+            Block::ValidationFailed => ErrorCode::ValidationFailed,
         };
         Self {
             code,

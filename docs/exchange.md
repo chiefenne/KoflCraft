@@ -28,7 +28,8 @@ reads the files and settings that 1.0.0 reads (`docs/release.md`).
 
 ### Running threads
 
-None that touches the blocking editor.
+"Edit 2D blocks in MurmelCraft": the 2D blocks of a section in the
+blocking editor, first the shared crate, then MurmelCraft.
 
 ### Merged since last update (to `main`)
 
@@ -40,6 +41,17 @@ None that touches the blocking editor.
   #231 to #233 `growth` and `tabulated` edge laws and ICEM import; #234,
   #235 `mesh.connect`; #237 to #243 porous structures (`mesh-porous`);
   #240 to #242 zones with materials in block meshes, finned pipe.
+
+### 2D blocks in `mesh-blocking`
+
+- New module `mesh_blocking::section` with the file
+  `koflcraft.section-blocks` (`blocks.json` of a 2D part, PL-23).
+  `section::change::Edited::open(blocks, settings)` takes the bytes of
+  the file and of the `settings.json` beside it, `change(&[Change])` gives
+  the blocks with the changes made and the section meshed again (0.3 s for
+  the 8,140 cells of the flue gas channel), `text()` the bytes to save.
+- `ErrorCode` has two more kinds, `GenerationFailed` and
+  `ValidationFailed`. No other change for the 3D blocking editor.
 
 ### The table of regions in the flow space file (KC #260)
 
@@ -171,6 +183,7 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
 - 2026-12-24 09:40 KC #272: a closed gap between two meshed parts
   joins them in the mesh. No change to `mesh-flow`, `mesh-step` or the
   file format.
+- 2026-12-29 the 2D blocks and their changes are in `mesh-blocking`.
 - 2026-12-29 KoflCraft 1.1.1 released (tag `v1.1.1`, branch `release-1-1`).
 - 2026-12-27 KoflCraft 1.1.0 released (tag `v1.1.0`), together with
   MurmelCraft 1.1.0 and FoehnCraft 2.4.0.

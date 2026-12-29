@@ -13,7 +13,7 @@ use std::path::Path;
 use mesh_engine::mesh2d::blocks::{self, BLOCKS_FORMAT};
 use mesh_engine::mesh2d::edit::{self, Change};
 use mesh_engine::mesh2d::settings::{BlockLayout, Cells, Dimension, Plan, Quads, Sides};
-use mesh_engine::mesh2d::{self, Part, SECTION_FORMAT, Section, build};
+use mesh_engine::mesh2d::{self, Part, SECTION_FORMAT, Section, build, change};
 use mesh_engine::settings::{self, MeshSettings};
 use mesh_engine::{Units, step_input, surface};
 use serde::{Deserialize, Serialize};
@@ -940,37 +940,6 @@ pub(crate) fn set(input: Value, ctx: &Context) -> Run {
     }))
 }
 
-/// One change of the blocks of a section.
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case", deny_unknown_fields)]
-pub enum BlockChange {
-    /// The cells of a block along its two directions.
-    Cells { block: usize, cells: [usize; 2] },
-    /// Move a corner by a distance in x and y.
-    Move { corner: usize, by: [f64; 2] },
-    /// Cut a block in two, across the text of the block in the picture or
-    /// along it, at a share of its length (the middle when absent); with
-    /// `row` through all blocks of the row.
-    Split {
-        block: usize,
-        line: SplitLine,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        at: Option<f64>,
-        #[serde(default)]
-        row: bool,
-    },
-    /// Take a block out: free quads in its place.
-    Delete { block: usize },
-}
-
-/// How the new line of a split runs against the text of the block.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum SplitLine {
-    Across,
-    Along,
-}
-
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetBlocksInput {
@@ -979,7 +948,7 @@ pub struct SetBlocksInput {
     /// The new plan directory.
     pub output: String,
     #[serde(default)]
-    pub changes: Vec<BlockChange>,
+    pub changes: Vec<change::Change>,
     /// The settings; the `settings.json` beside the blocks when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings: Option<String>,
@@ -1012,60 +981,9 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         "plan": true,
     }))?;
     let mut p = prepare_blocks(&build, file, ctx)?;
-    let from_1 = |number: usize| {
-        number.checked_sub(1).ok_or_else(|| {
-            Diagnostic::new(
-                "invalid_arguments",
-                "the numbers of the blocks and corners start at 1",
-            )
-        })
-    };
-    let (mut changes, mut moves) = (Vec::new(), Vec::new());
-    let (mut splits, mut deleted) = (Vec::new(), Vec::new());
-    for change in &i.changes {
-        match *change {
-            BlockChange::Cells { block, cells } => changes.push((from_1(block)?, cells)),
-            BlockChange::Move { corner, by } => moves.push((from_1(corner)?, by)),
-            BlockChange::Split {
-                block,
-                line,
-                at,
-                row,
-            } => splits.push(build::Split {
-                block: from_1(block)?,
-                direction: usize::from(line == SplitLine::Along),
-                share: at.unwrap_or(0.5),
-                row,
-            }),
-            BlockChange::Delete { block } => deleted.push(from_1(block)?),
-        }
-    }
-    let seen: Vec<[f64; 2]> = p
-        .plan
-        .given
-        .as_ref()
-        .map_or_else(Vec::new, |g| g.corners.iter().map(|c| c.seen).collect());
-    let cells = |p: &Prepared2d| -> Vec<[usize; 2]> {
-        p.plan.given.as_ref().map_or_else(Vec::new, |g| {
-            (0..g.blocks.len()).map(|b| g.cells(b)).collect()
-        })
-    };
-    let before = cells(&p);
-    let mut notes = build::move_corners(&p.section, &mut p.plan, &moves)?;
-    notes.extend(build::set_cells(&p.section, &mut p.plan, &changes)?);
-    let wanted: Vec<[f64; 2]> = p.plan.given.as_ref().map_or_else(Vec::new, |g| {
-        moves.iter().map(|m| g.corners[m.0].at).collect()
-    });
-    let of = build::split_and_delete(&p.section, &mut p.plan, &splits, &deleted)?;
-    let renumbered = match (deleted.is_empty(), splits.is_empty()) {
-        (false, _) => "Corners, and the blocks after a deleted one, have new numbers",
-        (true, false) => "Corners have new numbers",
-        (true, true) => "",
-    };
-    if !renumbered.is_empty() {
-        notes.push(format!("{renumbered}; look them up in the new picture"));
-    }
-    p.changed = Some(notes);
+    let done = change::apply(&p.section, &mut p.plan, &i.changes)?;
+    let (before, of, in_parts) = (&done.before, &done.of, &done.cut);
+    p.changed = Some(done.notes.clone());
     let mut answer = run(&build, p, ctx)?;
     // what the change took along, read from the file as it was written
     let after: Value = json_file(
@@ -1074,13 +992,6 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
     )?;
     let none = Vec::new();
     let blocks = after["blocks"].as_array().unwrap_or(&none);
-    // the blocks that were cut: those named first, then the rest of a row
-    let mut in_parts: Vec<usize> = splits.iter().map(|s| s.block).collect();
-    for (k, &b) in of.iter().enumerate() {
-        if of[..k].contains(&b) && !in_parts.contains(&b) {
-            in_parts.push(b);
-        }
-    }
     // every block with the one it was, but for the parts of a cut one
     let same: Vec<(usize, &Value)> = of
         .iter()
@@ -1097,7 +1008,7 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         .collect();
     let along: Vec<String> = same
         .iter()
-        .filter(|(b, _)| !changes.iter().any(|c| c.0 == *b))
+        .filter(|(b, _)| !done.cells.iter().any(|c| c.0 == *b))
         .map(|(_, after)| after["number"].to_string())
         .collect();
     let parts: Vec<Value> = in_parts
@@ -1129,7 +1040,7 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         })
         .collect();
     let took = match along.len() {
-        0 if changes.is_empty() => "The cells of the blocks stay.".to_owned(),
+        0 if done.cells.is_empty() => "The cells of the blocks stay.".to_owned(),
         0 => "No other block changed.".to_owned(),
         n => format!(
             "{} {} changed along, as blocks that share an edge share its cells.",
@@ -1143,23 +1054,93 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
     ));
     answer["changed"] = json!(changed);
     answer["split"] = json!(parts);
-    answer["deleted"] = deleted.iter().map(|b| b + 1).collect();
+    answer["deleted"] = done.deleted.iter().map(|b| b + 1).collect();
     // the corners can have new numbers: the one that is where it was put
     let place =
         |c: &Value| -> Option<[f64; 2]> { Some([c["at"][0].as_f64()?, c["at"][1].as_f64()?]) };
     let off = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
-    answer["moved"] = moves
+    answer["moved"] = done
+        .moves
         .iter()
-        .zip(&wanted)
-        .map(|(&(c, _), &to)| {
+        .map(|m| {
             let at = after["corners"]
                 .as_array()
                 .unwrap_or(&none)
                 .iter()
                 .filter_map(place)
-                .min_by(|a, b| off(*a, to).total_cmp(&off(*b, to)));
-            json!({"corner": c + 1, "from": seen[c], "to": at})
+                .min_by(|a, b| off(*a, m.to).total_cmp(&off(*b, m.to)));
+            json!({"corner": m.corner + 1, "from": m.from, "to": at})
         })
         .collect();
     Ok(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A blocks file changed in memory (`Edited`, the way of MurmelCraft's
+    /// window) is, byte for byte, the file `section.set_blocks` writes for
+    /// the same changes, also for a second change on top of the first;
+    /// opened and not changed it is the file it was; a refused change
+    /// leaves it as it is.
+    /// Breaks when: the window starts a change from the blocks as they
+    /// were laid again on opening (up to 7 mm off in the channel), or
+    /// takes its sizes from elsewhere than the settings beside the file.
+    /// No other test compares the two ways in.
+    #[test]
+    fn blocks_changed_in_memory_are_those_of_the_tool() {
+        let dir = std::env::temp_dir().join(format!("kofl-edited-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |name: &str| dir.join(name).to_str().unwrap().to_owned();
+        let part = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-fixtures/flue-gas-channel/Flue_Gas_Channel.step"
+        );
+        let ctx = Context::cli();
+        let done = |tool: &str, input: Value| {
+            let e = crate::call(tool, input, &ctx);
+            assert!(e.ok(), "{tool}: {:?}", e.diagnostics);
+        };
+        done(
+            "mesh.build",
+            json!({"geometry": part, "output": at("plan"), "cells": "quads", "level": "coarse", "plan": true}),
+        );
+        let file = |plan: &str| std::fs::read(dir.join(plan).join("blocks.json")).unwrap();
+        let settings = std::fs::read(dir.join("plan/settings.json")).unwrap();
+        let mut open = change::Edited::open(&file("plan"), &settings).unwrap();
+        assert_eq!(open.text().unwrap(), file("plan"));
+        let mut from = "plan";
+        for (to, changes) in [
+            (
+                "one",
+                json!([
+                    {"split": {"block": 4, "line": "across"}},
+                    {"move": {"corner": 60, "by": [0.005, 0.002]}},
+                    {"cells": {"block": 9, "cells": [20, 8]}},
+                ]),
+            ),
+            (
+                "two",
+                json!([
+                    {"split": {"block": 12, "line": "across", "at": 0.3, "row": true}},
+                    {"delete": {"block": 30}},
+                ]),
+            ),
+        ] {
+            done(
+                "section.set_blocks",
+                json!({"blocks": format!("{}/blocks.json", at(from)), "output": at(to), "changes": changes}),
+            );
+            let changes: Vec<change::Change> = serde_json::from_value(changes).unwrap();
+            open = open.change(&changes).unwrap().0;
+            assert!(open.text().unwrap() == file(to), "{to}: another file");
+            from = to;
+        }
+        let gone = change::Change::Delete { block: 999 };
+        assert!(open.change(&[gone]).is_err());
+        assert!(open.text().unwrap() == file("two"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }
