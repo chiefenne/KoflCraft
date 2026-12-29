@@ -1718,7 +1718,10 @@ fn nonconvex_duct_preserves_volume_and_exposes_each_port_layer(only: &str) {
         let polyhedra = report["polyhedra"].as_i64().unwrap();
         let core = polyhedra - report["layer_polyhedra"].as_i64().unwrap();
         if dir == "manifold" {
-            assert!((48_500..50_500).contains(&core), "{core}");
+            // 54,752 on the CI runner and 54,681 elsewhere since the points
+            // inside stand closer to the wall's own (MD-24, #303);
+            // 49,737 just before that change
+            assert!((53_500..56_000).contains(&core), "{core}");
         }
         let shape = &report["core_sphericity"];
         let thresholds = if dir == "elbow" {

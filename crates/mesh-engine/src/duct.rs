@@ -2088,9 +2088,7 @@ fn generate_run(
         // the viewer files are in metres too
         let in_metres = (extra.units != Units::Metres).then(|| {
             let mut m = mesh.clone();
-            for p in &mut m.points {
-                *p = *p * metres;
-            }
+            m.scale(metres);
             m
         });
         let viewed = in_metres.as_ref().unwrap_or(&mesh);

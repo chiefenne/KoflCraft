@@ -177,3 +177,42 @@ fn proposed_blocks_say_the_unit_of_their_stl() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Keep rule (SW-18). Invariant (GEO-07): every node of the Gmsh file is in
+/// metres, also the points it adds inside the polyhedral cells. They kept
+/// the millimetres of the STL, so the tetrahedra round them reached a
+/// thousand times out of the mesh.
+#[test]
+fn every_node_of_the_gmsh_file_is_in_metres() {
+    let dir = fresh("gmsh");
+    std::fs::write(dir.join("bar.stl"), bar_stl()).unwrap();
+    let (ok, out) = kofl(&dir, &["mesh", "bar.stl", "bar", "--gmsh"]);
+    assert!(ok, "{out}");
+    let text = std::fs::read_to_string(dir.join("bar/mesh.msh")).unwrap();
+    let nodes = text
+        .split_once("$Nodes\n")
+        .and_then(|(_, rest)| rest.split_once("$EndNodes"))
+        .unwrap()
+        .0;
+    // the coordinate lines are the ones of three numbers
+    let mut count = 0;
+    for line in nodes.lines() {
+        let numbers: Vec<f64> = line
+            .split_whitespace()
+            .map(|n| n.parse().unwrap())
+            .collect();
+        if let [x, y, z] = numbers[..] {
+            count += 1;
+            let inside = |v: f64, end: f64| (-1e-12..=end + 1e-12).contains(&v);
+            assert!(
+                inside(x, 2e-3) && inside(y, 1e-3) && inside(z, 1e-3),
+                "node at {line}"
+            );
+        }
+    }
+    let report = read(dir.join("bar/report.json"));
+    let report = report.get("report").unwrap_or(&report);
+    assert!(report["polyhedra"].as_u64().unwrap() > 0, "{report}");
+    assert!(count > 100, "{count}");
+    std::fs::remove_dir_all(dir).unwrap();
+}

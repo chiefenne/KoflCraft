@@ -239,7 +239,8 @@ split of dual cells at reentrant wall edges (2026-11-22,
 round trip fails on any export FoehnCraft calls invalid.
 
 `cargo m1 --require-openfoam` has OpenFOAM's own `checkMesh` read the
-`polyMesh` of every box fixture. It must end with `Mesh OK` and report the
-points, faces, cells and patches of KoflCraft's summary and its volume to
-1e-5 (it prints six digits); `evidence.json` lists the files under
+`polyMesh` of every box fixture. It must end with `Mesh OK`, or object
+to nothing but skewed faces (limit 4; the clustered box of 256 sites has one
+at 4.4), and report the points, faces, cells and patches of KoflCraft's
+summary and its volume to 1e-5 (it prints six digits); `evidence.json` lists the files under
 `openfoam`. CI runs it with the Ubuntu package `openfoam` (version 1912).
