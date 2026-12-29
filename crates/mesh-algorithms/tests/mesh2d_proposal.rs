@@ -430,7 +430,7 @@ fn the_proposal_shows_the_place_with_free_quads() {
     let notes = vec!["Place 1: a rounded end".to_owned()];
     let picture = proposal::svg(&m, &report, &proposal, &names, &notes, 1200.0, Some("mm"));
     assert!(picture.starts_with("<svg"));
-    assert!(picture.contains("free quads where a block failed"));
+    assert!(picture.contains("free quads in place of a block"));
     assert!(picture.contains("Place 1: a rounded end"));
     assert!(picture.contains(">1</text>"), "the number of the place");
     for block in &report.blocks.as_ref().unwrap().laid {

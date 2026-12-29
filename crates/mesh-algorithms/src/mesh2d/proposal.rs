@@ -508,7 +508,7 @@ pub fn svg(
         ));
     }
     if !report.regions.is_empty() {
-        marks.push((Mark::Swatch(FREE), "free quads where a block failed"));
+        marks.push((Mark::Swatch(FREE), "free quads in place of a block"));
     }
     marks.push((Mark::Dot(THREE), "three cells meet"));
     marks.push((Mark::Dot(FIVE), "five cells meet"));

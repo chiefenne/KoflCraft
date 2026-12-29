@@ -2182,6 +2182,41 @@ most.
 
 ### Open
 
-- Splitting and deleting a block.
 - How far a corner can go is found by trying; the refusal does not name the
   furthest place that works.
+
+## Step 2, part 4c: a block split, and one deleted
+
+### Method
+
+A split cuts a block at a line of the nodes it was laid with. The line ends
+on the two sides it meets, in a corner that is there or a new one, so the
+blocks beside stay whole and get a side of one edge more: a T corner, which
+the balances of the counts (part 4a) already handle. A cut of the whole row goes on from such a corner into
+the block that has it inside a side, at the node there, and ends at a wall, an
+open place, or a corner that is an end of the sides around it. Every step takes
+a line of nodes that is no side yet, so it comes to an end also when a row
+crosses itself or closes to a ring. The nodes, the cells
+asked for by the sizes and those set by hand are shared out between the
+parts. A deleted block goes with the edges and corners no other block has;
+its place is open, and open places get free quads as where a block fails.
+
+### Trial
+
+Up to ten blocks of each of the eleven layouts:
+
+| Change | Tried | Every other block kept |
+| --- | --- | --- |
+| cut in the middle, both directions | 184 | 153, and 31 refused for want of 4 cells |
+| then 4 cells more in the first part | 153 | 147 |
+| the block deleted | 92 | 89 |
+
+After every one of the 153 cuts the mesh has the same number of cells and a
+worst cell within 0.005. With four cells more in one part the worst cell
+loses 0.002 at the median and 0.21 at most, with a block deleted nothing at
+the median and 0.17 at most. The three deletes that lose another block leave a
+side that no longer follows the wall, and are refused by the command.
+
+### Open
+
+- Adding a block other than by a split.

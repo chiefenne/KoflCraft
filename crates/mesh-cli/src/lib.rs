@@ -31,7 +31,8 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl section set FILE.section.json NEW_FILE.section.json [--rename OLD=NEW]... [--role NAME=ROLE]...
             [--moving NAME]... [--fixed NAME]... [--join NEW=A,B,...]... [--split NAME]... [--pick NAME=X,Y]...
   kofl section set-blocks PLAN/blocks.json NEW_PLAN_DIR [--cells NUMBER=ALONGxACROSS]... [--move NUMBER=X,Y]...
-            [--settings FILE]
+            [--split NUMBER=across|along[:SHARE]]... [--split-row NUMBER=across|along[:SHARE]]...
+            [--delete NUMBER]... [--settings FILE]
   kofl heal SURFACE.stl|.vtkhdf [NEW_FILE.vtkhdf|.stl [--all]] [--patches FILE]
             [--weld-tol X] [--cell-size X]
   kofl inspect CONFIG.json
@@ -799,6 +800,44 @@ fn set_blocks_input(
                     )
                 })?;
                 changes.push(json!({"move": {"corner": corner, "by": by}}));
+            }
+            "--split" | "--split-row" => {
+                let read = || {
+                    let (block, how) = value.split_once('=')?;
+                    let block = block.trim().parse::<usize>().ok().filter(|&n| n > 0)?;
+                    let (line, at) = match how.split_once(':') {
+                        Some((line, at)) => (line, Some(at.trim().parse::<f64>().ok()?)),
+                        None => (how, None),
+                    };
+                    let line = Some(line.trim()).filter(|l| ["across", "along"].contains(l))?;
+                    let mut split = json!({"block": block, "line": line});
+                    if let Some(at) = at.filter(|a| a.is_finite()) {
+                        split["at"] = json!(at);
+                    }
+                    if flag == "--split-row" {
+                        split["row"] = json!(true);
+                    }
+                    Some(split)
+                };
+                let split = read().ok_or_else(|| {
+                    Diagnostic::new(
+                        "invalid_arguments",
+                        format!(
+                            "{flag} takes NUMBER=across or NUMBER=along, such as 12=across (block 12 is cut in two by a line across its text in the picture) or 12=across:0.3 (at 0.3 of its length), not {value}"
+                        ),
+                    )
+                })?;
+                changes.push(json!({ "split": split }));
+            }
+            "--delete" => {
+                let block = value.trim().parse::<usize>().ok().filter(|&n| n > 0);
+                let block = block.ok_or_else(|| {
+                    Diagnostic::new(
+                        "invalid_arguments",
+                        format!("--delete takes the number of a block in the picture, not {value}"),
+                    )
+                })?;
+                changes.push(json!({"delete": {"block": block}}));
             }
             "--settings" if input.get("settings").is_none() => input["settings"] = json!(value),
             _ => return Err(usage()),
