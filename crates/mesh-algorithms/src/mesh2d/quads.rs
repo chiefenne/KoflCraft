@@ -148,6 +148,9 @@ pub struct Blocks {
     /// smoothed: every second node of the finished mesh along a side of a
     /// block, by its number.
     pub laid_at: HashMap<usize, P2>,
+    /// The nodes of the finished mesh at the inner corners moved by hand,
+    /// which the smoothing left where they were put.
+    pub held: Vec<usize>,
     /// Whether the blocks were given ([`super::given`]) and not laid by
     /// the mesher.
     pub given: bool,

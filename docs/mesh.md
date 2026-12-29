@@ -1461,14 +1461,30 @@ A change is refused, and nothing written, when a block would get a folded
 cell or one below the quality limit, or when the number does not fit the
 corners of the walls; the answer says which block and why.
 
+**Move a corner by hand.** The corners have blue numbers in the picture,
+and a ruler is below it:
+
+```
+kofl section set-blocks plan/blocks.json plan2 --move 28=-0.01,0.005
+```
+
+moves corner 28 by -0.01 in x and 0.005 in y, in the unit of the part, from
+where the picture shows it. A corner inside is held exactly there; the
+smoothing moves everything around it. A corner on a wall slides along the
+wall to the nearest place and stays between the corners beside it; it can end
+a little further on, where the wall layers have a node. One that lies in a
+corner of the wall stays. The blocks keep their cells (`--cells` changes them,
+also in the same command), and the answer says under `moved` where each corner
+went. A move that would spoil a block is refused like a number of cells.
+
 The sizes and wall layers are those of the `settings.json` beside the
 file, or of `--settings FILE`. With other sizes (`--max-size`, or the
 settings edited) the blocks keep their lines: the cells set by hand stay,
 all others follow the sizes. In the file, `by_hand` of a block holds its
 numbers set by hand, `start` of the corners, edges and blocks is where the
 mesher lays them from (at twice the size of the cells, before the mesh is
-smoothed), `asked` the cells the sizes asked for along an edge and
-`on_wall` whether a corner lies on the wall layers or the boundary. These
+smoothed), `asked` the cells the sizes asked for along an edge, `held`
+whether an inner corner was moved by hand and `on_wall` whether a corner lies on the wall layers or the boundary. These
 keys are the mesher's own: change the blocks with the command. Files of
 version 1 are not read; write them again with `--plan`.
 

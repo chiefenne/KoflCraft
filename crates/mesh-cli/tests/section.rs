@@ -1101,3 +1101,100 @@ fn the_cells_of_a_block_are_set_by_hand() {
     std::fs::write(dir.join("alone/blocks.json"), &before).unwrap();
     refused("alone/blocks.json", "4=40x4", "--settings");
 }
+
+/// Keep: `--move` moves a corner by a distance from where the picture
+/// shows it (PL-23): one inside lies there in the plan and in the mesh of
+/// it, also after another change; one on a wall slides, and the answer
+/// says where it went; what cannot be done is refused with the reason and
+/// nothing is written.
+/// Breaks when: the distance is taken from where the blocks are laid and
+/// not from where the picture shows the corner, or the file does not say
+/// that the corner is held.
+#[test]
+fn a_corner_of_a_block_is_moved_by_hand() {
+    let dir = fresh("move-corner");
+    let part = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-fixtures/flue-gas-channel/Flue_Gas_Channel.step");
+    std::fs::copy(part, dir.join("channel.step")).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let (ok, r) = kofl(&dir, args);
+        assert!(ok, "{args:?}: {r}");
+        r
+    };
+    run(&[
+        "mesh",
+        "channel.step",
+        "plan",
+        "--cells",
+        "quads",
+        "--level",
+        "coarse",
+        "--plan",
+    ]);
+    let place = |file: &str, corner: usize| -> [f64; 2] {
+        let file = read(dir.join(file).join("blocks.json"));
+        let c = &file["corners"][corner - 1];
+        assert_eq!(c["number"], corner);
+        [c["at"][0].as_f64().unwrap(), c["at"][1].as_f64().unwrap()]
+    };
+    let near = |a: [f64; 2], b: [f64; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) < 1e-9;
+    // 28 where five blocks meet below the first vane, 11 on the outer
+    // wall of the bend
+    let (inner, wall) = (place("plan", 28), place("plan", 11));
+    let r = run(&[
+        "section",
+        "set-blocks",
+        "plan/blocks.json",
+        "one",
+        "--move",
+        "28=-0.01,0.005",
+        "--move",
+        "11=0.02,0",
+    ]);
+    let to = [inner[0] - 0.01, inner[1] + 0.005];
+    assert!(near(place("one", 28), to));
+    let slid = place("one", 11);
+    assert!(
+        slid[0] > wall[0] + 0.01 && slid[1] < wall[1] - 1e-3,
+        "{slid:?}"
+    );
+    assert_eq!(r["changed"], serde_json::json!([]));
+    assert_eq!(r["moved"][0]["corner"], 28);
+    assert_eq!(r["moved"][1]["to"], serde_json::json!(slid));
+    let next = r["next"].as_str().unwrap();
+    assert!(next.contains("Corner 11 lies on a wall"), "{next}");
+    let one = read(dir.join("one/blocks.json"));
+    assert_eq!(one["corners"][27]["held"], true);
+    assert_eq!(one["corners"][10]["held"], false);
+
+    run(&[
+        "section",
+        "set-blocks",
+        "one/blocks.json",
+        "two",
+        "--cells",
+        "4=40x4",
+    ]);
+    run(&["mesh", "two/blocks.json", "mesh"]);
+    assert!(near(place("mesh", 28), to));
+
+    let refused = |change: &str, says: &str| {
+        let (ok, e) = kofl(
+            &dir,
+            &[
+                "section",
+                "set-blocks",
+                "plan/blocks.json",
+                "refused",
+                "--move",
+                change,
+            ],
+        );
+        assert!(!ok && e.to_string().contains(says), "{change}: {e}");
+        assert!(!dir.join("refused").exists(), "{change}");
+    };
+    refused("28=0.05", "NUMBER=X,Y");
+    refused("999=0,0.01", "1 to 124");
+    refused("28=0.05,0", "get free quads");
+    refused("5=0.7,0", "would pass corner 11");
+}

@@ -59,7 +59,7 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 /// has no blocks. `size` is the size of the cells the blocks were laid
 /// with, and `from` the blocks when they were given: what was asked for by
 /// hand stays with them. With `numbered` the picture has the numbers of
-/// the blocks.
+/// the blocks and of their corners, and a ruler.
 pub fn proposed(
     section: &Section,
     mesh: &Mesh2,
@@ -82,8 +82,11 @@ pub fn proposed(
         .corners
         .iter()
         .zip(&start.corners)
-        .map(|(c, start)| {
+        .enumerate()
+        .map(|(k, (c, start))| {
             json!({
+                "number": k + 1,
+                "held": start.held,
                 "start": start.at,
                 "on_wall": start.on_wall,
                 "at": at(c.node),
@@ -279,7 +282,13 @@ pub fn proposed(
     }
     let names: Vec<String> = section.boundaries.iter().map(|b| b.name.clone()).collect();
     let picture = mesh_algorithms::mesh2d::proposal::svg(
-        mesh, made, &proposal, &names, &notes, 1600.0, numbered,
+        mesh,
+        made,
+        &proposal,
+        &names,
+        &notes,
+        1600.0,
+        numbered.then(|| section.units.name()),
     );
     Some(Proposed {
         file,
@@ -291,7 +300,11 @@ pub fn proposed(
 #[derive(Deserialize)]
 struct FileCorner {
     start: P2,
+    at: P2,
     on_wall: bool,
+    /// An inner corner moved by hand; files without the key have none.
+    #[serde(default)]
+    held: bool,
 }
 
 #[derive(Deserialize)]
@@ -376,6 +389,8 @@ pub fn read(file: Value) -> Result<(Section, Given), EngineError> {
             .map(|c| given::Corner {
                 at: c.start,
                 on_wall: c.on_wall,
+                seen: c.at,
+                held: c.held,
             })
             .collect(),
         edges,

@@ -268,7 +268,9 @@ fn escaped(text: &str) -> String {
 /// three or five cells meet, and the places with free quads numbered as
 /// in `report.regions`. Blocks with a cell below the good limit are
 /// yellow. `names` label the boundaries, and `notes` are the lines below
-/// the picture. With `numbered` every block has its number too, from 1.
+/// the picture. With `numbered`, the unit of the lengths, every block and
+/// every corner has its number too, from 1, and a ruler in that unit is
+/// below the picture.
 pub fn svg(
     mesh: &Mesh2,
     report: &Report,
@@ -276,7 +278,7 @@ pub fn svg(
     names: &[String],
     notes: &[String],
     width: f64,
-    numbered: bool,
+    numbered: Option<&str>,
 ) -> String {
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
@@ -289,7 +291,7 @@ pub fn svg(
     let span = [(max[0] - min[0]).max(1e-300), (max[1] - min[1]).max(1e-300)];
     let s = (width - 20.0) / span[0];
     let below = span[1] * s + 20.0;
-    let rows = 2 + names.len().div_ceil(4) + notes.len();
+    let rows = 2 + names.len().div_ceil(4) + notes.len() + 2 * usize::from(numbered.is_some());
     let height = below + 18.0 * rows as f64 + 10.0;
     let at = |p: P2| (10.0 + (p[0] - min[0]) * s, 10.0 + (max[1] - p[1]) * s);
     let mut out = String::new();
@@ -399,7 +401,7 @@ pub fn svg(
             turn += 180.0;
         }
         let cells = format!("{}×{}", block.cells[0], block.cells[1]);
-        let label = if numbered {
+        let label = if numbered.is_some() {
             format!("{}: {cells}", number + 1)
         } else {
             cells
@@ -413,7 +415,7 @@ pub fn svg(
         };
         let (label, size) = match size(&label, long, high) {
             fits if fits >= 5.0 => (label, fits),
-            _ if numbered => {
+            _ if numbered.is_some() => {
                 let label = (number + 1).to_string();
                 let upright = size(&label, long.min(high), long.min(high));
                 turn = 0.0;
@@ -453,6 +455,10 @@ pub fn svg(
         );
     }
 
+    if numbered.is_some() {
+        corner_numbers(&mut out, mesh, proposal, &at, width);
+    }
+
     // the places with free quads, numbered
     for (r, region) in report.regions.iter().enumerate() {
         // on the cell of the place that is nearest to its middle
@@ -487,8 +493,8 @@ pub fn svg(
     let mut marks = vec![
         (
             Mark::Line,
-            if numbered {
-                "edge of a block (12: 8×4 is block 12, 8 cells along the text and 4 across)"
+            if numbered.is_some() {
+                "edge of a block (12: 8×4 is block 12, 8 cells along the text and 4 across; blue numbers: corners)"
             } else {
                 "edge of a block (8×4: 8 cells along the text and 4 across)"
             },
@@ -557,8 +563,101 @@ pub fn svg(
         );
         y += 18.0;
     }
+    if let Some(unit) = numbered {
+        ruler(&mut out, s, y, unit);
+    }
     out.push_str("</svg>\n");
     out
+}
+
+/// The number of every corner in blue beside it, in the widest gap
+/// between its edges, as large as the shortest of them lets it be.
+fn corner_numbers(
+    out: &mut String,
+    mesh: &Mesh2,
+    proposal: &Proposal,
+    at: &dyn Fn(P2) -> (f64, f64),
+    width: f64,
+) {
+    let mut ways: Vec<Vec<f64>> = vec![Vec::new(); proposal.corners.len()];
+    let mut short = vec![f64::INFINITY; proposal.corners.len()];
+    for edge in &proposal.edges {
+        let path: Vec<(f64, f64)> = edge.nodes.iter().map(|&v| at(mesh.nodes[v])).collect();
+        let long: f64 = path
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).hypot(w[1].1 - w[0].1))
+            .sum();
+        let n = path.len();
+        for (corner, from, to) in [
+            (edge.corners[0], path[0], path[1]),
+            (edge.corners[1], path[n - 1], path[n - 2]),
+        ] {
+            ways[corner].push((to.1 - from.1).atan2(to.0 - from.0));
+            short[corner] = short[corner].min(long);
+        }
+    }
+    for (number, corner) in proposal.corners.iter().enumerate() {
+        let ways = &mut ways[number];
+        ways.sort_by(f64::total_cmp);
+        let turn = std::f64::consts::TAU;
+        let (gap, way) = (0..ways.len())
+            .map(|k| {
+                let next = ways.get(k + 1).copied().unwrap_or(ways[0] + turn);
+                (next - ways[k], 0.5 * (next + ways[k]))
+            })
+            .max_by(|a, b| a.0.total_cmp(&b.0))
+            .unwrap_or((turn, 0.0));
+        let label = (number + 1).to_string();
+        let size = (0.3 * short[number]).clamp(1.0, 9.0);
+        // clear of the dot at the corner and of the edges beside the gap
+        let wide = 0.3 * size * label.len() as f64;
+        let off =
+            (0.6 * size.max(wide) / (0.5 * gap).sin().abs().max(0.4)).max(0.6 * size) + 0.35 * size;
+        let (x, y) = at(mesh.nodes[corner.node]);
+        let (x, y) = (x + off * way.cos(), y + off * way.sin());
+        let x = x.clamp(wide + 1.0, width - wide - 1.0);
+        let _ = writeln!(
+            out,
+            r##"<text class="corner" x="{x:.2}" y="{y:.2}" dy="0.35em" text-anchor="middle" font-size="{size:.1}" font-weight="700" fill="#1864ab" stroke="white" stroke-width="{:.2}" paint-order="stroke">{label}</text>"##,
+            0.25 * size
+        );
+    }
+}
+
+/// A ruler of ten parts at height `y`, `s` pixels to the unit: 1, 2 or 5
+/// times a power of ten long, a fifth of 1600 pixels at most.
+fn ruler(out: &mut String, s: f64, y: f64, unit: &str) {
+    let most = 320.0 / s;
+    let power = 10f64.powf(most.log10().floor());
+    let long = [5.0, 2.0, 1.0]
+        .into_iter()
+        .map(|k| k * power)
+        .find(|&l| l <= most)
+        .unwrap_or(power);
+    let (x, y) = (12.0, y + 6.0);
+    let mut path = format!("M{x:.2},{y:.2}H{:.2}", x + long * s);
+    for k in 0..=10 {
+        let tick = if k % 5 == 0 { 9.0 } else { 5.0 };
+        let _ = write!(
+            path,
+            "M{:.2},{y:.2}v-{tick}",
+            x + 0.1 * f64::from(k) * long * s
+        );
+    }
+    let _ = writeln!(
+        out,
+        r##"<path class="ruler" fill="none" stroke="#1f2933" stroke-width="1" d="{path}"/><text x="{:.0}" y="{y:.0}" font-size="12" fill="#1f2933">{} {} long, {} from tick to tick; x to the right, y up</text>"##,
+        x + long * s + 10.0,
+        short_number(long),
+        escaped(unit),
+        short_number(0.1 * long)
+    );
+}
+
+/// A number with its rounding taken off.
+fn short_number(x: f64) -> String {
+    let text = format!("{x:.9}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 /// Pictures of [`svg`] below each other as one, each under its title; an

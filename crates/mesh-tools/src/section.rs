@@ -596,7 +596,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             )
         };
         let next = format!(
-            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the text in a block its number and its cells along the text and across, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note}{layouts} No mesh was written. To mesh these blocks: {command}.{pick} To set the cells of a block by hand: kofl section set-blocks {to}/blocks.json NEW_PLAN_DIR --cells NUMBER=ALONGxACROSS (12=20x8 gives block 12 20 cells along its text in the picture and 8 across). To change all blocks, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
+            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the text in a block its number and its cells along the text and across, the blue numbers the corners, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note}{layouts} No mesh was written. To mesh these blocks: {command}.{pick} To set the cells of a block by hand: kofl section set-blocks {to}/blocks.json NEW_PLAN_DIR --cells NUMBER=ALONGxACROSS (12=20x8 gives block 12 20 cells along its text in the picture and 8 across); to move a corner: --move NUMBER=X,Y (17=2,-1 moves corner 17 by 2 in x and -1 in y; the picture has a ruler). To change all blocks, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
             blocks["blocks"].as_u64().unwrap_or(0),
             irregular["total"].as_u64().unwrap_or(0),
             irregular["fewest_possible"].as_u64().unwrap_or(0),
@@ -946,6 +946,8 @@ pub(crate) fn set(input: Value, ctx: &Context) -> Run {
 pub enum BlockChange {
     /// The cells of a block along its two directions.
     Cells { block: usize, cells: [usize; 2] },
+    /// Move a corner by a distance in x and y.
+    Move { corner: usize, by: [f64; 2] },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -979,7 +981,7 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
     if i.changes.is_empty() {
         return Err(Diagnostic::new(
             "invalid_arguments",
-            "no change was given; --cells NUMBER=ALONGxACROSS sets the cells of a block",
+            "no change was given; --cells NUMBER=ALONGxACROSS sets the cells of a block, --move NUMBER=X,Y moves a corner",
         ));
     }
     let build: BuildInput = decode(json!({
@@ -989,23 +991,34 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         "plan": true,
     }))?;
     let mut p = prepare_blocks(&build, file, ctx)?;
-    let changes = i
-        .changes
-        .iter()
-        .map(|BlockChange::Cells { block, cells }| {
-            let number = block.checked_sub(1).ok_or_else(|| {
-                Diagnostic::new("invalid_arguments", "the numbers of the blocks start at 1")
-            })?;
-            Ok((number, *cells))
+    let from_1 = |number: usize| {
+        number.checked_sub(1).ok_or_else(|| {
+            Diagnostic::new(
+                "invalid_arguments",
+                "the numbers of the blocks and corners start at 1",
+            )
         })
-        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    };
+    let (mut changes, mut moves) = (Vec::new(), Vec::new());
+    for change in &i.changes {
+        match *change {
+            BlockChange::Cells { block, cells } => changes.push((from_1(block)?, cells)),
+            BlockChange::Move { corner, by } => moves.push((from_1(corner)?, by)),
+        }
+    }
+    let seen: Vec<[f64; 2]> = p
+        .plan
+        .given
+        .as_ref()
+        .map_or_else(Vec::new, |g| g.corners.iter().map(|c| c.seen).collect());
     let cells = |p: &Prepared2d| -> Vec<[usize; 2]> {
         p.plan.given.as_ref().map_or_else(Vec::new, |g| {
             (0..g.blocks.len()).map(|b| g.cells(b)).collect()
         })
     };
     let before = cells(&p);
-    let notes = build::set_cells(&p.section, &mut p.plan, &changes)?;
+    let mut notes = build::move_corners(&p.section, &mut p.plan, &moves)?;
+    notes.extend(build::set_cells(&p.section, &mut p.plan, &changes)?);
     p.changed = Some(notes);
     let mut answer = run(&build, p, ctx)?;
     // what the change took along, read from the file as it was written
@@ -1027,6 +1040,7 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         .map(|c| c["block"].to_string())
         .collect();
     let took = match along.len() {
+        0 if changes.is_empty() => "The cells of the blocks stay.".to_owned(),
         0 => "No other block changed.".to_owned(),
         n => format!(
             "{} {} changed along, as blocks that share an edge share its cells.",
@@ -1039,5 +1053,15 @@ pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
         answer["next"].as_str().unwrap_or_default()
     ));
     answer["changed"] = json!(changed);
+    answer["moved"] = moves
+        .iter()
+        .map(|&(c, _)| {
+            json!({
+                "corner": c + 1,
+                "from": seen[c],
+                "to": after["corners"][c]["at"],
+            })
+        })
+        .collect();
     Ok(answer)
 }

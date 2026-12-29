@@ -104,7 +104,22 @@ pub fn relax(
     free_from: usize,
     iterations: usize,
 ) -> Relaxed {
-    let free: Vec<bool> = (0..nodes.len()).map(|v| v >= free_from).collect();
+    relax_around(nodes, cells, free_from, &[], iterations)
+}
+
+/// [`relax`] with the nodes `held` staying as well, wherever they are in
+/// the order.
+pub fn relax_around(
+    nodes: &mut [P2],
+    cells: &[Vec<usize>],
+    free_from: usize,
+    held: &[usize],
+    iterations: usize,
+) -> Relaxed {
+    let mut free: Vec<bool> = (0..nodes.len()).map(|v| v >= free_from).collect();
+    for &v in held {
+        free[v] = false;
+    }
     let (moved, mut done) = run(nodes, cells, free, iterations, false);
     let Some(x) = moved else {
         return done;

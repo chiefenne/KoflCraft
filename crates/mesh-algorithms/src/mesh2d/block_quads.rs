@@ -1251,6 +1251,8 @@ enum Origin {
 /// The mesh of the asked size from the joined layers and blocks.
 struct Finished {
     mesh: Mesh2,
+    /// Its nodes at the corners that were held.
+    held: Vec<usize>,
     smoothing: relax::Relaxed,
     pairs: usize,
     singles: usize,
@@ -1317,7 +1319,12 @@ fn fill_open(mesh: &mut Mesh2, coarse: &Options) -> Result<(Vec<usize>, usize), 
 
 /// Fill what the blocks leave open with triangles, join those in pairs,
 /// split every cell once and smooth.
-fn finish(joined: &Joined, coarse: &Options, loops: &[Loop]) -> Result<Finished, Refusal> {
+fn finish(
+    joined: &Joined,
+    coarse: &Options,
+    loops: &[Loop],
+    held: &[usize],
+) -> Result<Finished, Refusal> {
     let mut mesh = joined.mesh.clone();
     let made = mesh.cells.len();
     let (region_of, regions) = fill_open(&mut mesh, coarse)?;
@@ -1328,7 +1335,6 @@ fn finish(joined: &Joined, coarse: &Options, loops: &[Loop]) -> Result<Finished,
         .collect();
     let paired = quads::pair(&mesh, Pairing::Rows, made);
     let mut fine = quads::split(&mesh, &paired, &joined.growth, &joined.pieces, loops);
-    let smoothing = relax::relax(&mut fine.nodes, &fine.cells, fine.free_from, quads::STEPS);
     // every cell: a quad gave four, a triangle three, in the order of the
     // cells at twice the size
     let mut origin = Vec::with_capacity(fine.cells.len());
@@ -1363,8 +1369,17 @@ fn finish(joined: &Joined, coarse: &Options, loops: &[Loop]) -> Result<Finished,
             origin.push(of);
         }
     }
+    let held: Vec<usize> = held.iter().map(|&v| of_coarse[joined.of_grid[v]]).collect();
+    let smoothing = relax::relax_around(
+        &mut fine.nodes,
+        &fine.cells,
+        fine.free_from,
+        &held,
+        quads::STEPS,
+    );
     Ok(Finished {
         mesh: fine,
+        held,
         smoothing,
         pairs: paired.pairs,
         singles: paired.singles,
@@ -1532,6 +1547,16 @@ fn blocked(
             (Source::Given(middles, patterns), grid, Vec::new())
         }
     };
+    // the nodes of the grid at the inner corners moved by hand
+    let moved: Vec<P2> = match lines {
+        Lines::Given(given) => given.held().collect(),
+        Lines::Centre | Lines::Field => Vec::new(),
+    };
+    let by_hand = |grid: &Grid| -> Vec<usize> {
+        (grid.free_from..grid.nodes.len())
+            .filter(|&v| moved.contains(&grid.nodes[v]))
+            .collect()
+    };
     let mut taken = Taken {
         out: vec![false; source.stretches()],
         left,
@@ -1571,6 +1596,9 @@ fn blocked(
                 }
                 let mut held: Vec<bool> =
                     (0..grid.nodes.len()).map(|v| v < grid.free_from).collect();
+                for v in by_hand(&grid) {
+                    held[v] = true;
+                }
                 for &(a, b) in &sides {
                     if !sides.contains(&(b, a)) {
                         held[a] = true;
@@ -1621,7 +1649,7 @@ fn blocked(
                 continue;
             }
         };
-        let finished = finish(&joined, &coarse, &prepared.loops)?;
+        let finished = finish(&joined, &coarse, &prepared.loops, &by_hand(&grid))?;
         // every cell of the blocks is measured; the free quads are what
         // is left when a block fails, and are reported as they are
         let mut failing: Vec<(usize, f64, P2)> = Vec::new();
@@ -1862,6 +1890,7 @@ fn blocked(
             flagged,
             laid,
             laid_at,
+            held: finished.held,
             given: matches!(source, Source::Given(..)),
         }),
         regions,
