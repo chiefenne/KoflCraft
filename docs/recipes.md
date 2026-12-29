@@ -84,3 +84,4 @@ its gallery entry.
 | 324 | [Find the places where a block mesh has free quads](recipes/2d.md#free-quads-in-places) | [2D parts](recipes/2d.md) |
 | 325 | [Look at the blocks before a mesh is made](recipes/2d.md#block-proposal) | [2D parts](recipes/2d.md) |
 | 341 | [Pick between two layouts of the blocks](recipes/2d.md#block-layouts) | [2D parts](recipes/2d.md) |
+| 342 | [Lay blocks in a section without a corner](recipes/2d.md#blocks-in-round-sections) | [2D parts](recipes/2d.md) |

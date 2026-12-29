@@ -1406,11 +1406,16 @@ as before:
 
 The better one can change with the level, as here: for a grid study pick one
 layout and keep it. Some parts have no layout from the cross field: a
-rectangle (none of its lines starts anywhere), a section whose wall has no
-corner such as an ellipse, a corner far from a right angle, and gaps finer
-than the field. The proposal then says why in place of the numbers. With
-`cross_field` picked, such a part is refused with that reason, and nothing
-is written.
+rectangle and a ring between two circles (none of its lines starts
+anywhere), a corner far from a right angle, and gaps finer than the field.
+The proposal then says why in place of the numbers. With `cross_field`
+picked, such a part is refused with that reason, and nothing is written.
+
+A section without a corner (a disc, an ellipse, a slot with two round ends,
+a rounded square) is an O-grid with the cross field, without free quads,
+where the centre lines leave free quads at the rounded ends. On a disc the
+centre lines give no block at all: `--plan` is refused there and names the
+key to set ([recipe 342](recipes/2d.md#blocks-in-round-sections)).
 
 `blocks.json` (`"format": "koflcraft.section-blocks"`, version 1; lengths
 in the unit of the part, x and y in the plane of the section):

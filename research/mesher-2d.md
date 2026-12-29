@@ -1992,3 +1992,73 @@ Through `kofl mesh --plan`, centre lines against cross field (blocks / cells
 - **A plain rectangle** is refused because no line starts anywhere. It is
   one block.
 - The leaning lines, the weak spots and the wing, as in part 3h.
+
+## Step 2, part 3j: sections without a corner
+
+The indices of the singular points of a section without a corner add up to
+4: four points where three blocks meet. The lines were refused as spirals
+because their trace never met a wall within four perimeters. Measured, they
+do not spiral: a line runs from one point to the next and passes it by less
+than 0.1 length units on sections 20 to 60 across (cells of 1.6), then goes
+on round the section past the same points again. What was missing is only
+the order of the rules: a line without a wall was refused before rule 1
+(part 3e), which ends a line at a place it passes within half a cell, had
+run.
+
+As built:
+
+1. **A trace without a wall is kept** until the two rules have run. A line
+   that has no end after them is refused as before.
+2. **A line may end at the point it left**, after it has been away from it
+   by twice the reach. In an egg the point in the narrow end sends two lines
+   that each run a full lap and come back to it 0.015 and 0.018 off, past no
+   other point within reach. One stands for both. Without this the two laps
+   and the third line of the point cross each other within a tenth of a
+   mesh size of the field, and one face has no four corners.
+3. **A line that is left without an end stops where rule 2 stops it**, also
+   in the partition the cells are counted on, where all other lines run to
+   the wall. The face it stopped at has a node on one side, so the strips
+   through that side and through the side that faces it must have the same
+   number of cells in sum. These balances (one a line, at most) are solved
+   in whole numbers: a strip per balance follows from the others, and those
+   move by one, alone or in pairs, while that brings all strips nearer to
+   what they ask (`patch_grid::settled`). Without such a line the counts are
+   what they were.
+
+Whole meshes, one wall with 8 layers, largest cell 0.8 (blocks / worst
+cell); none has free quads or a flagged cell:
+
+| Section | Blocks | Worst cell |
+|---|---:|---:|
+| disc | 5 | 0.82 |
+| square 20, corner radius 4 / 8 | 5 / 5 | 0.86 / 0.82 |
+| rectangle 40 x 20, corner radius 4 | 5 | 0.86 |
+| slot 24 / 30 / 60 x 20, two round ends | 5 / 5 / 5 | 0.82 / 0.82 / 0.82 |
+| ellipse 30 x 20 / 60 x 20 | 10 / 10 | 0.85 / 0.84 |
+| egg, egg turned and skewed | 11, 12 | 0.86, 0.84 |
+| two uneven sections | 10, 10 | 0.84, 0.83 |
+| the first of these with a round body | 17 | 0.73 |
+
+At a largest cell of 0.1 to 2 the sections tried (disc, slot, ellipse, egg,
+square) stay valid with every patch kept; the ellipse of 3 to 1 falls to
+0.65 at 0.1. The meshes of the six outlines have not changed.
+
+Through `kofl mesh --plan`, level coarse, centre lines against cross field
+(share of free quads / worst cell): square with radius 4 66.6 % / 0.28
+against 0 / 0.85; radius 8 9.0 % / 0.47 against 0 / 0.83; slot 24 x 20
+57.8 % / 0.74 against 0 / 0.82; slot 30 x 20 44.2 % / 0.77 against 0 / 0.83;
+ellipse 13.6 % / 0.79 against 0 / 0.83; disc no blocks against 5 and 0.81.
+The cross field is the better one on all of them. Outcome (ALG-16): kept.
+
+### What part 3j leaves open
+
+- **A strip that would have to be empty.** A bean-shaped section with a
+  round body has a line without an end whose balance asks a strip of 1.8
+  cells to have none. It is refused: no whole numbers of cells fit. The two
+  places the line runs between would have to be put face to face.
+- **A slot drawn as many short straight edges** (not recognised as arcs) has
+  small cells at its round ends and large ones on its sides, and the lines
+  of the grid lean between the two: worst cell 0.57. This is the leaning of
+  part 3h.
+- **A plain ring** has no line either, like the plain rectangle. The centre
+  lines mesh it.

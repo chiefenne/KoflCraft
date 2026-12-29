@@ -738,9 +738,14 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
         };
         return Err(EngineError::new(
             ErrorCode::GenerationFailed,
-            format!(
-                "there are no blocks to propose: {why}. kofl mesh without --plan meshes the part with free quads in the inside"
-            ),
+            // the way out is the other layout where it has blocks
+            if plan.layout == BlockLayout::CentreLines && other_layout(section, plan).is_ok() {
+                "the centre lines give no blocks for this part, the cross field does: set mesh2d.layout to \"cross_field\" in the settings".to_owned()
+            } else {
+                format!(
+                    "there are no blocks to propose: {why}. kofl mesh without --plan meshes the part with free quads in the inside"
+                )
+            },
         ));
     };
     let comparison = blocks.compare(plan.layout, &other_layout(section, plan));

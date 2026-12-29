@@ -13,12 +13,12 @@ use mesh_algorithms::mesh2d::blocks::Part;
 use mesh_algorithms::mesh2d::patch_grid::{self, Laid, Walls};
 use mesh_algorithms::mesh2d::patches::Kind;
 use mesh_algorithms::mesh2d::quads::Pattern;
-use mesh_algorithms::mesh2d::{P2, block_quads, field, quality};
+use mesh_algorithms::mesh2d::{Curve, Edge, Loop, Outline, P2, block_quads, field, quality};
 
 #[path = "../../../test-fixtures/outlines2d.rs"]
 mod outlines;
 
-use outlines::cases;
+use outlines::{cases, options, ring, wall};
 
 fn loop_area(p: &[P2]) -> f64 {
     let n = p.len();
@@ -737,4 +737,101 @@ fn the_patches_of_a_part_are_meshed_with_its_wall_layers() {
         );
     }
     assert_eq!(seen, MESHES.len());
+}
+
+/// A closed curve about the origin: its points at `n` even angles.
+fn closed(n: usize, at: impl Fn(f64) -> P2) -> Loop {
+    let points: Vec<P2> = (0..n)
+        .map(|k| at(std::f64::consts::TAU * k as f64 / n as f64))
+        .collect();
+    ring(&points, &[0])
+}
+
+/// The whole mesh of a section of one wall from the patches of its cross
+/// field, after what every such mesh must hold: valid, quads only, every
+/// patch kept as a block, no free quads, no cell below 0.7. The number of
+/// blocks.
+fn blocks_of(name: &str, loops: Vec<Loop>) -> usize {
+    let made = block_quads::mesh_from_patches(
+        &Outline { loops },
+        &options(0.8, 0.05, vec![wall(0.05, 8)]),
+    );
+    let (mesh, report) = made.unwrap_or_else(|why| panic!("{name}: {why}"));
+    if let Err(why) = quality::check(&mesh) {
+        panic!("{name}: {why}");
+    }
+    let measured = quality::measure(&mesh);
+    assert_eq!(measured.triangles, 0, "{name}");
+    assert!(
+        measured.quad.least > 0.7,
+        "{name}: the worst cell is {:.3}",
+        measured.quad.least
+    );
+    assert_eq!((report.backup, report.regions.len()), (None, 0), "{name}");
+    report.blocks.expect("the blocks").laid.len()
+}
+
+/// Keeps: a section without a corner gets blocks from its field. Its
+/// lines run from one singular point to the next and on round the
+/// section, off each by a fraction of a cell; they end at the first they
+/// pass. A disc and a slot with two round ends come out as the O-grid:
+/// one block in the middle and four round it.
+/// Breaks when: a line that has met no wall when its trace is given up
+/// is refused before the rule that ends lines at places has run.
+/// No other test sees it: the sections of all others have corners, whose
+/// lines and whose neighbours' lines reach a wall.
+#[test]
+fn a_section_without_a_corner_gets_an_o_grid() {
+    let disc = closed(96, |t| [10.0 * t.cos(), 10.0 * t.sin()]);
+    assert_eq!(blocks_of("disc", vec![disc]), 5);
+    let half = |x: f64, from: f64| Curve::arc([x, 0.0], [x, -from], [x, from], true);
+    let slot = Loop {
+        edges: [
+            half(5.0, 10.0),
+            Curve::line([5.0, 10.0], [-5.0, 10.0]),
+            half(-5.0, -10.0),
+            Curve::line([-5.0, -10.0], [5.0, -10.0]),
+        ]
+        .map(|curve| Edge { curve, boundary: 0 })
+        .to_vec(),
+    };
+    assert_eq!(blocks_of("slot", vec![slot]), 5);
+}
+
+/// Keeps: a line that runs once round the section back to the point it
+/// left ends there and stands for the line that left that point the
+/// other way round. In an egg the point in the narrow end sends two such
+/// lines, and no other point lies within reach of them.
+/// Breaks when: a line never ends at the point it left (the two laps,
+/// a hair apart, cross each other and the third line of the point: a
+/// face without four corners, the egg has no layout).
+/// No other test sees it: in a disc, a slot and an ellipse the points
+/// lie in pairs or fours on one ring, and a lap ends at the next.
+#[test]
+fn a_line_that_comes_back_to_its_own_point_ends_there() {
+    let egg = closed(200, |t| {
+        [15.0 * t.cos(), 9.0 * t.sin() * (1.0 + 0.3 * t.cos())]
+    });
+    assert_eq!(blocks_of("egg", vec![egg]), 11);
+}
+
+/// Keeps: a line that really goes round without an end stops where it
+/// meets a line that was there first, also in the partition the cells
+/// are counted on, and the counts still fit round every patch. An uneven
+/// section with a body in it has one such line.
+/// Breaks when: that line is refused, runs on in the partition (faces
+/// cut by a line that has no end), or the strips on the two sides of the
+/// face it stopped at get counts that do not add up to each other.
+/// No other test sees it: every other line ends at a wall or at a place,
+/// so every face of the partition has four plain sides.
+#[test]
+fn a_line_without_an_end_stops_on_another_and_the_cells_still_fit() {
+    let blob = closed(240, |t| {
+        let r = 10.0 + 2.0 * (2.0 * t).cos() + (t + 0.7).sin() + 0.7 * (3.0 * t + 1.1).cos();
+        [1.3 * r * t.cos(), r * t.sin()]
+    });
+    assert_eq!(
+        blocks_of("blob", vec![blob, outlines::circle([1.0, 0.5], 2.5, 0)]),
+        17
+    );
 }
