@@ -263,11 +263,12 @@ fn escaped(text: &str) -> String {
 
 /// The picture of a proposal, `width` pixels wide: the mesh faintly with
 /// the wall layers tinted, the edges of the blocks, in every block that
-/// has the room its cells along its two directions, the corners where
+/// has the room its cells along its two directions (the text runs along
+/// the first), the corners where
 /// three or five cells meet, and the places with free quads numbered as
 /// in `report.regions`. Blocks with a cell below the good limit are
 /// yellow. `names` label the boundaries, and `notes` are the lines below
-/// the picture.
+/// the picture. With `numbered` every block has its number too, from 1.
 pub fn svg(
     mesh: &Mesh2,
     report: &Report,
@@ -275,6 +276,7 @@ pub fn svg(
     names: &[String],
     notes: &[String],
     width: f64,
+    numbered: bool,
 ) -> String {
     let mut min = [f64::INFINITY; 2];
     let mut max = [f64::NEG_INFINITY; 2];
@@ -368,10 +370,9 @@ pub fn svg(
         let _ = writeln!(out, r#""/>"#);
     }
 
-    // the cells of every block, where the block has the room
-    for block in laid {
-        let mut lo = [f64::INFINITY; 2];
-        let mut hi = [f64::NEG_INFINITY; 2];
+    // the number and the cells of every block, written along sides 0 and
+    // 2: the first count is that of the cells the text runs along
+    for (number, block) in laid.iter().enumerate() {
         let mut centre = [0.0, 0.0];
         let mut area = 0.0;
         for &cell in &block.quads {
@@ -383,24 +384,47 @@ pub fn svg(
         if area <= 0.0 {
             continue;
         }
-        let centre = [centre[0] / area, centre[1] / area];
-        for &v in block.sides.iter().flatten() {
-            let (x, y) = at(mesh.nodes[v]);
-            lo = [lo[0].min(x), lo[1].min(y)];
-            hi = [hi[0].max(x), hi[1].max(y)];
+        let (x, y) = at([centre[0] / area, centre[1] / area]);
+        let middle = |side: &[usize]| at(mesh.nodes[side[side.len() / 2]]);
+        let [bottom, right, top, left] = [0, 1, 2, 3].map(|k| middle(&block.sides[k]));
+        let along = (right.0 - left.0, right.1 - left.1);
+        let long = along.0.hypot(along.1);
+        // how high it is there, square to the text
+        let high = area * s * s / long.max(1e-300);
+        let high = high.min((top.0 - bottom.0).hypot(top.1 - bottom.1));
+        let mut turn = along.1.atan2(along.0).to_degrees();
+        if turn > 90.0 {
+            turn -= 180.0;
+        } else if turn <= -90.0 {
+            turn += 180.0;
         }
-        let label = format!("{}×{}", block.cells[0], block.cells[1]);
-        let wide = 5.6 * label.chars().count() as f64;
-        // the block must hold the label where it is widest, and the
-        // label must lie inside it
-        if hi[0] - lo[0] < wide + 6.0 || hi[1] - lo[1] < 16.0 || area * s * s < 2.5 * wide * 11.0 {
-            continue;
-        }
-        let (x, y) = at(centre);
+        let cells = format!("{}×{}", block.cells[0], block.cells[1]);
+        let label = if numbered {
+            format!("{}: {cells}", number + 1)
+        } else {
+            cells
+        };
+        // as large as the block lets it be; one too small for its cells
+        // to be read has its number alone, to zoom in on
+        let size = |text: &str, long: f64, high: f64| {
+            (0.85 * long / (0.6 * text.chars().count() as f64))
+                .min(0.7 * high)
+                .min(10.0)
+        };
+        let (label, size) = match size(&label, long, high) {
+            fits if fits >= 5.0 => (label, fits),
+            _ if numbered => {
+                let label = (number + 1).to_string();
+                let upright = size(&label, long.min(high), long.min(high));
+                turn = 0.0;
+                (label, upright.max(1.0))
+            }
+            _ => continue,
+        };
         let _ = writeln!(
             out,
-            r##"<text x="{x:.1}" y="{:.1}" text-anchor="middle" font-size="10" fill="#1f2933" stroke="white" stroke-width="2.5" paint-order="stroke">{label}</text>"##,
-            y + 3.5
+            r##"<text x="{x:.2}" y="{y:.2}" dy="0.35em" transform="rotate({turn:.1} {x:.2} {y:.2})" text-anchor="middle" font-size="{size:.1}" fill="#1f2933" stroke="white" stroke-width="{:.2}" paint-order="stroke">{label}</text>"##,
+            0.25 * size
         );
     }
 
@@ -463,7 +487,11 @@ pub fn svg(
     let mut marks = vec![
         (
             Mark::Line,
-            "edge of a block (the numbers: cells along its two directions)",
+            if numbered {
+                "edge of a block (12: 8×4 is block 12, 8 cells along the text and 4 across)"
+            } else {
+                "edge of a block (8×4: 8 cells along the text and 4 across)"
+            },
         ),
         (Mark::Swatch(LAYERS), "wall layers"),
     ];

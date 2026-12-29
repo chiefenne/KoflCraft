@@ -1421,12 +1421,13 @@ the others need it ([recipe 342](recipes/2d.md#blocks-in-round-sections)).
 `settings.json` holds the layout that was laid. With `centre_lines` picked
 such a part keeps its free quads, and `--plan` is refused.
 
-`blocks.json` (`"format": "koflcraft.section-blocks"`, version 1; lengths
+`blocks.json` (`"format": "koflcraft.section-blocks"`, version 2; lengths
 in the unit of the part, x and y in the plane of the section):
 
 | Key | What it holds |
 | --- | --- |
-| `state` | `proposal` |
+| `state` | `proposal`, or `changed` when the blocks came from a blocks file |
+| `section` | the section with its names, as in `section.json`: the file can be meshed by itself |
 | `layout` | what laid the blocks: `centre_lines` or `cross_field` |
 | `alternatives` | of a plan, the other layout: its `layout`, `laid`, and its `summary` with the same keys as below, or `why_not` when it cannot be laid; empty beside a mesh |
 | `better` | of a plan, the better of the two: `layout` and `why`; `null` beside a mesh |
@@ -1443,6 +1444,33 @@ layers, no free quads. The slot with a rounded end of
 `test-fixtures/slot-rounded-end`: 4 blocks and one place with free quads
 on 8.8 % of the area, at the rounded end
 ([recipe 325](recipes/2d.md#block-proposal)).
+
+**Set the cells of single blocks by hand.** The file can be given back:
+
+```
+kofl section set-blocks plan/blocks.json plan2 --cells 4=40x4   # look at plan2/blocks.svg
+kofl mesh plan2/blocks.json out
+```
+
+`4=40x4` gives block 4 of the picture 40 cells along its text and 4 across;
+`--cells` can be given several times. Blocks that share an edge share its
+cells, so the number runs through the whole row of blocks, and the answer
+lists every block that changed. The numbers are even; an odd one gets one
+cell more. `plan2` is a plan like the first one, and `plan` stays as it is.
+A change is refused, and nothing written, when a block would get a folded
+cell or one below the quality limit, or when the number does not fit the
+corners of the walls; the answer says which block and why.
+
+The sizes and wall layers are those of the `settings.json` beside the
+file, or of `--settings FILE`. With other sizes (`--max-size`, or the
+settings edited) the blocks keep their lines: the cells set by hand stay,
+all others follow the sizes. In the file, `by_hand` of a block holds its
+numbers set by hand, `start` of the corners, edges and blocks is where the
+mesher lays them from (at twice the size of the cells, before the mesh is
+smoothed), `asked` the cells the sizes asked for along an edge and
+`on_wall` whether a corner lies on the wall layers or the boundary. These
+keys are the mesher's own: change the blocks with the command. Files of
+version 1 are not read; write them again with `--plan`.
 
 ### What the report says
 

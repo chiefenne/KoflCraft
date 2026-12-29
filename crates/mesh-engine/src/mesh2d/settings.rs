@@ -251,6 +251,8 @@ pub struct Plan {
     /// The layout of the blocks that was picked, when the inside is made
     /// of blocks; none leaves it to the default.
     pub layout: Option<BlockLayout>,
+    /// Blocks that are given in place of a layout (PL-23).
+    pub given: Option<mesh_algorithms::mesh2d::given::Given>,
     pub size: SizeOptions,
     /// The layers of each boundary of the section.
     pub layers: Vec<Option<LayerSpec>>,
@@ -761,6 +763,7 @@ pub fn plan(
         cells,
         quads,
         layout: m.layout,
+        given: None,
         size,
         layers,
         fan_above: fan_above.to_radians(),

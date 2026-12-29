@@ -938,6 +938,7 @@ fn out<'a>(dir: &'a mesh_engine::MeshDirectory, name: &'a str) -> build::Output<
         gmsh: false,
         dir,
         name: std::ffi::OsStr::new(name),
+        keep_blocks: false,
     }
 }
 
@@ -1044,6 +1045,7 @@ fn the_report_names_the_places_with_free_quads_in_a_block_mesh() {
             gmsh: false,
             dir: &mesh_engine::MeshDirectory::open(&dir).unwrap(),
             name: std::ffi::OsStr::new("slot"),
+            keep_blocks: false,
         },
     )
     .unwrap();
@@ -1140,7 +1142,7 @@ fn the_proposal_of_the_blocks_is_what_the_mesh_gets() {
         let blocks = read(&format!("{plan_dir}/blocks.json"));
         let report = &meshed.report;
         assert_eq!(blocks["format"], "koflcraft.section-blocks");
-        assert_eq!(blocks["format_version"], 1);
+        assert_eq!(blocks["format_version"], 2);
         assert_eq!(blocks["state"], "proposal");
         assert_eq!(blocks["layout"], "centre_lines");
         assert_eq!(blocks["units"], "m");

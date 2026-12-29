@@ -22,7 +22,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl mcp --read-root DIR --write-root DIR [--journal FILE]
   kofl diag codes
   kofl info
-  kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json|PART.section.json NEW_OUTPUT_DIR
+  kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json|PART.section.json|PLAN/blocks.json NEW_OUTPUT_DIR
             [--settings FILE] [--patches FILE] [--dimension 2d|3d] [--cells triangles|quads]
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--units mm|cm|m|in] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
@@ -30,6 +30,8 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl section propose PART.step|.stl NEW_FILE.section.json [--units mm|cm|m|in]
   kofl section set FILE.section.json NEW_FILE.section.json [--rename OLD=NEW]... [--role NAME=ROLE]...
             [--moving NAME]... [--fixed NAME]... [--join NEW=A,B,...]... [--split NAME]... [--pick NAME=X,Y]...
+  kofl section set-blocks PLAN/blocks.json NEW_PLAN_DIR --cells NUMBER=ALONGxACROSS [--cells ...]...
+            [--settings FILE]
   kofl heal SURFACE.stl|.vtkhdf [NEW_FILE.vtkhdf|.stl [--all]] [--patches FILE]
             [--weld-tol X] [--cell-size X]
   kofl inspect CONFIG.json
@@ -319,6 +321,10 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("section", [verb, section, output, flags @ ..]) if verb == "set" => {
             C("section.set", section_set_input(section, output, flags)?)
         }
+        ("section", [verb, blocks, output, flags @ ..]) if verb == "set-blocks" => C(
+            "section.set_blocks",
+            set_blocks_input(blocks, output, flags)?,
+        ),
         ("inspect", [config]) => C("domain.inspect", json!({ "config": read_json(config)? })),
         ("generate", [config, artifact]) => C(
             "mesh.generate",
@@ -744,6 +750,48 @@ fn section_set_input(
         return Err(usage());
     }
     Ok(json!({ "section": text(section)?, "output": text(output)?, "changes": changes }))
+}
+
+/// The input of `section.set_blocks` from `kofl section set-blocks IN OUT
+/// [flags]`.
+fn set_blocks_input(
+    blocks: &OsString,
+    output: &OsString,
+    flags: &[OsString],
+) -> Result<Value, Diagnostic> {
+    let mut input = json!({ "blocks": text(blocks)?, "output": text(output)? });
+    let mut changes = Vec::new();
+    let mut rest = flags;
+    while let [flag, value, tail @ ..] = rest {
+        let (flag, value) = (text(flag)?, text(value)?);
+        match flag {
+            "--cells" => {
+                let read = || {
+                    let (block, cells) = value.split_once('=')?;
+                    let (along, across) = cells.split_once(['x', 'X', '×'])?;
+                    let number = |t: &str| t.trim().parse::<usize>().ok().filter(|&n| n > 0);
+                    Some((number(block)?, [number(along)?, number(across)?]))
+                };
+                let (block, cells) = read().ok_or_else(|| {
+                    Diagnostic::new(
+                        "invalid_arguments",
+                        format!(
+                            "--cells takes NUMBER=ALONGxACROSS, such as 12=20x8 (block 12: 20 cells along its text in the picture, 8 across), not {value}"
+                        ),
+                    )
+                })?;
+                changes.push(json!({"cells": {"block": block, "cells": cells}}));
+            }
+            "--settings" if input.get("settings").is_none() => input["settings"] = json!(value),
+            _ => return Err(usage()),
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() || changes.is_empty() {
+        return Err(usage());
+    }
+    input["changes"] = json!(changes);
+    Ok(input)
 }
 
 /// The input of `mesh.build` from `kofl mesh GEOMETRY OUT [flags]`.

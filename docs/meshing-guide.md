@@ -692,9 +692,12 @@ non-orthogonality, skewness, squeezed places), `section.json`, `mesh.svg`,
 `settings.json` and `mesh-evidence.json`; a mesh of blocks also has
 `blocks.svg` and `blocks.json`, the blocks as a picture and as a file. A
 folded cell is never written. The blocks of a mesh of quads are laid by
-the tool alone, and `--plan` shows them before a mesh is made: a second
-layout to pick and edits of single blocks are the next steps and not built
-yet, as are moving bodies and the combined mode.
+the tool, and `--plan` shows them before a mesh is made. `mesh2d.layout`
+picks between two layouts, and `kofl section set-blocks PLAN/blocks.json
+NEW_PLAN --cells 12=20x8` sets the cells of a single block by its number in
+the picture; `kofl mesh NEW_PLAN/blocks.json OUT` meshes the changed blocks.
+Moving, splitting and deleting blocks, moving bodies and the combined mode
+are not built yet.
 
 ### Patch and BC tools ([reference](tools.md))
 
@@ -817,6 +820,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | quads only (`--cells quads`, `mesh2d.cells`) | yes | blocks in the inside, free quads only in the places where a block fails (the report lists them with the reason and the share of the area), hexahedra only; an even count of layers (an odd one gets one more) |
 | free quads in place of blocks (`mesh2d.quads: free`) | yes | settings key only; `blocks` is the default and is written into `settings.json` |
 | the blocks before a mesh is made (`--plan` with `--cells quads`) | yes | writes `blocks.svg`, `blocks.json`, `section.json` and `settings.json`, no mesh; refused with triangles and with `mesh2d.quads: free`, which have no blocks |
+| the cells of single blocks set by hand (`kofl section set-blocks`, then `kofl mesh PLAN/blocks.json OUT`) | yes | quads only, on the blocks of either layout; takes the sizes and layers of the `settings.json` beside the file; other sizes keep the blocks and the cells set by hand |
 | `--mesher`, `--confirm`, `--patches` | no | refused: names live in the section file (`kofl section set`) |
 | STEP geometry | yes | exact lines and arcs; one body |
 | bare STL | yes | arcs recognised in the facets, deviation in the report |
@@ -856,6 +860,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | 2D mesh of a thin part | `kofl mesh part.step out` → look at `out/mesh.svg` → edit `out/settings.json` (`mesh2d`) → `kofl mesh part.step out2 --settings` |
 | 2D mesh of quads only | `kofl mesh part.step out --cells quads` → `quads.method`, `quads.blocks`, `quads.free_quads` (the places with free quads in a block mesh), `quads.backup`, `quads.irregular_nodes` and `quality` in `out/report.json`, `out/mesh.svg` (free quads in orange) |
 | 2D blocks looked at before the mesh | `kofl mesh part.step plan --cells quads --plan` → look at `plan/blocks.svg` (→ edit `plan/settings.json`, `--plan` again into a new folder) → `kofl mesh part.step out --settings plan/settings.json` |
+| 2D mesh with the cells of single blocks set by hand | `kofl mesh part.step plan --cells quads --plan` → look at `plan/blocks.svg` → `kofl section set-blocks plan/blocks.json plan2 --cells 12=20x8` → look at `plan2/blocks.svg` → `kofl mesh plan2/blocks.json out` |
 | 2D mesh with your names and moving bodies | `kofl section propose part.step part.section.json` → look at `part.section.svg` → `kofl section set` (`--rename`, `--role`, `--moving`, `--pick`) → `kofl mesh named.section.json out` |
 | polyhedral mesh of a CAD part | `patch.propose` on the `.step` → `patch.set_role` → `kofl mesh part.step out` |
 | flow inside a CAD part drawn as metal | `flow.propose` → edit names, roles, ducts in the `.flow.toml` → `flow.check` → `kofl mesh part.flow.toml out` → `bc.skeleton` (`surface` is the `.flow.toml`) → FoehnCraft |
@@ -897,7 +902,7 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | parts of an assembly that run into each other, or that poke out through an opening | refused with the parts and the place | leave the part out (`--part` for the others), or mend the CAD file |
 | parts that touch on a torus or a free-form surface; a gap between other surfaces than parallel planes or cylinders | not cut or closed there; the leak is shown | a small change in the CAD file; an opening with the role `wall` |
 | long thin rectangular cuts in auto | fails | that region `polyhedral` in `mesher.regions` |
-| 2D, quads only: edits of single blocks by hand | decided (PL-23), not built; built: two layouts of the blocks shown before a mesh is made (`--plan`) and picked with `mesh2d.layout` (PL-19, PL-22) | look at `blocks.svg`; sizes, layers and zones in `settings.json` move the blocks; `mesh2d.quads: free` when the blocks give a worse mesh than free quads; for a classic shape a block template |
+| 2D, quads only: moving a corner, splitting or deleting a block by hand | decided (PL-23), not built; built: the cells of single blocks (`kofl section set-blocks`), and two layouts of the blocks shown before a mesh is made (`--plan`) and picked with `mesh2d.layout` (PL-19, PL-22) | look at `blocks.svg`; sizes, layers and zones in `settings.json` move the blocks; `mesh2d.quads: free` when the blocks give a worse mesh than free quads; for a classic shape a block template |
 | 2D, quads only: blocks in a rounded end of a region, in a place the layout leaves without a block, and where layers end with their side open to the inside | free quads in that place (the first two) or in the whole part (the third); the report says which and why | read `quads.free_quads` and `quads.backup`; for a rounded end pick the cross field (`mesh2d.layout: cross_field`), which lays blocks there and an O-grid in a section without a corner (an ellipse, a slot with two round ends; a disc gets it without a setting); a finer level can close a place (a three-element wing is meshed in blocks alone at half the cell size) |
 | 2D: moving bodies (move, turn, reshape), triangle and block regions in one mesh | decided (PL-16, PL-25 to PL-33), not built | mesh each position anew |
 | 2D, quads only: an odd count of wall layers | one layer more is built, same first height and thickness | ask for an even count |
@@ -920,6 +925,7 @@ kofl mesh PART.step|.stl OUT --cells quads                                  # qu
 kofl mesh PART.step|.stl PLAN --cells quads --plan                          # the blocks only: PLAN/blocks.svg, no mesh
 kofl mesh PART.step|.stl OUT --settings PLAN/settings.json                  # mesh the blocks shown
 kofl section propose PART.step|.stl NEW.section.json [--units mm|cm|m|in]    # + NEW.section.svg
+kofl section set-blocks PLAN/blocks.json NEW_PLAN --cells NUMBER=ALONGxACROSS   # cells of single 2D blocks
 kofl section set IN.section.json NEW.section.json [--rename OLD=NEW] [--role NAME=ROLE]
     [--moving NAME] [--fixed NAME] [--join NEW=A,B] [--split NAME] [--pick NAME=X,Y]
 kofl mesh NEW.section.json OUT
