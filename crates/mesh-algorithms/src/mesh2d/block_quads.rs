@@ -40,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 
 use super::blocks::{Grid, Kind, Layout, Left};
 use super::centreline::{Axis, Marks, Options as AxisOptions};
+use super::given::Given;
 use super::layers::{Layered, Piece, Strip};
 use super::quads::{self, Block, Blocks, Flagged, Pairing, Pattern, Region, Report};
 use super::size::SizeField;
@@ -1057,13 +1058,15 @@ fn laid(layered: &Layered, core: &Core, size: &dyn Fn(P2) -> f64) -> Result<Layo
 }
 
 /// The lines the blocks of the inside are laid along (PL-19).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Lines {
+#[derive(Clone, Copy, Debug)]
+enum Lines<'a> {
     /// The centre lines of the inside ([`super::blocks`]).
     Centre,
     /// The lines of its cross field, joined into patches
     /// ([`super::patch_grid`]).
     Field,
+    /// Blocks that were given ([`super::given`]).
+    Given(&'a Given),
 }
 
 /// The wall points the cross field of the inside is laid with: the
@@ -1076,14 +1079,30 @@ enum Source {
     /// The patches of the cross field, each a stretch of its own: a
     /// point in the middle of each.
     Patches(Vec<P2>),
+    /// Given blocks, each a stretch of its own: a point in the middle of
+    /// each, and how its cells run.
+    Given(Vec<P2>, Vec<Pattern>),
 }
 
 impl Source {
     fn stretches(&self) -> usize {
         match self {
             Self::CentreLines(layout) => layout.stretches.len(),
-            Self::Patches(middles) => middles.len(),
+            Self::Patches(middles) | Self::Given(middles, _) => middles.len(),
         }
+    }
+}
+
+/// What the wall layers leave, with the points that need a node.
+fn region(layered: &Layered, core: &Core) -> Inside {
+    Inside {
+        loops: layered
+            .core
+            .iter()
+            .map(|ring| ring.iter().map(|&v| layered.nodes[v]).collect())
+            .collect(),
+        sharp: core.marks.sharp.clone(),
+        pinned: core.marks.pinned.clone(),
     }
 }
 
@@ -1094,15 +1113,7 @@ fn patches(
     core: &Core,
     size: &dyn Fn(P2) -> f64,
 ) -> Result<(Source, Grid), Refusal> {
-    let region = Inside {
-        loops: layered
-            .core
-            .iter()
-            .map(|ring| ring.iter().map(|&v| layered.nodes[v]).collect())
-            .collect(),
-        sharp: core.marks.sharp.clone(),
-        pinned: core.marks.pinned.clone(),
-    };
+    let region = region(layered, core);
     let o = FieldOptions {
         wall_points: FIELD_WALL_POINTS,
         ..FieldOptions::default()
@@ -1115,18 +1126,22 @@ fn patches(
         &patch_grid::Options::default(),
     )
     .map_err(|why| Refusal::new(why, None))?;
-    let grid = laid.grid;
-    let mut middles = vec![([0.0, 0.0], 0usize); laid.patches.patches.len()];
+    let middles = middles(&laid.grid, laid.patches.patches.len());
+    Ok((Source::Patches(middles), laid.grid))
+}
+
+/// The middle of the cells of each of the `count` stretches of a grid.
+fn middles(grid: &Grid, count: usize) -> Vec<P2> {
+    let mut middles = vec![([0.0, 0.0], 0usize); count];
     for (cell, &of) in grid.cells.iter().zip(&grid.stretch) {
         for &v in cell {
             middles[of] = (add(middles[of].0, grid.nodes[v]), middles[of].1 + 1);
         }
     }
-    let middles = middles
+    middles
         .into_iter()
         .map(|(sum, n)| scale(sum, 1.0 / n.max(1) as f64))
-        .collect();
-    Ok((Source::Patches(middles), grid))
+        .collect()
 }
 
 /// What is done with blocks that are laid with folded cells (measured
@@ -1469,6 +1484,7 @@ fn blocks_in(grid: &Grid, source: &Source, joined: &Joined, finished: &Finished)
                         Kind::Across { .. } | Kind::Stem { .. } => Pattern::Across,
                     },
                     Source::Patches(_) => Pattern::Patch,
+                    Source::Given(_, patterns) => patterns[block.stretch],
                 },
                 part: block.part,
                 cells: [2 * columns, 2 * rows],
@@ -1491,7 +1507,7 @@ fn blocked(
     outline: &Outline,
     options: &Options,
     folded: Folded,
-    lines: Lines,
+    lines: Lines<'_>,
 ) -> Result<(Mesh2, Report), Refusal> {
     let prepared = outline::prepare(outline)?;
     let (coarse, firsts, layers) = quads::twice(options);
@@ -1507,6 +1523,13 @@ fn blocked(
         Lines::Field => {
             let (source, grid) = patches(&layered, &core, &size)?;
             (source, grid, Vec::new())
+        }
+        Lines::Given(given) => {
+            let grid = super::given::lay(given, &region(&layered, &core), &size)
+                .map_err(|why| Refusal::new(why, None))?;
+            let patterns = given.blocks.iter().map(|b| b.pattern).collect();
+            let middles = middles(&grid, given.blocks.len());
+            (Source::Given(middles, patterns), grid, Vec::new())
         }
     };
     let mut taken = Taken {
@@ -1704,6 +1727,10 @@ fn blocked(
     });
 
     let laid = blocks_in(&grid, &source, &joined, &finished);
+    let mut laid_at = HashMap::with_capacity(grid.nodes.len());
+    for &v in grid.cells.iter().flatten() {
+        laid_at.insert(finished.of_coarse[joined.of_grid[v]], grid.nodes[v]);
+    }
     // the regions of free quads: what they are, and why the blocks were
     // given up there
     let mesh = finished.mesh;
@@ -1761,7 +1788,9 @@ fn blocked(
                 let stations = &layout.axis.branches[stretch.branch].stations;
                 Some(stations[(stretch.from + stretch.to) / 2].centre)
             }
-            (Some(index), Source::Patches(middles)) => middles.get(index).copied(),
+            (Some(index), Source::Patches(middles) | Source::Given(middles, _)) => {
+                middles.get(index).copied()
+            }
             (None, _) => at.why.at,
         };
         let Some(point) = point else {
@@ -1814,7 +1843,9 @@ fn blocked(
                 kept(&|k| matches!(k, Kind::Stem { .. })),
             ]
         }
-        Source::Patches(_) => [taken.out.iter().filter(|&&out| !out).count(), 0, 0, 0],
+        Source::Patches(_) | Source::Given(..) => {
+            [taken.out.iter().filter(|&&out| !out).count(), 0, 0, 0]
+        }
     };
     let report = Report {
         pairs: finished.pairs,
@@ -1830,6 +1861,8 @@ fn blocked(
             stems: counted[3],
             flagged,
             laid,
+            laid_at,
+            given: matches!(source, Source::Given(..)),
         }),
         regions,
         backup: None,
@@ -1876,6 +1909,18 @@ pub fn mesh_from_blocks(outline: &Outline, options: &Options) -> Result<(Mesh2, 
 /// where a patch fails. Refused when the field has no layout.
 pub fn mesh_from_patches(outline: &Outline, options: &Options) -> Result<(Mesh2, Report), Refusal> {
     blocked(outline, options, Folded::default(), Lines::Field)
+}
+
+/// The mesh with the inside in blocks that are given (PL-23): the same
+/// wall layers, the same join to them, the same check of every cell, and
+/// free quads where a block fails. In [`Block::stretch`] every block that
+/// was kept has its number among the given ones.
+pub fn mesh_from_given(
+    outline: &Outline,
+    options: &Options,
+    given: &Given,
+) -> Result<(Mesh2, Report), Refusal> {
+    blocked(outline, options, Folded::default(), Lines::Given(given))
 }
 
 /// [`mesh_from_blocks`] with the blocks that are laid folded dealt with

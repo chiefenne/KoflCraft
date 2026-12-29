@@ -28,7 +28,7 @@ use crate::Context;
 use crate::diag::Diagnostic;
 use crate::mesh::{Run, decode, json_file};
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildInput {
     /// A closed STL or a block topology (`koflcraft.block-topology`).

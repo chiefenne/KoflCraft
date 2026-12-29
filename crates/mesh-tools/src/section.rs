@@ -10,6 +10,7 @@
 
 use std::path::Path;
 
+use mesh_engine::mesh2d::blocks::{self, BLOCKS_FORMAT};
 use mesh_engine::mesh2d::edit::{self, Change};
 use mesh_engine::mesh2d::settings::{BlockLayout, Cells, Dimension, Plan, Quads, Sides};
 use mesh_engine::mesh2d::{self, Part, SECTION_FORMAT, Section, build};
@@ -34,6 +35,9 @@ pub(crate) struct Prepared2d {
     pub names_from: String,
     /// Only the proposal of the blocks, no mesh (`plan`, PL-22).
     pub plan_only: bool,
+    /// The blocks were just changed: what the engineer is told about it,
+    /// and none of them may be given up (PL-23).
+    pub changed: Option<Vec<String>>,
 }
 
 /// The settings of a build with the overrides of the call.
@@ -167,6 +171,9 @@ fn prepare_2d(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d>, Diagn
     let is_json = has_extension(&i.geometry, "json");
     let given: Option<Section> = if is_json {
         let value: Value = json_file(ctx, &i.geometry)?;
+        if value["format"] == BLOCKS_FORMAT {
+            return prepare_blocks(i, value, ctx).map(Some);
+        }
         if value["format"] == SECTION_FORMAT {
             let section: Section = serde_json::from_value(value)
                 .map_err(|e| Diagnostic::new("invalid_json", e).with_path(&i.geometry))?;
@@ -356,7 +363,72 @@ fn prepare_2d(i: &BuildInput, ctx: &Context) -> Result<Option<Prepared2d>, Diagn
         why,
         names_from,
         plan_only,
+        changed: None,
     }))
+}
+
+/// A build from a file of blocks (`koflcraft.section-blocks`, PL-23): the
+/// section and the blocks are the file's, the settings those of the call or
+/// the `settings.json` beside it.
+fn prepare_blocks(i: &BuildInput, file: Value, ctx: &Context) -> Result<Prepared2d, Diagnostic> {
+    let (section, given) =
+        blocks::read(file).map_err(|e| Diagnostic::from(e).with_path(&i.geometry))?;
+    let refuse = |what: &str| {
+        Err(Diagnostic::new(
+            "invalid_arguments",
+            format!("{} is a file of 2D blocks: {what}", i.geometry),
+        )
+        .with_path(&i.geometry))
+    };
+    let mut i = i.clone();
+    if i.settings.is_none() {
+        let beside = Path::new(&i.geometry)
+            .with_file_name("settings.json")
+            .to_string_lossy()
+            .into_owned();
+        if ctx.read(&beside).is_err() {
+            return refuse(&format!(
+                "the sizes and the wall layers are read from the settings.json beside it, and {beside} is not there; name the settings with --settings FILE"
+            ));
+        }
+        i.settings = Some(beside);
+    }
+    let from = i.settings.clone().unwrap_or_default();
+    let mut s = settings_of(&i, ctx)?;
+    if s.dimension == Some(Dimension::Three) || s.mesh2d.cells == Some(Cells::Triangles) {
+        return refuse("it is meshed in 2D and with quads only");
+    }
+    if s.mesh2d.quads == Some(Quads::Free) {
+        return refuse(&format!(
+            "mesh2d.quads is \"free\" in {from}, which asks for no blocks; take the key out"
+        ));
+    }
+    if let Some(flag) = [
+        (i.patches.is_some(), "--patches"),
+        (i.mesher.is_some(), "--mesher"),
+        (i.confirm == Some(true), "--confirm"),
+        (i.resolution.is_some(), "--resolution"),
+        (i.space.is_some(), "--space"),
+    ]
+    .into_iter()
+    .find(|c| c.0)
+    {
+        return Err(not_2d(flag.1));
+    }
+    s.mesh2d.cells = Some(Cells::Quads);
+    let mut plan = mesh2d::settings::plan(&section, &s, i.level)?;
+    plan.given = Some(given);
+    Ok(Prepared2d {
+        names_from: format!("the section in {}", i.geometry),
+        section,
+        plan,
+        settings: s,
+        why: format!(
+            "the geometry is a file of 2D blocks; its sizes and wall layers are from {from}"
+        ),
+        plan_only: i.plan == Some(true),
+        changed: None,
+    })
 }
 
 /// An ASCII STL of several named solids: its faces were named for 3D.
@@ -459,6 +531,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         gmsh: asked.gmsh.unwrap_or(false),
         dir: &dir,
         name: &name,
+        keep_blocks: p.changed.is_some(),
     };
     let to = i.output.trim_end_matches('/');
     let names: Vec<Value> = p
@@ -499,7 +572,12 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         };
         let irregular = &blocks["irregular_nodes"];
         let comparison = made.comparison.unwrap_or(Value::Null);
-        let layouts = layouts_note(layout, &blocks, &comparison);
+        let given = p.plan.given.is_some();
+        let layouts = if given {
+            String::new()
+        } else {
+            layouts_note(layout, &blocks, &comparison)
+        };
         let pick = if comparison["alternatives"][0]["laid"] == true {
             format!(
                 " To mesh the alternative instead, set mesh2d.layout to \"{}\" in {to}/settings.json and run the same command.",
@@ -508,13 +586,25 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
         } else {
             String::new()
         };
+        // blocks that were given are meshed from their file
+        let command = if given {
+            format!("kofl mesh {to}/blocks.json NEW_OUTPUT_DIR")
+        } else {
+            format!(
+                "kofl mesh {} NEW_OUTPUT_DIR --settings {to}/settings.json",
+                i.geometry
+            )
+        };
         let next = format!(
-            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the numbers in a block its cells along its two directions, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note}{layouts} No mesh was written. To mesh these blocks: kofl mesh {} NEW_OUTPUT_DIR --settings {to}/settings.json.{pick} To change the blocks first, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
+            "Open {to}/blocks.svg: the blue lines are the edges of the {} blocks, the text in a block its number and its cells along the text and across, the dots the {} inner nodes where three or five cells meet (a mesh of quads of this section needs {} at least).{free_note}{flagged_note}{layouts} No mesh was written. To mesh these blocks: {command}.{pick} To set the cells of a block by hand: kofl section set-blocks {to}/blocks.json NEW_PLAN_DIR --cells NUMBER=ALONGxACROSS (12=20x8 gives block 12 20 cells along its text in the picture and 8 across). To change all blocks, edit {to}/settings.json (sizes, layers and zones move the blocks and their cells; mesh2d.quads = \"free\" gives free quads without blocks) and run --plan again. {to}/blocks.json lists every block with its corners, edges and cells.",
             blocks["blocks"].as_u64().unwrap_or(0),
             irregular["total"].as_u64().unwrap_or(0),
             irregular["fewest_possible"].as_u64().unwrap_or(0),
-            i.geometry,
         );
+        let next = match &p.changed {
+            Some(notes) if !notes.is_empty() => format!("{}. {next}", notes.join(". ")),
+            _ => next,
+        };
         let mut files = made.files.clone();
         files.push("settings.json".to_owned());
         return Ok(json!({
@@ -522,7 +612,11 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             "output": i.output,
             "mesher": {
                 "default": "2d",
-                "made": "plan only, no mesh: the blocks of a mesh of quads, as kofl mesh makes them with these settings",
+                "made": if given {
+                    "plan only, no mesh: the blocks of the file, as kofl mesh makes them with these settings"
+                } else {
+                    "plan only, no mesh: the blocks of a mesh of quads, as kofl mesh makes them with these settings"
+                },
                 "why": p.why,
             },
             "patches": p.names_from,
@@ -596,7 +690,10 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
             let total = irregular["total"].as_u64().unwrap_or(0);
             let fewest = irregular["fewest_possible"].as_u64().unwrap_or(0);
             let field = made.layout == Some(BlockLayout::CrossField);
-            let by_itself = if field && p.plan.layout.is_none() {
+            let from_file = format!(" The blocks are those of {}.", i.geometry);
+            let by_itself = if p.plan.given.is_some() {
+                from_file.as_str()
+            } else if field && p.plan.layout.is_none() {
                 " The centre lines, taken unless mesh2d.layout says otherwise, give no block for this part, so the blocks are from the cross field."
             } else {
                 ""
@@ -632,7 +729,7 @@ pub(crate) fn run(i: &BuildInput, p: Prepared2d, ctx: &Context) -> Run {
                         "quads only: quad layers at the walls and blocks along the centre lines of the rest, pushed through the thickness (hexahedra)"
                     },
                     format!(
-                        " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg; --plan shows them before a mesh is made).{by_itself} At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
+                        " The inside is meshed in {} blocks (their edges and cells: {to}/blocks.svg; --plan shows them before a mesh is made, kofl section set-blocks changes single ones).{by_itself} At {total} inner nodes not four cells meet (a mesh of quads of this section needs {fewest} at least, a node with six cells counting as two). mesh2d.quads = \"free\" in the settings fills the inside with free quads instead.",
                         quads["blocks"]["count"].as_u64().unwrap_or(0)
                     ),
                 )
@@ -841,4 +938,106 @@ pub(crate) fn set(input: Value, ctx: &Context) -> Run {
         "section": listing(&section)?,
         "next": format!("The names are confirmed. Mesh with kofl mesh {} OUT.", i.output),
     }))
+}
+
+/// One change of the blocks of a section.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum BlockChange {
+    /// The cells of a block along its two directions.
+    Cells { block: usize, cells: [usize; 2] },
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetBlocksInput {
+    /// The file of the blocks (`blocks.json` of a plan).
+    pub blocks: String,
+    /// The new plan directory.
+    pub output: String,
+    #[serde(default)]
+    pub changes: Vec<BlockChange>,
+    /// The settings; the `settings.json` beside the blocks when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<String>,
+}
+
+/// `section.set_blocks`: change the blocks of a 2D part by hand (PL-23).
+pub(crate) fn set_blocks(input: Value, ctx: &Context) -> Run {
+    let i: SetBlocksInput = decode(input)?;
+    let file: Value = json_file(ctx, &i.blocks)?;
+    if file["format"] != BLOCKS_FORMAT {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            format!(
+                "{} is not a file of 2D blocks; kofl mesh PART PLAN --cells quads --plan writes one (PLAN/blocks.json)",
+                i.blocks
+            ),
+        )
+        .with_path(&i.blocks));
+    }
+    if i.changes.is_empty() {
+        return Err(Diagnostic::new(
+            "invalid_arguments",
+            "no change was given; --cells NUMBER=ALONGxACROSS sets the cells of a block",
+        ));
+    }
+    let build: BuildInput = decode(json!({
+        "geometry": i.blocks,
+        "output": i.output,
+        "settings": i.settings,
+        "plan": true,
+    }))?;
+    let mut p = prepare_blocks(&build, file, ctx)?;
+    let changes = i
+        .changes
+        .iter()
+        .map(|BlockChange::Cells { block, cells }| {
+            let number = block.checked_sub(1).ok_or_else(|| {
+                Diagnostic::new("invalid_arguments", "the numbers of the blocks start at 1")
+            })?;
+            Ok((number, *cells))
+        })
+        .collect::<Result<Vec<_>, Diagnostic>>()?;
+    let cells = |p: &Prepared2d| -> Vec<[usize; 2]> {
+        p.plan.given.as_ref().map_or_else(Vec::new, |g| {
+            (0..g.blocks.len()).map(|b| g.cells(b)).collect()
+        })
+    };
+    let before = cells(&p);
+    let notes = build::set_cells(&p.section, &mut p.plan, &changes)?;
+    p.changed = Some(notes);
+    let mut answer = run(&build, p, ctx)?;
+    // what the change took along, read from the file as it was written
+    let after: Value = json_file(
+        ctx,
+        &format!("{}/blocks.json", i.output.trim_end_matches('/')),
+    )?;
+    let changed: Vec<Value> = before
+        .iter()
+        .zip(after["blocks"].as_array().unwrap_or(&Vec::new()))
+        .filter(|(before, after)| json!(before) != after["cells"])
+        .map(|(before, after)| {
+            json!({"block": after["number"], "from": before, "to": after["cells"]})
+        })
+        .collect();
+    let along: Vec<String> = changed
+        .iter()
+        .filter(|c| !changes.iter().any(|(b, _)| json!(b + 1) == c["block"]))
+        .map(|c| c["block"].to_string())
+        .collect();
+    let took = match along.len() {
+        0 => "No other block changed.".to_owned(),
+        n => format!(
+            "{} {} changed along, as blocks that share an edge share its cells.",
+            if n == 1 { "Block" } else { "Blocks" },
+            along.join(", ")
+        ),
+    };
+    answer["next"] = json!(format!(
+        "{took} {}",
+        answer["next"].as_str().unwrap_or_default()
+    ));
+    answer["changed"] = json!(changed);
+    Ok(answer)
 }

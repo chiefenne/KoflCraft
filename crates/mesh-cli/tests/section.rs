@@ -980,3 +980,124 @@ fn a_disc_is_meshed_in_blocks_without_a_setting() {
     assert!(at_once["next"].as_str().unwrap().contains(says));
     assert!(!of_plan["next"].as_str().unwrap().contains(says));
 }
+
+/// Keep: single blocks are changed by hand and the mesh follows (PL-23).
+/// `kofl section set-blocks` reads the blocks file of a plan, sets the
+/// cells of one block and writes a new plan with the change in the answer,
+/// the blocks that changed along named; the plan it was made from stays as
+/// it is. `kofl mesh` with the new file as the geometry meshes these
+/// counts, takes the sizes from the settings beside it and says in the
+/// evidence that the blocks were given. A second change keeps the first.
+/// The number of every block is in the picture.
+/// A block that is not there, an odd way to write the cells, a file
+/// without its settings, and a change that would cost a block its quality
+/// are refused in words, and nothing is written.
+/// Breaks when: the file is written and not read, the cells set by hand
+/// are not written into the new file, or a change that gives a block up
+/// for free quads is written as if it had been made.
+#[test]
+fn the_cells_of_a_block_are_set_by_hand() {
+    let dir = fresh("set-blocks");
+    let part = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../test-fixtures/flue-gas-channel/Flue_Gas_Channel.step");
+    std::fs::copy(part, dir.join("channel.step")).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let (ok, r) = kofl(&dir, args);
+        assert!(ok, "{args:?}: {r}");
+        r
+    };
+    run(&[
+        "mesh",
+        "channel.step",
+        "plan",
+        "--cells",
+        "quads",
+        "--level",
+        "coarse",
+        "--plan",
+    ]);
+    let before = std::fs::read(dir.join("plan/blocks.json")).unwrap();
+    let plan = read(dir.join("plan/blocks.json"));
+    assert_eq!(plan["state"], "proposal");
+    let cells = |file: &Value, block: usize| -> [u64; 2] {
+        let c = &file["blocks"][block - 1]["cells"];
+        [c[0].as_u64().unwrap(), c[1].as_u64().unwrap()]
+    };
+    // the long block of the inlet leg and the one below it
+    let [along, across] = cells(&plan, 4);
+    let more = along + 8;
+    let r = run(&[
+        "section",
+        "set-blocks",
+        "plan/blocks.json",
+        "one",
+        "--cells",
+        &format!("4={}x{across}", more - 1),
+    ]);
+    let changed: Vec<u64> = r["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["block"].as_u64().unwrap())
+        .collect();
+    assert_eq!(changed, [4, 5], "{r}");
+    let next = r["next"].as_str().unwrap();
+    assert!(next.contains("Block 5 changed along"), "{next}");
+    assert!(
+        next.contains(&format!("Block 4 gets {more} cells")),
+        "{next}"
+    );
+    assert!(next.contains("kofl mesh one/blocks.json"), "{next}");
+    assert_eq!(before, std::fs::read(dir.join("plan/blocks.json")).unwrap());
+    let one = read(dir.join("one/blocks.json"));
+    assert_eq!(one["state"], "changed");
+    assert_eq!(cells(&one, 4), [more, across]);
+    assert_eq!(one["blocks"][3]["by_hand"], serde_json::json!([more, null]));
+    let picture = std::fs::read_to_string(dir.join("one/blocks.svg")).unwrap();
+    assert!(picture.contains(&format!(">4: {more}×{across}</text>")));
+    for block in 1..=one["blocks"].as_array().unwrap().len() {
+        assert!(
+            picture.contains(&format!(">{block}: "))
+                || picture.contains(&format!(">{block}</text>")),
+            "block {block} has no number"
+        );
+    }
+
+    let mesh = run(&["mesh", "one/blocks.json", "mesh"]);
+    let made = read(dir.join("mesh/blocks.json"));
+    for block in 1..=one["blocks"].as_array().unwrap().len() {
+        assert_eq!(cells(&made, block), cells(&one, block), "block {block}");
+    }
+    assert_eq!(mesh["blocks"]["summary"]["cells"], r["would_mesh"]["cells"]);
+    let evidence = std::fs::read_to_string(dir.join("mesh/mesh-evidence.json")).unwrap();
+    assert!(evidence.contains("mesh2d_layers_given_blocks_v1"));
+
+    let [first, second] = cells(&one, 1);
+    run(&[
+        "section",
+        "set-blocks",
+        "one/blocks.json",
+        "two",
+        "--cells",
+        &format!("1={}x{second}", first + 4),
+    ]);
+    let two = read(dir.join("two/blocks.json"));
+    assert_eq!(cells(&two, 1), [first + 4, second]);
+    assert_eq!(cells(&two, 4), [more, across]);
+
+    let refused = |from: &str, change: &str, says: &str| {
+        let (ok, e) = kofl(
+            &dir,
+            &["section", "set-blocks", from, "refused", "--cells", change],
+        );
+        assert!(!ok && e.to_string().contains(says), "{change}: {e}");
+        assert!(!dir.join("refused").exists(), "{change}");
+    };
+    refused("plan/blocks.json", "99=4x4", "1 to 75");
+    refused("plan/blocks.json", "4=40", "NUMBER=ALONGxACROSS");
+    refused("plan/section.json", "4=40x4", "not a file of 2D blocks");
+    refused("plan/blocks.json", "4=2x4", "get free quads");
+    std::fs::create_dir(dir.join("alone")).unwrap();
+    std::fs::write(dir.join("alone/blocks.json"), &before).unwrap();
+    refused("alone/blocks.json", "4=40x4", "--settings");
+}

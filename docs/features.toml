@@ -2323,8 +2323,25 @@ tests = [
   "crates/mesh-cli/tests/section.rs::the_blocks_are_shown_before_a_mesh_is_made",
 ]
 commands = []
-gaps = "Part 3a of step 2: the proposal to look at. The second layout and the pick are `mesher-2d-block-layout-pick`. Not built: the editing of single blocks (move, split, add, delete, counts, spacing: PL-22, PL-23), and blocks as the input of a mesh: the mesh is made again from the settings, so the proposal is exact only for the same settings, part and version of the tool. The proposal is a mesh per layout made and thrown away, so it costs the time of two meshes. The blocks are reported after every cell was split once, so every count is even. A block whose label does not fit into it has none in the picture (the file has the counts). The wall layers are reported per boundary (count, first height, growth), not as blocks of their own with corners and edges. No picture of the centre lines themselves."
+gaps = "Part 3a of step 2: the proposal to look at. The second layout and the pick are `mesher-2d-block-layout-pick`. Blocks as the input of a mesh and their cells set by hand are `mesher-2d-block-editing`. The proposal is a mesh per layout made and thrown away, so it costs the time of two meshes. The blocks are reported after every cell was split once, so every count is even. A block too small for its counts has only its number in the picture (the file has the counts). The wall layers are reported per boundary (count, first height, growth), not as blocks of their own with corners and edges. No picture of the centre lines themselves."
 
+
+[[feature]]
+id = "mesher-2d-block-editing"
+title = "2D mesher: the cells of single blocks set by hand, and a mesh from the changed blocks (part of PL-23)"
+requirements = ["PL-23"]
+grade = "partial"
+how = "`kofl section set-blocks PLAN/blocks.json NEW_PLAN --cells 12=20x8` (`section.set_blocks`) and `kofl mesh NEW_PLAN/blocks.json OUT` (`research/mesher-2d.md`, step 2 part 4a). The blocks file (`koflcraft.section-blocks`, version 2) holds the section and where the corners, the edges and the nodes of the blocks were laid before the mesh was smoothed. `mesh_algorithms::mesh2d::given` lays them again on what the wall layers leave: corners on a wall go to the nearest place of it, the edges there follow the wall, and the numbers of cells are settled on rows of blocks with balances where a block ends on the side of another (after Campen, Bommes & Kobbelt 2015, `patch_grid::settled`). A number set by hand holds, every other row stays as near as it can to its own, and with other sizes follows them. The join to the wall layers, the split, the smoothing and the check of every cell are those of the other layouts (`block_quads::mesh_from_given`). Given back unchanged, the blocks of the test outlines in both layouts give the same cells and a worst cell within 0.01. A change that costs a block its quality is refused and nothing is written. The picture has the number of every block, and its text runs along the direction of the first count."
+tests = [
+  "crates/mesh-algorithms/tests/mesh2d_given.rs::blocks_given_back_give_the_same_mesh",
+  "crates/mesh-algorithms/tests/mesh2d_given.rs::cells_set_by_hand_hold_and_run_through_the_row",
+  "crates/mesh-algorithms/tests/mesh2d_given.rs::the_later_of_two_numbers_for_one_row_holds",
+  "crates/mesh-algorithms/tests/mesh2d_given.rs::other_sizes_change_the_cells_and_not_the_blocks",
+  "crates/mesh-algorithms/tests/mesh2d_given.rs::blocks_that_do_not_fit_together_are_refused",
+  "crates/mesh-cli/tests/section.rs::the_cells_of_a_block_are_set_by_hand",
+]
+commands = []
+gaps = "Only the cells: moving a corner, splitting, deleting and adding a block, and the spacing along an edge are not built, nor is the flat view in MurmelCraft's blocking editor. The mesh of a changed file has the counts of its picture, and its worst cell can differ from it in the third digit, as the smoothing stops before it has converged. The wall layers are not edited as blocks. A file belongs to one section: when the part changes, a new proposal is needed."
 
 [[feature]]
 id = "mesher-2d-cross-field"

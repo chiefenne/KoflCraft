@@ -129,7 +129,7 @@ pub struct Laid {
 }
 
 /// The cells a path asks for: its length in cells of the size there.
-fn asks(points: &[P2], cell: &dyn Fn(P2) -> f64) -> f64 {
+pub(super) fn asks(points: &[P2], cell: &dyn Fn(P2) -> f64) -> f64 {
     points
         .windows(2)
         .map(|w| dist(w[0], w[1]) / cell(scale(add(w[0], w[1]), 0.5)))
@@ -170,7 +170,7 @@ fn shares(points: &[P2], n: usize, cell: &dyn Fn(P2) -> f64) -> Vec<f64> {
 /// has `stations` (points of it that must be among them, in its order),
 /// the point nearest to each station is moved onto it, and the points
 /// between two that were moved keep their places between the two.
-fn at_shares(points: &[P2], shares: &[f64], stations: &[P2]) -> Result<Vec<P2>, String> {
+pub(super) fn at_shares(points: &[P2], shares: &[f64], stations: &[P2]) -> Result<Vec<P2>, String> {
     let mut way = vec![0.0];
     for w in points.windows(2) {
         way.push(way[way.len() - 1] + dist(w[0], w[1]));
@@ -411,7 +411,7 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
 /// per row follows from the others, and those start at what they ask for
 /// and go up or down by one, alone or two at a time, while that brings
 /// all strips nearer to what they ask.
-fn settled(
+pub(super) fn settled(
     wants: &[(f64, usize)],
     balances: &[Vec<i64>],
     least: &[usize],
@@ -749,7 +749,7 @@ fn laid(
 /// The grid of the patches with these cells along their edges: first the
 /// nodes on the walls, which stay, then those on the lines and inside
 /// the patches.
-fn grid(
+pub(super) fn grid(
     found: &Patches,
     counts: &[usize],
     stations: &[Vec<P2>],

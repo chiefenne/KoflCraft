@@ -11,6 +11,7 @@
 
 use std::collections::HashMap;
 
+use mesh_algorithms::mesh2d::given::Given;
 use mesh_algorithms::mesh2d::quality::{self, Grades, Quality};
 use mesh_algorithms::mesh2d::{
     Edge, Loop, Mesh2, Options, Outline, P2, Refusal, block_quads, quads,
@@ -41,6 +42,11 @@ pub const MESH2D_FIELD_BLOCK_QUADS_ALGORITHM: &str = "mesh2d_layers_cross_field_
 pub const MESH2D_FIELD_BLOCK_AND_FREE_QUADS_ALGORITHM: &str =
     "mesh2d_layers_cross_field_blocks_free_quads_v1";
 
+/// The two of a mesh whose blocks were given, changed by hand (PL-23).
+pub const MESH2D_GIVEN_BLOCK_QUADS_ALGORITHM: &str = "mesh2d_layers_given_blocks_v1";
+pub const MESH2D_GIVEN_BLOCK_AND_FREE_QUADS_ALGORITHM: &str =
+    "mesh2d_layers_given_blocks_free_quads_v1";
+
 /// What the picture and the report call the free quads in a mesh of
 /// blocks.
 const FREE_IN_BLOCKS: &str = "free quads where the blocks fail";
@@ -50,6 +56,13 @@ const FREE_IN_BLOCKS: &str = "free quads where the blocks fail";
 pub fn algorithm(made: Option<&quads::Report>) -> &'static str {
     match made {
         None => MESH2D_ALGORITHM,
+        Some(made) if made.blocks.as_ref().is_some_and(|b| b.given) => {
+            if made.regions.is_empty() {
+                MESH2D_GIVEN_BLOCK_QUADS_ALGORITHM
+            } else {
+                MESH2D_GIVEN_BLOCK_AND_FREE_QUADS_ALGORITHM
+            }
+        }
         Some(made) => match (layout_of(made), made.regions.is_empty()) {
             (Some(BlockLayout::CentreLines), true) => MESH2D_BLOCK_QUADS_ALGORITHM,
             (Some(BlockLayout::CentreLines), false) => MESH2D_BLOCK_AND_FREE_QUADS_ALGORITHM,
@@ -165,6 +178,9 @@ pub fn mesh_reported(
         ),
         Cells::Quads => {
             let (mesh, made) = match (plan.quads, plan.layout) {
+                (Quads::Blocks, _) if plan.given.is_some() => {
+                    laid_as_given(&outline, &options, plan)?
+                }
                 (Quads::Blocks, None) => laid_by_default(&outline, &options)?,
                 (Quads::Blocks, Some(BlockLayout::CentreLines)) => {
                     block_quads::mesh(&outline, &options).map_err(refused)?
@@ -205,6 +221,122 @@ fn laid_by_default(
         }
         _ => centre.map_err(refused),
     }
+}
+
+/// The mesh in the blocks the plan gives.
+fn laid_as_given(
+    outline: &Outline,
+    options: &Options,
+    plan: &Plan,
+) -> Result<(Mesh2, quads::Report), EngineError> {
+    let given = plan
+        .given
+        .as_ref()
+        .ok_or_else(|| invalid("no blocks are given"))?;
+    block_quads::mesh_from_given(outline, options, given).map_err(|why| {
+        EngineError::new(
+            ErrorCode::GenerationFailed,
+            format!("the blocks of the file cannot be laid: {why}"),
+        )
+    })
+}
+
+/// The size the blocks of a plan are laid with, and what the wall layers
+/// leave for them.
+fn inside(
+    section: &Section,
+    plan: &Plan,
+) -> Result<
+    (
+        block_quads::Inside,
+        mesh_algorithms::mesh2d::size::SizeField,
+    ),
+    EngineError,
+> {
+    block_quads::inside_with_size(&outline(section)?, &options(plan)).map_err(refused)
+}
+
+/// The proposal of the blocks of a mesh, with what the blocks are laid
+/// from when they are given back.
+fn proposed(
+    section: &Section,
+    plan: &Plan,
+    flat: &Mesh2,
+    made: &quads::Report,
+    report: &Value,
+    numbered: bool,
+) -> Result<Option<super::blocks::Proposed>, EngineError> {
+    if made.blocks.is_none() {
+        return Ok(None);
+    }
+    let (_, size) = inside(section, plan)?;
+    Ok(super::blocks::proposed(
+        section,
+        flat,
+        made,
+        report,
+        &|p| size.at(p),
+        plan.given.as_ref(),
+        numbered,
+    ))
+}
+
+/// Set the cells of blocks by hand (PL-23) in the blocks the plan gives:
+/// `changes` are a block (its number from 0) and its cells along its two
+/// directions, the later one first where two do not go together. An odd
+/// number gets one cell more. Comes back with what the engineer is told.
+pub fn set_cells(
+    section: &Section,
+    plan: &mut Plan,
+    changes: &[(usize, [usize; 2])],
+) -> Result<Vec<String>, EngineError> {
+    let (inside, size) = inside(section, plan)?;
+    let given = plan
+        .given
+        .as_mut()
+        .ok_or_else(|| invalid("no blocks are given"))?;
+    let mut now: Vec<(usize, usize)> = Vec::new();
+    let mut notes = Vec::new();
+    for &(b, asked) in changes {
+        if b >= given.blocks.len() {
+            return Err(invalid(format!(
+                "there is no block {}; the blocks have the numbers 1 to {}",
+                b + 1,
+                given.blocks.len()
+            )));
+        }
+        let has = given.cells(b);
+        for d in 0..2 {
+            if asked[d] == 0 {
+                return Err(invalid(format!(
+                    "block {} needs a cell at least in each direction",
+                    b + 1
+                )));
+            }
+            if asked[d] == has[d] {
+                continue;
+            }
+            let cells = asked[d].next_multiple_of(2);
+            if cells != asked[d] {
+                notes.push(format!(
+                    "Block {} gets {cells} cells in place of {}: the numbers are even, as every cell of the blocks is split once",
+                    b + 1,
+                    asked[d]
+                ));
+            }
+            given.blocks[b].by_hand[d] = Some(cells);
+            now.push((b, d));
+        }
+    }
+    let gone = mesh_algorithms::mesh2d::given::settle(given, &now, &inside, &|p| size.at(p))
+        .map_err(|why| EngineError::new(ErrorCode::GenerationFailed, why))?;
+    for (b, _) in gone {
+        notes.push(format!(
+            "The cells set before for block {} do not go together with this change and are no longer held",
+            b + 1
+        ));
+    }
+    Ok(notes)
 }
 
 /// Refuses a mesh of quads with another cell in it.
@@ -651,6 +783,9 @@ pub struct Output<'a> {
     pub gmsh: bool,
     pub dir: &'a crate::MeshDirectory,
     pub name: &'a std::ffi::OsStr,
+    /// Of a proposal from given blocks: refuse it when one of them cannot
+    /// be kept.
+    pub keep_blocks: bool,
 }
 
 /// Mesh a section and write the bundle: the solver mesh in metres,
@@ -671,9 +806,10 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
     }
     let cells = solid.cell_zone.len();
     let report = report(section, plan, &flat, &q, cells, made.as_ref());
-    let blocks = made
-        .as_ref()
-        .and_then(|m| super::blocks::proposed(section, &flat, m, &report));
+    let blocks = match &made {
+        Some(m) => proposed(section, plan, &flat, m, &report, true)?,
+        None => None,
+    };
     if section.units != Units::Metres {
         solid.scale(section.units.metres());
     }
@@ -758,11 +894,17 @@ pub fn generate(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writ
 pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Written, EngineError> {
     section.check()?;
     let (flat, q, made) = mesh_reported(section, plan)?;
+    if out.keep_blocks
+        && let (Some(given), Some(made)) = (&plan.given, &made)
+    {
+        every_block_kept(given, made)?;
+    }
     let cells = flat.cells.len() * (plan.levels.len() - 1);
     let report = report(section, plan, &flat, &q, cells, made.as_ref());
-    let blocks = made
-        .as_ref()
-        .and_then(|m| super::blocks::proposed(section, &flat, m, &report));
+    let blocks = match &made {
+        Some(m) => proposed(section, plan, &flat, m, &report, true)?,
+        None => None,
+    };
     let Some(mut blocks) = blocks else {
         let failed = made.as_ref().and_then(|m| m.backup.as_ref());
         let why = match failed {
@@ -787,7 +929,11 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
     };
     // the layout that was laid, which the plan need not name
     let layout = made.as_ref().and_then(layout_of).unwrap_or_default();
-    let comparison = blocks.compare(layout, &other_layout(section, plan, layout.other()));
+    // blocks that are given have no rival
+    let comparison = plan
+        .given
+        .is_none()
+        .then(|| blocks.compare(layout, &other_layout(section, plan, layout.other())));
     let fail = crate::handoff::stream_error;
     let serial = |e: serde_json::Error| EngineError::new(ErrorCode::SerializationFailed, e);
     let json_section = serde_json::to_vec_pretty(section).map_err(serial)?;
@@ -811,8 +957,37 @@ pub fn propose(section: &Section, plan: &Plan, out: &Output<'_>) -> Result<Writt
         files,
         blocks: Some(blocks.summary),
         layout: Some(layout),
-        comparison: Some(comparison),
+        comparison,
     })
+}
+
+/// Refuses a mesh that gives up one of the blocks it was given.
+fn every_block_kept(given: &Given, made: &quads::Report) -> Result<(), EngineError> {
+    let kept: Vec<usize> = made
+        .blocks
+        .iter()
+        .flat_map(|b| b.laid.iter().map(|b| b.stretch))
+        .collect();
+    let lost: Vec<String> = (0..given.blocks.len())
+        .filter(|b| !kept.contains(b))
+        .map(|b| (b + 1).to_string())
+        .collect();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let why = made
+        .regions
+        .iter()
+        .find(|r| r.stretches > 0)
+        .map_or_else(String::new, |r| format!(": {}", r.why));
+    Err(EngineError::new(
+        ErrorCode::GenerationFailed,
+        format!(
+            "the change is not made, as {} {} would no longer be good enough and get free quads{why}. Nothing was written",
+            if lost.len() == 1 { "block" } else { "blocks" },
+            lost.join(", ")
+        ),
+    ))
 }
 
 /// The proposal of `layout`, the one the plan does not take, or why there
@@ -824,6 +999,7 @@ fn other_layout(
 ) -> Result<super::blocks::Proposed, String> {
     let plan = Plan {
         layout: Some(layout),
+        given: None,
         ..plan.clone()
     };
     let options = options(&plan);
@@ -837,7 +1013,8 @@ fn other_layout(
     let measured = checked(&flat).map_err(|e| e.to_string())?;
     let cells = flat.cells.len() * (plan.levels.len() - 1);
     let report = report(section, &plan, &flat, &measured, cells, Some(&made));
-    super::blocks::proposed(section, &flat, &made, &report)
+    proposed(section, &plan, &flat, &made, &report, false)
+        .map_err(|e| e.to_string())?
         .ok_or_else(|| "no block of it can be kept".to_owned())
 }
 

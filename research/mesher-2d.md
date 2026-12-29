@@ -2079,3 +2079,67 @@ tenth digit of the worst cell: the outline was read off hash maps, so the
 way round a loop and the flat face it is read from changed between runs
 (`mesh2d::detect`). Both maps are ordered now. Six runs each of a disc, a
 slot and an ellipse give the same section, blocks and picture.
+
+## Step 2, part 4a: blocks given back, and their cells set by hand
+
+PL-23, maintainer cards of 2026-12-29: the changes are kept in the blocks
+file, a block is named by its number in the picture, a deleted block leaves
+free quads. This part makes the file an input and sets counts; moving,
+splitting and deleting follow.
+
+### Method
+
+The blocks of a proposal are a T-mesh, so they get their cells as the
+patches of the cross field do (part 3f, after Campen, Bommes & Kobbelt
+2015): edges that face each other across a block are one row with one
+number, and a block with several edges on a side gives a balance.
+`patch_grid::settled` finds the whole numbers nearest to what the rows want.
+A row wants the cells it had, times the ratio of what the sizes ask along
+its edges now and asked when the file was written; with the sizes unchanged
+the ratio is 1 and every number stays. A number set by hand is wanted a
+million times more; on a side of several edges it is a variable of its own
+that their rows add up to. Of two numbers that do not go together the later
+one holds: the older ones are taken back and set again one by one.
+
+### Where the blocks start from
+
+The blocks can be read from the finished, smoothed mesh or from where they
+were laid before the smoothing. Worst cell (scaled Jacobian) when the blocks
+are given back unchanged:
+
+| Outline, layout | The proposal | Read as laid | Read from the smoothed mesh |
+| --- | --- | --- | --- |
+| Cylinder, centre lines | 0.891 | 0.891 | 0.883 |
+| Cylinder, field | 0.802 | 0.802 | 0.783 |
+| Step, centre lines | 0.575 | 0.575 | 0.659 |
+| Step, field | 0.563 | 0.563 | 0.474 |
+| Airfoil, centre lines | 0.436 | 0.434 | 0.540 |
+| Airfoil, field | 0.309 | 0.310 | 0.232 |
+| Plate, centre lines | 0.634 | 0.634 | 0.628 |
+| Plate, field | 0.533 | 0.533 | 0.478 |
+| Channel, centre lines | 0.537 | 0.539 | 0.544 |
+| Channel, field | 0.648 | 0.649 | 0.510 |
+| Wing, centre lines | 0.415 | 0.415 | 0.469 (96 cells fewer) |
+
+Read from the smoothed mesh the blocks give another mesh: worse in seven of
+the eleven, better in four. Read as laid they give the proposal again, with
+the same cells and the worst cell within 0.003. The file therefore keeps the
+blocks as they were laid, so what the picture shows is what is meshed and a
+chain of edits does not drift.
+
+### Trial of counts
+
+Up to twelve blocks of each of the eleven layouts, both directions, with 2
+cells fewer, 4 more and 20 more, one change at a time: 545 of 599 keep every
+block. Of the other 54, 20 fold a cell, 19 put more nodes on a piece of a fan
+of wall layers than its cells can take, 10 leave a cell below the quality
+limit, 4 leave a hole that free quads could not fill and 1 does not fit the
+corners of the wall. `section.set_blocks` refuses all of these.
+
+### Open
+
+- Moving a corner inside the flow: the smoothing moves it again, so it has to
+  be held or its target kept.
+- The step, the airfoil and the wing along their centre lines have a better
+  worst cell after a second smoothing: the first stops before it is done.
+- The spacing along an edge.

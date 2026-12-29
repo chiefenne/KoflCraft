@@ -1,0 +1,200 @@
+//! Blocks given back to the mesher (requirements section 4h, PL-23), on
+//! made-up outlines.
+
+use mesh_algorithms::mesh2d::given::{self, Given};
+use mesh_algorithms::mesh2d::proposal::Proposal;
+use mesh_algorithms::mesh2d::quads::Report;
+use mesh_algorithms::mesh2d::{Mesh2, Options, Outline, block_quads, quality};
+
+#[path = "../../../test-fixtures/outlines2d.rs"]
+mod outlines;
+
+use outlines::cases;
+
+fn given_of(outline: &Outline, options: &Options, m: &Mesh2, report: &Report) -> Given {
+    let (_, size) = block_quads::inside_with_size(outline, options).expect("inside");
+    Given::of(m, report, &Proposal::of(m, report), &|p| size.at(p))
+}
+
+fn least(m: &Mesh2) -> f64 {
+    quality::measure(m).quad.least
+}
+
+/// One of the outlines meshed in blocks, along its centre lines or between
+/// the lines of its cross field.
+fn made(name: &str, field: bool) -> (Outline, Options, Mesh2, Report) {
+    let (_, outline, options) = cases()
+        .into_iter()
+        .find(|c| c.0 == name)
+        .unwrap_or_else(|| panic!("no outline {name}"));
+    let (m, report) = if field {
+        block_quads::mesh_from_patches(&outline, &options)
+    } else {
+        block_quads::mesh_from_blocks(&outline, &options)
+    }
+    .unwrap_or_else(|e| panic!("{name}: {e}"));
+    (outline, options, m, report)
+}
+
+/// Mesh with given blocks, every one of them kept, and the blocks of the
+/// mesh.
+fn again(outline: &Outline, options: &Options, g: &Given) -> (Mesh2, Given) {
+    let (m, report) = block_quads::mesh_from_given(outline, options, g).expect("a mesh");
+    quality::check(&m).expect("a covering");
+    let blocks = report.blocks.as_ref().expect("blocks");
+    assert!(blocks.given);
+    let numbers: Vec<usize> = blocks.laid.iter().map(|b| b.stretch).collect();
+    assert_eq!(numbers, (0..g.blocks.len()).collect::<Vec<_>>());
+    let back = given_of(outline, options, &m, &report);
+    (m, back)
+}
+
+/// Keep: blocks given back with the same sizes give the mesh they were
+/// read from (PL-23): the same cells in every block and in the mesh, and
+/// a worst cell as good. The cylinder has bodies, the step T corners and a
+/// fan, the airfoil a block whose side lies over the fan of its trailing
+/// edge (cells that are none of the wall layers), the wing places with
+/// free quads between its blocks.
+/// Breaks when: the blocks are read from the smoothed mesh and not from
+/// where they were laid (the step's worst cell between the lines of the
+/// field falls from 0.56 to 0.47), the corners over a fan are not on the
+/// wall (refused), or a corner of the wall pulls a block corner that has
+/// another node there already.
+#[test]
+fn blocks_given_back_give_the_same_mesh() {
+    for (name, field) in [
+        ("cylinder in a duct", false),
+        ("cylinder in a duct", true),
+        ("backward step", false),
+        ("backward step", true),
+        ("airfoil", true),
+        ("three-element wing", false),
+    ] {
+        let (outline, options, m, report) = made(name, field);
+        let g = given_of(&outline, &options, &m, &report);
+        let (n, back) = again(&outline, &options, &g);
+        assert_eq!(m.cells.len(), n.cells.len(), "{name}, field {field}");
+        for b in 0..g.blocks.len() {
+            assert_eq!(g.cells(b), back.cells(b), "{name}, block {b}");
+        }
+        assert!(
+            (least(&m) - least(&n)).abs() < 0.01,
+            "{name}, field {field}: {} and {}",
+            least(&m),
+            least(&n)
+        );
+    }
+}
+
+/// Keep: the cells set for a block hold and run through its row, and on
+/// every block the two sides that face each other still fit, also where a
+/// block ends on the side of another (the step along its centre lines);
+/// blocks of other rows keep theirs.
+/// Breaks when: a number set by hand weighs no more than the others, the
+/// balance of a side with two edges is dropped (the grid is refused), or
+/// the counts are found anew from the sizes for all blocks.
+#[test]
+fn cells_set_by_hand_hold_and_run_through_the_row() {
+    let (outline, options, m, report) = made("backward step", false);
+    let g = given_of(&outline, &options, &m, &report);
+    assert!(
+        g.blocks.iter().any(|b| b.sides.iter().any(|s| s.len() > 1)),
+        "the case has a T corner"
+    );
+    for (b, d) in [(0, 0), (0, 1), (5, 0), (11, 1)] {
+        let mut changed = g.clone();
+        let cells = g.cells(b)[d] + 4;
+        changed.blocks[b].by_hand[d] = Some(cells);
+        let (_, back) = again(&outline, &options, &changed);
+        assert_eq!(back.cells(b)[d], cells);
+        let others = (0..g.blocks.len())
+            .filter(|&k| g.cells(k) != back.cells(k))
+            .count();
+        assert!(others < g.blocks.len(), "block {b}: {others} changed");
+    }
+}
+
+/// Keep: of two numbers for one row the one asked for now holds and the
+/// one from before is let go and named, while one of another row stays;
+/// a number that cannot hold by itself is refused.
+/// Breaks when: the numbers from before are not taken back first (their
+/// block is written later and wins), or are all forgotten.
+#[test]
+fn the_later_of_two_numbers_for_one_row_holds() {
+    let (outline, options, m, report) = made("cylinder in a duct", true);
+    let g = given_of(&outline, &options, &m, &report);
+    let (inside, size) = block_quads::inside_with_size(&outline, &options).unwrap();
+    let cell = |p| size.at(p);
+    // a side of block 0 that is a side of another block too: its cells
+    // are those of direction `d` of the one and `e` of the other
+    let (d, b, e) = (0..4)
+        .flat_map(|k| (1..g.blocks.len()).flat_map(move |b| (0..4).map(move |s| (k, b, s))))
+        .find(|&(k, b, s)| {
+            let (ours, theirs) = (&g.blocks[0].sides[k], &g.blocks[b].sides[s]);
+            ours.len() == 1 && theirs.len() == 1 && ours[0].0 == theirs[0].0
+        })
+        .map(|(k, b, s)| (k % 2, b, s % 2))
+        .expect("a neighbour");
+    let has = g.cells(0);
+    let mut changed = g.clone();
+    changed.blocks[0].by_hand[1 - d] = Some(has[1 - d] + 2);
+    changed.blocks[b].by_hand[e] = Some(has[d] + 8);
+    changed.blocks[0].by_hand[d] = Some(has[d] + 4);
+    let gone = given::settle(&mut changed, &[(0, d)], &inside, &cell).unwrap();
+    assert_eq!(gone, vec![(b, e)]);
+    assert_eq!(changed.blocks[0].by_hand[1 - d], Some(has[1 - d] + 2));
+    assert_eq!(changed.blocks[b].by_hand[e], None);
+    let (_, back) = again(&outline, &options, &changed);
+    assert_eq!(back.cells(0)[d], has[d] + 4);
+    assert_eq!(back.cells(0)[1 - d], has[1 - d] + 2);
+}
+
+/// Keep: with smaller cells the blocks stay and get more cells, and a
+/// number set by hand stays.
+/// Breaks when: the counts of the file are taken as they are, or the
+/// numbers set by hand follow the sizes too.
+#[test]
+fn other_sizes_change_the_cells_and_not_the_blocks() {
+    let (outline, options, m, report) = made("cylinder in a duct", false);
+    let mut g = given_of(&outline, &options, &m, &report);
+    let kept = g.cells(0)[0] + 2;
+    g.blocks[0].by_hand[0] = Some(kept);
+    let mut finer = options.clone();
+    finer.size.max *= 0.6;
+    finer.size.min *= 0.6;
+    let (n, back) = again(&outline, &finer, &g);
+    assert!(n.cells.len() > m.cells.len() * 3 / 2, "{}", n.cells.len());
+    assert_eq!(back.cells(0)[0], kept);
+}
+
+/// Keep: blocks that do not fit together are refused before anything is
+/// laid (a file can be edited by any hand): a corner or an edge that is
+/// not there, sides that do not close, an odd number of cells, nodes that
+/// are no grid.
+/// Breaks when: one of the checks goes; the first two then index out of
+/// range.
+#[test]
+fn blocks_that_do_not_fit_together_are_refused() {
+    let (outline, options, m, report) = made("cylinder in a duct", true);
+    let g = given_of(&outline, &options, &m, &report);
+    assert_eq!(g.check(), Ok(()));
+    let broken = |change: &dyn Fn(&mut Given), says: &str| {
+        let mut g = g.clone();
+        change(&mut g);
+        let why = g.check().unwrap_err();
+        assert!(why.contains(says), "{why}");
+        assert!(block_quads::mesh_from_given(&outline, &options, &g).is_err());
+    };
+    broken(&|g| g.edges[0].corners[1] = 999, "names a corner");
+    broken(&|g| g.blocks[0].sides[1][0].0 = 999, "names an edge");
+    broken(&|g| g.blocks[0].sides.swap(0, 1), "do not close");
+    broken(&|g| g.blocks[1].by_hand[0] = Some(7), "even");
+    broken(
+        &|g| {
+            g.blocks[0].rows[0].pop();
+        },
+        "no grid",
+    );
+    broken(&|g| g.corners[0].at[0] = f64::NAN, "no place");
+    broken(&|g| g.edges[0].asked = 0.0, "a number that is none");
+}

@@ -34,6 +34,7 @@ pub mod centreline;
 pub mod curve;
 pub mod field;
 pub mod fill;
+pub mod given;
 pub mod layers;
 pub mod outline;
 pub mod patch_grid;

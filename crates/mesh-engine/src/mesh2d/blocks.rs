@@ -10,17 +10,26 @@
 //! every block with its corners, its sides and its quality, the wall
 //! layers and the places with free quads. Lengths are in the unit of the
 //! section, x and y in its plane.
+//!
+//! The file can be given back (PL-23, [`read`]): it holds the section, and
+//! under `start` where the corners, the edges and the nodes of the blocks
+//! were laid before the mesh was smoothed, at twice the size of its cells
+//! (`mesh_algorithms::mesh2d::given`).
 
+use mesh_algorithms::mesh2d::given::{self, Given};
 use mesh_algorithms::mesh2d::proposal::{Across, Proposal};
 use mesh_algorithms::mesh2d::quads::{self, Part, Pattern};
-use mesh_algorithms::mesh2d::{Mesh2, quality};
+use mesh_algorithms::mesh2d::{Mesh2, P2, quality};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::Section;
 use super::settings::BlockLayout;
+use super::{Section, invalid};
+use crate::EngineError;
 
 pub const BLOCKS_FORMAT: &str = "koflcraft.section-blocks";
-pub const BLOCKS_FORMAT_VERSION: u32 = 1;
+/// 2: the section, and where the blocks start from.
+pub const BLOCKS_FORMAT_VERSION: u32 = 2;
 /// How much better the worst cell of a layout must be (scaled Jacobian)
 /// to decide between two layouts; within it the blocks are counted. The
 /// margin of the layouts of `block.propose`.
@@ -47,21 +56,36 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 
 /// The proposal of the blocks `made` reports for `mesh`, with the layers
 /// as `report` (the report of the mesh) lists them; none when the mesh
-/// has no blocks.
+/// has no blocks. `size` is the size of the cells the blocks were laid
+/// with, and `from` the blocks when they were given: what was asked for by
+/// hand stays with them. With `numbered` the picture has the numbers of
+/// the blocks.
 pub fn proposed(
     section: &Section,
     mesh: &Mesh2,
     made: &quads::Report,
     report: &Value,
+    size: &dyn Fn(P2) -> f64,
+    from: Option<&Given>,
+    numbered: bool,
 ) -> Option<Proposed> {
     let blocks = made.blocks.as_ref()?;
     let proposal = Proposal::of(mesh, made);
+    let mut start = Given::of(mesh, made, &proposal, size);
+    if let Some(from) = from {
+        for (block, laid) in start.blocks.iter_mut().zip(&blocks.laid) {
+            block.by_hand = from.blocks[laid.stretch].by_hand;
+        }
+    }
     let at = |node: usize| mesh.nodes[node];
     let corners: Vec<Value> = proposal
         .corners
         .iter()
-        .map(|c| {
+        .zip(&start.corners)
+        .map(|(c, start)| {
             json!({
+                "start": start.at,
+                "on_wall": start.on_wall,
                 "at": at(c.node),
                 "cells": c.cells,
                 "on_boundary": c.on_boundary,
@@ -71,8 +95,11 @@ pub fn proposed(
     let edges: Vec<Value> = proposal
         .edges
         .iter()
-        .map(|e| {
+        .zip(&start.edges)
+        .map(|(e, start)| {
             json!({
+                "start": start.points,
+                "asked": start.asked,
                 "corners": e.corners,
                 "cells": e.cells(),
                 "across": match e.across {
@@ -95,24 +122,21 @@ pub fn proposed(
         .laid
         .iter()
         .zip(proposal.block_corners.iter().zip(&proposal.block_edges))
-        .map(|(block, (corners, edges))| {
+        .zip(&start.blocks)
+        .enumerate()
+        .map(|(k, ((block, (corners, edges)), start))| {
             json!({
+                "number": k + 1,
+                "by_hand": start.by_hand,
+                "start": start.rows,
                 "corners": corners,
                 "sides": edges
                     .iter()
                     .map(|side| side.iter().map(|e| e.0).collect::<Vec<_>>())
                     .collect::<Vec<_>>(),
                 "cells": block.cells,
-                "pattern": match block.pattern {
-                    Pattern::Along => "along",
-                    Pattern::Across => "across",
-                    Pattern::Patch => "along the lines of the cross field",
-                },
-                "part": match block.part {
-                    Part::WallA | Part::WallB => "beside a wall",
-                    Part::Kite => "kite",
-                    Part::Patch => "patch",
-                },
+                "pattern": pattern_name(block.pattern),
+                "part": part_name(block.part),
                 "stretch": block.stretch,
                 "least_scaled_jacobian": block.least,
                 "grade": if block.least < quality::GOOD { "flagged" } else { "good" },
@@ -191,9 +215,10 @@ pub fn proposed(
     let file = json!({
         "format": BLOCKS_FORMAT,
         "format_version": BLOCKS_FORMAT_VERSION,
-        "state": "proposal",
+        "state": if from.is_some() { "changed" } else { "proposal" },
         "units": section.units.name(),
         "source": section.source,
+        "section": section,
         "layout": layout.name(),
         "better": null,
         "alternatives": [],
@@ -207,11 +232,12 @@ pub fn proposed(
 
     // the lines below the picture
     let mut notes = vec![format!(
-        "{} along the {} of the inside; {} cells in the section: {} in the blocks, {} in the wall layers{}.",
+        "{} {} of the inside; {} cells in the section: {} in the blocks, {} in the wall layers{}.",
         plural(blocks.laid.len(), "block", "blocks"),
         match layout {
-            BlockLayout::CentreLines => "centre lines",
-            BlockLayout::CrossField => "lines of the cross field",
+            _ if from.is_some() => "from the blocks file",
+            BlockLayout::CentreLines => "along the centre lines",
+            BlockLayout::CrossField => "along the lines of the cross field",
         },
         mesh.cells.len(),
         in_blocks,
@@ -252,13 +278,141 @@ pub fn proposed(
         ));
     }
     let names: Vec<String> = section.boundaries.iter().map(|b| b.name.clone()).collect();
-    let picture =
-        mesh_algorithms::mesh2d::proposal::svg(mesh, made, &proposal, &names, &notes, 1600.0);
+    let picture = mesh_algorithms::mesh2d::proposal::svg(
+        mesh, made, &proposal, &names, &notes, 1600.0, numbered,
+    );
     Some(Proposed {
         file,
         picture,
         summary,
     })
+}
+
+#[derive(Deserialize)]
+struct FileCorner {
+    start: P2,
+    on_wall: bool,
+}
+
+#[derive(Deserialize)]
+struct FileEdge {
+    corners: [usize; 2],
+    across: String,
+    asked: f64,
+    start: Vec<P2>,
+}
+
+#[derive(Deserialize)]
+struct FileBlock {
+    corners: [usize; 4],
+    sides: [Vec<usize>; 4],
+    pattern: String,
+    part: String,
+    by_hand: [Option<usize>; 2],
+    start: Vec<Vec<P2>>,
+}
+
+#[derive(Deserialize)]
+struct File {
+    section: Section,
+    corners: Vec<FileCorner>,
+    edges: Vec<FileEdge>,
+    blocks: Vec<FileBlock>,
+}
+
+/// The section and the blocks of a file `koflcraft.section-blocks`, to
+/// mesh them or to change them.
+pub fn read(file: Value) -> Result<(Section, Given), EngineError> {
+    if file["format_version"] != BLOCKS_FORMAT_VERSION {
+        return Err(invalid(format!(
+            "this blocks file has version {} and version {BLOCKS_FORMAT_VERSION} is read; write it again with kofl mesh PART PLAN --cells quads --plan",
+            file["format_version"]
+        )));
+    }
+    let file: File = serde_json::from_value(file)
+        .map_err(|e| invalid(format!("the blocks file cannot be read: {e}")))?;
+    file.section.check()?;
+    let edges: Vec<given::Edge> = file
+        .edges
+        .into_iter()
+        .map(|e| given::Edge {
+            corners: e.corners,
+            points: e.start,
+            on_wall: e.across == "wall layers" || e.across == "boundary",
+            asked: e.asked,
+        })
+        .collect();
+    let mut blocks = Vec::with_capacity(file.blocks.len());
+    for (k, b) in file.blocks.into_iter().enumerate() {
+        let odd = |what: &str| invalid(format!("the blocks file: block {} {what}", k + 1));
+        // each side from its corner on, the edges one after the other
+        let mut sides: [Vec<(usize, bool)>; 4] = Default::default();
+        for (s, side) in b.sides.iter().enumerate() {
+            let mut at = b.corners[s];
+            for &e in side {
+                let edge = edges
+                    .get(e)
+                    .ok_or_else(|| odd("names an edge that is not there"))?;
+                let forward = edge.corners[0] == at;
+                if !forward && edge.corners[1] != at {
+                    return Err(odd("has a side whose edges do not follow each other"));
+                }
+                at = edge.corners[usize::from(forward)];
+                sides[s].push((e, forward));
+            }
+        }
+        blocks.push(given::Block {
+            sides,
+            pattern: pattern_of(&b.pattern).ok_or_else(|| odd("has an unknown pattern"))?,
+            part: part_of(&b.part).ok_or_else(|| odd("has an unknown part"))?,
+            by_hand: b.by_hand,
+            rows: b.start,
+        });
+    }
+    let given = Given {
+        corners: file
+            .corners
+            .into_iter()
+            .map(|c| given::Corner {
+                at: c.start,
+                on_wall: c.on_wall,
+            })
+            .collect(),
+        edges,
+        blocks,
+    };
+    given
+        .check()
+        .map_err(|why| invalid(format!("the blocks file: {why}")))?;
+    Ok((file.section, given))
+}
+
+fn pattern_name(pattern: Pattern) -> &'static str {
+    match pattern {
+        Pattern::Along => "along",
+        Pattern::Across => "across",
+        Pattern::Patch => "along the lines of the cross field",
+    }
+}
+
+fn pattern_of(name: &str) -> Option<Pattern> {
+    [Pattern::Along, Pattern::Across, Pattern::Patch]
+        .into_iter()
+        .find(|&p| pattern_name(p) == name)
+}
+
+fn part_name(part: Part) -> &'static str {
+    match part {
+        Part::WallA | Part::WallB => "beside a wall",
+        Part::Kite => "kite",
+        Part::Patch => "patch",
+    }
+}
+
+fn part_of(name: &str) -> Option<Part> {
+    [Part::WallA, Part::Kite, Part::Patch]
+        .into_iter()
+        .find(|&p| part_name(p) == name)
 }
 
 /// What two layouts of one section are judged by (PL-20).

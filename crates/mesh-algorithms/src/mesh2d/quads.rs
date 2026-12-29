@@ -144,6 +144,13 @@ pub struct Blocks {
     pub flagged: Vec<Flagged>,
     /// Every block as it lies in the finished mesh.
     pub laid: Vec<Block>,
+    /// Where the nodes the blocks were laid with lay before the mesh was
+    /// smoothed: every second node of the finished mesh along a side of a
+    /// block, by its number.
+    pub laid_at: HashMap<usize, P2>,
+    /// Whether the blocks were given ([`super::given`]) and not laid by
+    /// the mesher.
+    pub given: bool,
 }
 
 /// A block of the inside as it lies in the finished mesh (PL-22: what the
