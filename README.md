@@ -8,16 +8,9 @@
   An open-source polyhedral mesh generator for CFD and multi-physics simulations, written in Rust. The companion mesher of <a href="https://github.com/chiefenne/Foehncraft">Foehncraft</a>.
 </p>
 
-<table>
-  <tr>
-    <td width="46%"><a href="docs/quickstart.md"><img src="docs/figures/quickstart/cut.jpg" alt="A cut through the pipe on the coarse and the finer mesh: thin layers along the wall, polyhedral cells inside" width="400" height="196"></a></td>
-    <td>
-      <h3>New here? Start with the quick start</h3>
-      <p>You turn the STL of a pipe junction into a mesh for a flow computation, with thin layers along the wall. The first mesh takes about 25 seconds. Then you make a finer one and compute the flow. By hand, or with an AI assistant.</p>
-      <p><b><a href="docs/quickstart.md">▶ Open the quick start</a></b></p>
-    </td>
-  </tr>
-</table>
+<p align="center">
+  New here? Take the <b><a href="docs/quickstart.md">quick start</a></b>: a mesh for a pipe junction in about 25 seconds.
+</p>
 
 <table>
   <tr>
