@@ -16,6 +16,11 @@
 //! fits everywhere. An edge of the patches is crossed by the strips of
 //! the pieces it is made of and has the sum of their cells.
 //!
+//! A line that never gets to a wall stops on another one also here. The
+//! face it stopped at has a node on a side: the strips through that side
+//! have as many cells in sum as those through the side that faces it
+//! (part 3j).
+//!
 //! A strip gets the cells its pieces ask for at the size of the mesh
 //! there: the mean of what they ask, or with [`Options::finest`] what
 //! the piece that asks for the most asks. A strip thinner than half a
@@ -48,7 +53,7 @@
 //! them. An edge with fewer cells than such points and one gets more
 //! through its strips.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::block_quads::Inside;
 use super::blocks::{Block, Grid, Part};
@@ -396,6 +401,102 @@ fn find(parent: &mut [usize], mut i: usize) -> usize {
     i
 }
 
+/// The cells across each strip: of `wants` (what a strip asks for, and
+/// how many of its pieces ask) the nearest whole numbers, no less than
+/// `least`, for which every row of `balances` sums to zero (a factor per
+/// strip: the cells through the two sides of a face that face each
+/// other).
+///
+/// Without a balance every strip has its own number. With them a strip
+/// per row follows from the others, and those start at what they ask for
+/// and go up or down by one, alone or two at a time, while that brings
+/// all strips nearer to what they ask.
+fn settled(
+    wants: &[(f64, usize)],
+    balances: &[Vec<i64>],
+    least: &[usize],
+) -> Result<Vec<usize>, String> {
+    let n = wants.len();
+    // each row solved for a strip of factor 1 that no other row has
+    let mut rows = balances.to_vec();
+    let mut follows: Vec<(usize, usize)> = Vec::new();
+    for r in 0..rows.len() {
+        if rows[r].iter().all(|&f| f == 0) {
+            continue;
+        }
+        let k = (0..n)
+            .find(|&k| rows[r][k].abs() == 1)
+            .ok_or("no whole numbers of cells fit round the patches")?;
+        let sign = rows[r][k];
+        rows[r].iter_mut().for_each(|f| *f *= sign);
+        let row = rows[r].clone();
+        for (other, line) in rows.iter_mut().enumerate() {
+            let times = line[k];
+            if other != r && times != 0 {
+                line.iter_mut().zip(&row).for_each(|(f, g)| *f -= times * g);
+            }
+        }
+        follows.push((r, k));
+    }
+    let free: Vec<usize> = (0..n)
+        .filter(|k| follows.iter().all(|(_, f)| f != k))
+        .collect();
+    let mut x: Vec<i64> = wants
+        .iter()
+        .zip(least)
+        .map(|(w, &l)| (w.0.round() as i64).max(l as i64))
+        .collect();
+    let follow = |x: &mut [i64]| {
+        for &(r, k) in &follows {
+            x[k] = -free.iter().map(|&f| rows[r][f] * x[f]).sum::<i64>();
+        }
+    };
+    // cells short of the least a strip must have, then how far all are
+    // from what they ask
+    let cost = |x: &[i64]| -> (i64, f64) {
+        let short = x.iter().zip(least).map(|(&x, &l)| (l as i64 - x).max(0));
+        let off = x
+            .iter()
+            .zip(wants)
+            .map(|(&x, w)| w.1 as f64 * (x as f64 - w.0).powi(2));
+        (short.sum(), off.sum())
+    };
+    if !follows.is_empty() {
+        follow(&mut x);
+        let mut steps: Vec<Vec<(usize, i64)>> = Vec::new();
+        for (i, &a) in free.iter().enumerate() {
+            for da in [-1, 1] {
+                steps.push(vec![(a, da)]);
+                for &b in &free[i + 1..] {
+                    steps.extend([-1, 1].map(|db| vec![(a, da), (b, db)]));
+                }
+            }
+        }
+        let mut now = cost(&x);
+        loop {
+            let mut best = None;
+            for step in &steps {
+                let mut next = x.clone();
+                step.iter().for_each(|&(k, d)| next[k] += d);
+                follow(&mut next);
+                let c = cost(&next);
+                if c.0 < now.0 || c.0 == now.0 && c.1 < now.1 - 1e-9 {
+                    now = c;
+                    best = Some(next);
+                }
+            }
+            match best {
+                Some(next) => x = next,
+                None => break,
+            }
+        }
+        if now.0 > 0 {
+            return Err("no whole numbers of cells fit round the patches".into());
+        }
+    }
+    Ok(x.iter().map(|&x| x.max(0) as usize).collect())
+}
+
 /// The edges of `fine` each edge of `coarse` is made of: the same line
 /// or wall, within its span.
 fn pieces(coarse: &Patches, fine: &Patches, laps: &[f64], tol: f64) -> Vec<Vec<usize>> {
@@ -492,14 +593,16 @@ fn laid(
     // the strips: the two sides of a face that face each other are
     // crossed by the same strip
     let mut strip: Vec<usize> = (0..fine.edges.len()).collect();
+    // a face with a node on a side, where a line that never gets to a
+    // wall stopped: strips end there, and the strips through the one side
+    // have as many cells as those through the other
+    let mut uneven: Vec<[&[usize]; 2]> = Vec::new();
     for patch in &fine.patches {
         for s in 0..2 {
             let (a, b) = (&patch.sides[s], &patch.sides[s + 2]);
             if a.len() != 1 || b.len() != 1 {
-                return Err(
-                    "a face of the lines traced to the wall has a node on a side: no strips to count cells on"
-                        .into(),
-                );
+                uneven.push([a, b]);
+                continue;
             }
             let (a, b) = (find(&mut strip, a[0] / 2), find(&mut strip, b[0] / 2));
             strip[a] = b;
@@ -507,18 +610,34 @@ fn laid(
     }
     let asked: Vec<f64> = fine.edges.iter().map(|e| asks(&e.points, cell)).collect();
     // of each strip: the sum, the number and the most of what is asked
-    let mut wanted: HashMap<usize, (f64, usize, f64)> = HashMap::new();
+    let mut wanted: BTreeMap<usize, (f64, usize, f64)> = BTreeMap::new();
     for (f, &asks) in asked.iter().enumerate() {
         let w = wanted.entry(find(&mut strip, f)).or_insert((0.0, 0, 0.0));
         *w = (w.0 + asks, w.1 + 1, w.2.max(asks));
     }
-    let mut cells: HashMap<usize, usize> = wanted
+    // the strips by number: what each asks for and how many pieces ask
+    let number: HashMap<usize, usize> = wanted.keys().enumerate().map(|(i, &s)| (s, i)).collect();
+    let of_piece: Vec<usize> = (0..fine.edges.len())
+        .map(|f| number[&find(&mut strip, f)])
+        .collect();
+    let wants: Vec<(f64, usize)> = wanted
+        .values()
+        .map(|&(sum, n, most)| (if o.finest { most } else { sum / n as f64 }, n))
+        .collect();
+    let balances: Vec<Vec<i64>> = uneven
         .iter()
-        .map(|(&s, &(sum, n, most))| {
-            let want = if o.finest { most } else { sum / n as f64 };
-            (s, want.round() as usize)
+        .map(|sides| {
+            let mut row = vec![0; wants.len()];
+            for (side, sign) in sides.iter().zip([1, -1]) {
+                for h in *side {
+                    row[of_piece[h / 2]] += sign;
+                }
+            }
+            row
         })
         .collect();
+    let mut least = vec![0; wants.len()];
+    let mut cells = settled(&wants, &balances, &least)?;
 
     // the edges of the patches as pieces of the strips
     let outline = field.outline();
@@ -545,12 +664,7 @@ fn laid(
     let counts = loop {
         let counts: Vec<usize> = within
             .iter()
-            .map(|inside| {
-                inside
-                    .iter()
-                    .map(|&f| cells[&find(&mut strip, f)])
-                    .sum::<usize>()
-            })
+            .map(|inside| inside.iter().map(|&f| cells[of_piece[f]]).sum::<usize>())
             .collect();
         // an edge has a cell at least, and one for each of its pieces
         // between the points that must have a node
@@ -563,7 +677,8 @@ fn laid(
             .copied()
             .max_by(|&a, &b| asked[a].total_cmp(&asked[b]))
             .ok_or("an edge of the patches without a piece")?;
-        *cells.entry(find(&mut strip, most)).or_insert(0) += 1;
+        least[of_piece[most]] = cells[of_piece[most]] + 1;
+        cells = settled(&wants, &balances, &least)?;
         if counts[e] == 0 {
             raised += 1;
         } else {
@@ -594,7 +709,7 @@ fn laid(
         ordered.sort_by(|&a, &b| start(a).total_cmp(&start(b)));
         let mut widths: Vec<f64> = Vec::with_capacity(counts[e]);
         for f in ordered {
-            let n = cells[&find(&mut strip, f)];
+            let n = cells[of_piece[f]];
             if n == 0 {
                 continue;
             }
@@ -622,7 +737,7 @@ fn laid(
     Ok(Laid {
         counts,
         strips: cells.len(),
-        empty: cells.values().filter(|&&n| n == 0).count(),
+        empty: cells.iter().filter(|&&n| n == 0).count(),
         raised,
         added,
         moved,
@@ -747,4 +862,56 @@ fn grid(
         stretch,
         blocks,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settled;
+
+    /// Keeps: the cells across the strips are the whole numbers nearest
+    /// to what the strips ask for that balance on every face with a node
+    /// on a side, none below its least, and numbers that cannot balance
+    /// are refused.
+    /// Breaks when: the balance is dropped (5, 3, 3), a strip is rounded
+    /// by itself and the rest follows blindly (a strip of the rest with
+    /// fewer than no cells), the number of pieces does not weigh, the
+    /// least is forgotten, or a strip that would have to be empty and
+    /// must have a cell is handed on.
+    /// No other test sees it: on whole sections one balance is met, and
+    /// a wrong count shows only as a coarser block.
+    #[test]
+    fn the_cells_of_the_strips_balance_and_stay_near_what_is_asked() {
+        // no balance: each strip by itself
+        assert_eq!(settled(&[(4.6, 1), (0.2, 1)], &[], &[0, 1]), Ok(vec![5, 1]));
+        // the first strip faces the other two
+        let face = [vec![1, -1, -1]];
+        let none = [0, 0, 0];
+        // many pieces ask for 5 in the first, one each for 3 and 3
+        assert_eq!(
+            settled(&[(5.0, 9), (3.4, 1), (2.6, 1)], &face, &none),
+            Ok(vec![5, 3, 2])
+        );
+        // the others weigh: the first gives way
+        assert_eq!(
+            settled(&[(5.0, 1), (3.0, 9), (3.0, 9)], &face, &none),
+            Ok(vec![6, 3, 3])
+        );
+        // the one that follows must not fall below none
+        assert_eq!(
+            settled(&[(0.0, 1), (5.0, 2), (2.0, 1)], &[vec![1, 1, -1]], &none),
+            Ok(vec![0, 4, 4])
+        );
+        // a least number holds and moves the rest with it
+        assert_eq!(
+            settled(&[(5.0, 9), (3.0, 1), (2.0, 1)], &face, &[0, 0, 4]),
+            Ok(vec![5, 1, 4])
+        );
+        // a strip that faces itself and another: the other is empty
+        let itself = [vec![0, -1]];
+        assert_eq!(
+            settled(&[(3.0, 1), (1.8, 3)], &itself, &[0, 0]),
+            Ok(vec![3, 0])
+        );
+        assert!(settled(&[(3.0, 1), (1.8, 3)], &itself, &[0, 1]).is_err());
+    }
 }

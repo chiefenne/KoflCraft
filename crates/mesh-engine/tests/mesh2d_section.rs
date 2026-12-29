@@ -1397,7 +1397,7 @@ fn the_other_layout_of_the_blocks_is_listed_and_can_be_picked() {
 /// and its mesh from the centre lines, with the reason why there is no
 /// alternative; picked there, the cross field is refused with that reason
 /// and the way out, and nothing is written. A rectangle has no line of
-/// the field to lay blocks from. On a disc neither layout holds, so the
+/// the field to lay blocks from. In a needle neither layout holds, so the
 /// refusal must not promise blocks from the centre lines. An alternative
 /// that ended the plan when it fails would take the proposal from every
 /// such part, and the parts of the other tests have both layouts.
@@ -1444,17 +1444,59 @@ fn a_part_without_a_cross_field_layout_says_so_and_keeps_its_blocks() {
     );
     assert!(!dir.join("mesh").exists());
 
-    let disc: Vec<[f64; 2]> = (0..96)
-        .map(|k| std::f64::consts::TAU * f64::from(k) / 96.0)
-        .map(|a| [a.cos(), a.sin()])
-        .collect();
-    let section = flat(&disc);
+    let section = flat(&[[0.0, 0.0], [10.0, 0.0], [9.0, 1.5]]);
     let p = plan(&section, &picked, None).unwrap();
     let e = build::mesh(&section, &p).unwrap_err().to_string();
     assert!(
         e.contains("meshed with free quads") && !e.contains("can be laid"),
         "{e}"
     );
+    let p = plan(&section, &quads, None).unwrap();
+    let Err(e) = build::propose(&section, &p, &out(&directory, "needle")) else {
+        panic!("a proposal without blocks");
+    };
+    let e = e.to_string();
+    assert!(
+        e.contains("no blocks to propose") && !e.contains("cross_field"),
+        "{e}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Keep: a disc, whose centre lines give no block, is not left without
+/// a way to blocks: the plan is refused and names the key that lays them,
+/// and with the key set the disc is an O-grid of five blocks without free
+/// quads. Without the hint the engineer is told to take free quads for a
+/// part that has a better mesh. The other parts have blocks from the
+/// centre lines or from neither layout.
+#[test]
+fn a_disc_is_sent_to_the_cross_field_for_its_blocks() {
+    let dir = std::env::temp_dir().join(format!("kofl-2d-disc-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let directory = mesh_engine::MeshDirectory::open(&dir).unwrap();
+    let disc: Vec<[f64; 2]> = (0..96)
+        .map(|k| std::f64::consts::TAU * f64::from(k) / 96.0)
+        .map(|a| [a.cos(), a.sin()])
+        .collect();
+    let (points, triangles) = pushed(&disc, &AXES, [0.0; 3], 0.2, 1.0);
+    let section = section_of(&stl(&points, &triangles), Units::Metres);
+
+    let quads = settings(r#"{"mesh2d": {"cells": "quads"}}"#);
+    let p = plan(&section, &quads, None).unwrap();
+    let Err(e) = build::propose(&section, &p, &out(&directory, "plan")) else {
+        panic!("a proposal without blocks");
+    };
+    let e = e.to_string();
+    assert!(e.contains("set mesh2d.layout to \"cross_field\""), "{e}");
+    assert!(!dir.join("plan").exists());
+
+    let picked = settings(r#"{"mesh2d": {"cells": "quads", "layout": "cross_field"}}"#);
+    let p = plan(&section, &picked, None).unwrap();
+    let made = build::propose(&section, &p, &out(&directory, "field")).unwrap();
+    let blocks = made.blocks.unwrap();
+    assert_eq!(blocks["blocks"], 5);
+    assert_eq!(blocks["free_quads"]["places"], 0);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -17,7 +17,10 @@
 //!    is the freedom of Lyon, Campen & Kobbelt 2021: two singular places
 //!    of a layout that almost face each other may be put face to face
 //!    (an edge of length zero in their T-mesh). The line is bent to its
-//!    new end over its whole length.
+//!    new end over its whole length. In a section without a corner this is
+//!    what ends the lines at all: they run from one singular point to the
+//!    next and on round the section, off each by a fraction of a cell. A
+//!    line that comes back to the point it left ends there.
 //! 2. *A line stops where it meets a line that was there first*, all
 //!    lines growing at the same speed (the motorcycle graph of Eppstein,
 //!    Goodrich, Kim & Tamstorf 2008, the T-mesh of Campen, Bommes &
@@ -61,7 +64,8 @@ pub struct Options {
     /// A line stops where it meets a line that was there first. Without
     /// it every line runs on to the wall through the lines it meets: the
     /// partition by all lines of the field, the classical layout this
-    /// one is measured against.
+    /// one is measured against. A line that never gets to a wall (round
+    /// and round a section without a corner) stops all the same.
     pub stop: bool,
 }
 
@@ -171,6 +175,8 @@ enum To {
     Wall(f64),
     /// On this line, this far along it.
     Line(usize, f64),
+    /// Nowhere yet: traced on and on without meeting a wall.
+    Nowhere,
 }
 
 struct Track {
@@ -272,6 +278,16 @@ fn crossing(a: P2, b: P2, c: P2, d: P2) -> Option<(f64, f64)> {
     ((0.0..1.0).contains(&s) && (0.0..1.0).contains(&t)).then_some((s, t))
 }
 
+/// Whether a path crosses itself.
+fn meets_itself(points: &[P2]) -> bool {
+    let segments: Vec<&[P2]> = points.windows(2).collect();
+    segments.iter().enumerate().any(|(i, a)| {
+        segments[(i + 2).min(segments.len())..]
+            .iter()
+            .any(|b| crossing(a[0], a[1], b[0], b[1]).is_some())
+    })
+}
+
 /// A crossing of two lines: each line and how far along it, and where.
 struct Crossing {
     lines: [usize; 2],
@@ -354,7 +370,8 @@ impl Patches {
     /// The patches of a field. `cell` is the size of a cell at a place
     /// (the mesh the blocks are laid in, at twice the size asked).
     ///
-    /// Refused when a line of the field does not end, when no line or
+    /// Refused when a line of the field does not end (at a wall, at a
+    /// place it passes or on another line), when no line or
     /// only one reaches a loop (a patch would go all the way round it)
     /// or when the field has no line at all. Faces without four corners
     /// are not refused but listed ([`Patches::odd`]).
@@ -393,9 +410,10 @@ impl Patches {
                         None => To::Wall(arc.rem_euclid(perimeter)),
                     }
                 }
-                End::Open => {
-                    return Err("a line of the cross field does not end (it spirals)".into());
-                }
+                // a section without a corner has lines that run from one
+                // singular point to the next and on round the section, a
+                // little off each point they pass: rule 1 ends them there
+                End::Open => To::Nowhere,
             };
             if line.points.len() < 2 {
                 return Err("a line of the cross field has no length".into());
@@ -414,6 +432,8 @@ impl Patches {
                     .into(),
             );
         }
+
+        let unending: Vec<bool> = tracks.iter().map(|t| t.to == To::Nowhere).collect();
 
         // rule 1: a line that passes a place within reach ends there
         let joined = join(&mut tracks, &place, &reach, o.bend, &|p| outline.inside(p));
@@ -457,7 +477,9 @@ impl Patches {
         let mut crossed: Vec<([usize; 2], [f64; 2], P2)> = Vec::new();
         let mut ends: Vec<Option<To>> = vec![None; tracks.len()];
         let mut stopped = 0;
-        for event in &events {
+        // the event a line stopped at
+        let mut stopped_at: Vec<Option<usize>> = vec![None; tracks.len()];
+        for (number, event) in events.iter().enumerate() {
             let [a, b] = event.lines;
             let [ta, tb] = event.along;
             if ta > stop[a] || tb > stop[b] {
@@ -468,14 +490,37 @@ impl Patches {
             } else {
                 (b, a, tb, ta)
             };
-            if tracks[later].held || !o.stop {
+            if tracks[later].held {
                 // both of its halves stop here, one on either side
                 crossed.push((event.lines, event.along, event.at));
                 continue;
             }
             stop[later] = at_later;
             ends[later] = Some(To::Line(first, at_first));
+            stopped_at[later] = Some(number);
             stopped += 1;
+        }
+        if !o.stop {
+            // every line runs on to the wall; only one that never gets
+            // there stops where it does among lines that stop
+            for l in 0..tracks.len() {
+                if tracks[l].to != To::Nowhere && ends[l].take().is_some() {
+                    stop[l] = total[l];
+                    stopped_at[l] = None;
+                    stopped -= 1;
+                }
+            }
+            crossed = events
+                .iter()
+                .enumerate()
+                .filter(|(number, event)| {
+                    (0..2).all(|k| {
+                        let l = event.lines[k];
+                        event.along[k] <= stop[l] && stopped_at[l] != Some(*number)
+                    })
+                })
+                .map(|(_, event)| (event.lines, event.along, event.at))
+                .collect();
         }
         for (track, end) in tracks.iter_mut().zip(ends) {
             if let Some(end) = end {
@@ -488,6 +533,12 @@ impl Patches {
             {
                 track.points = piece(&track.points, &along[l], 0.0, stop[l]);
             }
+        }
+        // neither at a place it passed nor on another line
+        if (tracks.iter().zip(&unending))
+            .any(|(t, &u)| t.alive && (t.to == To::Nowhere || u && meets_itself(&t.points)))
+        {
+            return Err("a line of the cross field does not end (it spirals)".into());
         }
         // a node on a line beyond where that line stopped later is gone
         // with the line (the line stopped there as the later of two, so
@@ -541,7 +592,7 @@ impl Patches {
                         kind: Kind::OnWall(arc),
                     });
                 }
-                To::Line(..) => {}
+                To::Line(..) | To::Nowhere => {}
             }
         }
         // where a line stopped on another: the node is on both
@@ -877,11 +928,20 @@ fn join(
             let along = lengths(&track.points);
             let mut found: Vec<Pass> = Vec::new();
             for &key in &places {
-                if key == track.from {
-                    continue;
-                }
                 let p = place(key);
-                if let Some((segment, at, off)) = pass(&track.points, p, reach(p)) {
+                // the place it left counts once it has been away from it:
+                // a line that went once round the section
+                let away = if key == track.from {
+                    let clear = |q: &P2| dist(*q, p) > 2.0 * reach(p);
+                    match track.points.iter().position(clear) {
+                        Some(away) => away,
+                        None => continue,
+                    }
+                } else {
+                    0
+                };
+                if let Some((segment, at, off)) = pass(&track.points[away..], p, reach(p)) {
+                    let segment = away + segment;
                     let so_far = along[segment] + dist(track.points[segment], at);
                     if off <= bend * so_far {
                         found.push(Pass {
@@ -1056,6 +1116,21 @@ fn faces(nodes: usize, edges: &[Edge], clear: f64) -> Result<Vec<Vec<usize>>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Keeps: a path that crosses itself is seen, also where its last
+    /// segment crosses its first, and one that only turns is not.
+    /// Breaks when: segments that follow each other count, or the last
+    /// one is left out.
+    /// No other test sees it: the lines of the test sections meet
+    /// another line before they meet themselves.
+    #[test]
+    fn a_path_that_crosses_itself_is_seen() {
+        let hook = [[0.0, 0.0], [4.0, 0.0], [4.0, 2.0], [2.0, 2.0]];
+        assert!(!meets_itself(&hook));
+        let mut loop_ = hook.to_vec();
+        loop_.push([2.0, -1.0]);
+        assert!(meets_itself(&loop_));
+    }
 
     /// The walls of a square section with a square body in it, as edges:
     /// the outline counter-clockwise (nodes 0 to 3), the body clockwise
