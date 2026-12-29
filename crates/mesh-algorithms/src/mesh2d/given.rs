@@ -36,7 +36,7 @@ use super::patch_grid::{self, Walls};
 use super::patches::{self, Kind, On, Patches};
 use super::proposal::{Across, Proposal};
 use super::quads::{Blocks, Pattern, Report};
-use super::{CellKind, Mesh2, P2, add, dist, dot, scale, sub};
+use super::{CellKind, Mesh2, P2, add, cross, dist, dot, scale, sub};
 
 /// A corner on a wall is moved onto a point that must have a node when
 /// that is within this many cells of the size there.
@@ -51,6 +51,10 @@ pub struct Corner {
     /// On what the wall layers leave, or on the boundary of the section
     /// where it has no layers.
     pub on_wall: bool,
+    /// Where it lies in the finished mesh, which is what a picture shows.
+    pub seen: P2,
+    /// An inner corner that was put here by hand: the smoothing leaves it.
+    pub held: bool,
 }
 
 /// An edge between two corners.
@@ -131,6 +135,8 @@ impl Given {
                 .map(|c| Corner {
                     at: start(c.node),
                     on_wall: on_wall[c.node],
+                    seen: mesh.nodes[c.node],
+                    held: blocks.held.contains(&c.node),
                 })
                 .collect(),
             edges: proposal
@@ -173,7 +179,11 @@ impl Given {
             return Err("there is no block".into());
         }
         let finite = |p: &P2| p[0].is_finite() && p[1].is_finite();
-        if !self.corners.iter().all(|c| finite(&c.at)) {
+        if !self
+            .corners
+            .iter()
+            .all(|c| finite(&c.at) && finite(&c.seen))
+        {
             return Err("a corner has no place".into());
         }
         for (e, edge) in self.edges.iter().enumerate() {
@@ -222,6 +232,26 @@ impl Given {
             }
         }
         Ok(())
+    }
+
+    /// The places of the inner corners that were moved by hand.
+    pub fn held(&self) -> impl Iterator<Item = P2> + '_ {
+        self.corners
+            .iter()
+            .filter(|c| c.held && !c.on_wall)
+            .map(|c| c.at)
+    }
+
+    /// Whether each edge on a wall runs forward along its loop: a block
+    /// walks round with its inside on the left, as the loops do.
+    fn forward(&self) -> Vec<bool> {
+        let mut forward: Vec<bool> = vec![true; self.edges.len()];
+        for &(e, way) in self.blocks.iter().flat_map(|b| b.sides.iter().flatten()) {
+            if self.edges[e].on_wall {
+                forward[e] = way;
+            }
+        }
+        forward
     }
 
     /// The cells of a block along sides 0 and 2, and along sides 1 and 3,
@@ -616,16 +646,7 @@ fn placed(given: &Given, inside: &Inside, cell: &dyn Fn(P2) -> f64) -> Result<Pl
     let places = on_loops(given, &rings, cell)?;
     let at = |c: usize| places[c].map_or(given.corners[c].at, |q| q.at);
 
-    // the way a block walks along an edge on a wall is forward along its
-    // loop: both have the section on their left
-    let mut forward: Vec<bool> = vec![true; given.edges.len()];
-    for block in &given.blocks {
-        for &(e, way) in block.sides.iter().flatten() {
-            if given.edges[e].on_wall {
-                forward[e] = way;
-            }
-        }
-    }
+    let forward = given.forward();
     let mut stations: Vec<Vec<P2>> = vec![Vec::new(); given.edges.len()];
     let mut edges: Vec<patches::Edge> = Vec::with_capacity(given.edges.len());
     for (e, edge) in given.edges.iter().enumerate() {
@@ -697,6 +718,125 @@ fn placed(given: &Given, inside: &Inside, cell: &dyn Fn(P2) -> f64) -> Result<Pl
         stations,
         ratio,
     })
+}
+
+/// Whether a place lies in what the wall layers leave.
+fn covers(loops: &[Vec<P2>], p: P2) -> bool {
+    let crossed = loops
+        .iter()
+        .flat_map(|ring| (0..ring.len()).map(move |i| (ring[i], ring[(i + 1) % ring.len()])))
+        .filter(|(a, b)| {
+            (a[1] > p[1]) != (b[1] > p[1])
+                && p[0] < a[0] + (p[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        })
+        .count();
+    crossed % 2 == 1
+}
+
+/// Move corners to new places by hand: `moves` are a corner and the place
+/// it is wanted at. A corner on a wall goes to the nearest place of its
+/// wall and stays between the corners beside it there; one inside goes to
+/// the place itself and is held there. Comes back with the places they
+/// got. Refused when a place is outside the section or past the next
+/// corner of the wall, and for a corner that lies in a corner of the wall
+/// itself: the cell there would be left with a flat side.
+pub fn move_corners(
+    given: &mut Given,
+    moves: &[(usize, P2)],
+    inside: &Inside,
+    cell: &dyn Fn(P2) -> f64,
+) -> Result<Vec<P2>, String> {
+    given.check()?;
+    let walls = Walls {
+        loops: inside.loops.clone(),
+        must: inside.sharp.clone(),
+    };
+    let rings = Rings::of(&walls);
+    let mut places = on_loops(given, &rings, cell)?;
+    let was = places.clone();
+    for &(c, to) in moves {
+        if c >= given.corners.len() {
+            return Err(format!(
+                "there is no corner {}; the corners have the numbers 1 to {}",
+                c + 1,
+                given.corners.len()
+            ));
+        }
+        match places[c] {
+            Some(q) => {
+                let ring = &inside.loops[q.ring];
+                let n = ring.len();
+                let in_corner = (0..n).any(|i| {
+                    let (a, p, b) = (ring[(i + n - 1) % n], ring[i], ring[(i + 1) % n]);
+                    inside.sharp[q.ring][i]
+                        && dist(p, q.at) < 1e-6 * cell(p)
+                        && cross(sub(p, a), sub(b, p)) > 0.0
+                });
+                if in_corner {
+                    return Err(format!(
+                        "corner {} lies in a corner of the wall, which needs a corner of a block",
+                        c + 1
+                    ));
+                }
+                places[c] = rings.nearest(q.ring, to);
+            }
+            None if !covers(&inside.loops, to) => {
+                return Err(format!(
+                    "corner {} would lie at x {:.6}, y {:.6}, outside the section or in its wall layers",
+                    c + 1,
+                    to[0],
+                    to[1]
+                ));
+            }
+            None => {
+                let corner = &mut given.corners[c];
+                (corner.at, corner.held) = (to, true);
+            }
+        }
+    }
+    // along every edge on a wall the corners come in the order they had:
+    // the way each went is shorter than half a lap
+    let forward = given.forward();
+    for (e, edge) in given.edges.iter().enumerate().filter(|(_, e)| e.on_wall) {
+        let [a, b] = if forward[e] {
+            edge.corners
+        } else {
+            [edge.corners[1], edge.corners[0]]
+        };
+        if a == b || !moves.iter().any(|m| m.0 == a || m.0 == b) {
+            continue;
+        }
+        let (Some(from), Some(to), Some(new_from), Some(new_to)) =
+            (was[a], was[b], places[a], places[b])
+        else {
+            continue;
+        };
+        let lap = rings.lap(from.ring);
+        let went = |old: OnLoop, new: OnLoop| {
+            let d = (new.along - old.along).rem_euclid(lap);
+            if d > 0.5 * lap { d - lap } else { d }
+        };
+        let long = (to.along - from.along).rem_euclid(lap);
+        let left = long + went(to, new_to) - went(from, new_from);
+        if left <= 1e-6 * lap {
+            let (c, other) = if moves.iter().any(|m| m.0 == a) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            return Err(format!(
+                "corner {} would pass corner {}, the next one on its wall",
+                c + 1,
+                other + 1
+            ));
+        }
+    }
+    for &(c, _) in moves {
+        if let Some(q) = places[c] {
+            given.corners[c].at = q.at;
+        }
+    }
+    Ok(moves.iter().map(|m| given.corners[m.0].at).collect())
 }
 
 /// What was asked for by hand before and does not fit what `now` (blocks

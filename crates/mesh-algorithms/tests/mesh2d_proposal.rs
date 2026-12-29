@@ -428,7 +428,7 @@ fn the_proposal_shows_the_place_with_free_quads() {
     }
     let names = vec!["walls".to_owned(), "inlet".to_owned()];
     let notes = vec!["Place 1: a rounded end".to_owned()];
-    let picture = proposal::svg(&m, &report, &proposal, &names, &notes, 1200.0, true);
+    let picture = proposal::svg(&m, &report, &proposal, &names, &notes, 1200.0, Some("mm"));
     assert!(picture.starts_with("<svg"));
     assert!(picture.contains("free quads where a block failed"));
     assert!(picture.contains("Place 1: a rounded end"));
@@ -465,6 +465,17 @@ fn the_proposal_shows_the_place_with_free_quads() {
     assert!(report.irregular.three > 0 && report.irregular.five > 0);
     assert_eq!(dots("#2f9e44"), report.irregular.three);
     assert_eq!(dots("#e03131"), report.irregular.five);
+    // every corner has its number, and the ruler its unit
+    for number in 1..=proposal.corners.len() {
+        let label = format!(">{number}</text>");
+        assert!(
+            picture
+                .lines()
+                .any(|l| l.contains(r#"class="corner""#) && l.contains(&label)),
+            "corner {number}"
+        );
+    }
+    assert!(line(r#"class="ruler""#).contains(" mm long"));
     // a mesh without blocks has no proposal
     let (free, made) = mesh_algorithms::mesh2d::quads::mesh(&outline, &o).unwrap();
     assert_eq!(Proposal::of(&free, &made), Proposal::default());

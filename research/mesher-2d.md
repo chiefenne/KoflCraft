@@ -2138,8 +2138,50 @@ corners of the wall. `section.set_blocks` refuses all of these.
 
 ### Open
 
-- Moving a corner inside the flow: the smoothing moves it again, so it has to
-  be held or its target kept.
 - The step, the airfoil and the wing along their centre lines have a better
   worst cell after a second smoothing: the first stops before it is done.
 - The spacing along an edge.
+
+## Step 2, part 4b: a corner moved by hand
+
+### Method
+
+The distance counts from where the picture shows the corner, in the
+finished mesh; the corner goes there also as the blocks are laid. The edges
+at it bend with it (each node by its share of the way) and the nodes inside
+its blocks follow the sides, as with every change of the walls (part 4a).
+
+- **Inside** the corner is one more fixed node of the smoothing and of the
+  untangling before it. Everything around it is smoothed as before.
+- **On a wall** it goes to the nearest place of the loop its edges lie on.
+  The corners keep their order along the loop: a move past the next one is
+  refused. A block corner in a convex corner of the wall stays, as the cell
+  there would get a flat side.
+
+The counts stay, so a move never changes other rows. The mesh may be worse
+than the proposal; the blocks must stay above the limits as after any other
+change.
+
+### Trial of moves
+
+Up to ten corners of each of the eleven layouts, in four directions by 0.1,
+0.25 and 0.5 of the shortest edge there, 1,224 moves:
+
+| Corners | Moves | Every block kept | Refused, a block spoilt or a corner passed |
+| --- | --- | --- | --- |
+| inside | 264 | 264 | 0 |
+| on a wall, along it | 605 | 591 | 14 |
+
+The other 355 are 168 of corners in a corner of the wall, refused, and 187
+square to a wall, which move nothing. The inner corners lie exactly where
+they were put. Those on a wall end 1.5 % of the move from the nearest place
+at the median and 12 % for nine in ten; a few snap to a node the wall layers
+need (94 % once). The worst cell of the mesh does not change at the median;
+one move in ten costs 0.17 or more at half the shortest edge, and 0.52 at
+most.
+
+### Open
+
+- Splitting and deleting a block.
+- How far a corner can go is found by trying; the refusal does not name the
+  furthest place that works.

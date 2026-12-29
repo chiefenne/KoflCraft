@@ -281,6 +281,65 @@ fn proposed(
     ))
 }
 
+/// Move corners of blocks by hand (PL-23) in the blocks the plan gives:
+/// `moves` are a corner (its number from 0) and how far it goes from
+/// where it lies in the picture, in the unit of the section. A corner on
+/// a wall slides along it, one inside is held where it is put. Comes back
+/// with what the engineer is told.
+pub fn move_corners(
+    section: &Section,
+    plan: &mut Plan,
+    moves: &[(usize, P2)],
+) -> Result<Vec<String>, EngineError> {
+    let (inside, size) = inside(section, plan)?;
+    let given = plan
+        .given
+        .as_mut()
+        .ok_or_else(|| invalid("no blocks are given"))?;
+    let mut wanted: Vec<(usize, P2)> = Vec::with_capacity(moves.len());
+    for &(c, by) in moves {
+        let corner = given.corners.get(c).ok_or_else(|| {
+            invalid(format!(
+                "there is no corner {}; the corners have the numbers 1 to {}",
+                c + 1,
+                given.corners.len()
+            ))
+        })?;
+        if wanted.iter().any(|w| w.0 == c) {
+            return Err(invalid(format!(
+                "corner {} is moved twice; give one move for each corner",
+                c + 1
+            )));
+        }
+        wanted.push((c, [corner.seen[0] + by[0], corner.seen[1] + by[1]]));
+    }
+    let got =
+        mesh_algorithms::mesh2d::given::move_corners(given, &wanted, &inside, &|p| size.at(p))
+            .map_err(|why| {
+                EngineError::new(
+                    ErrorCode::GenerationFailed,
+                    format!("the change is not made: {why}. Nothing was written"),
+                )
+            })?;
+    let mut notes = Vec::new();
+    for (&(c, by), at) in moves.iter().zip(got) {
+        let corner = &given.corners[c];
+        if !corner.on_wall {
+            continue;
+        }
+        let went = (at[0] - corner.seen[0]).hypot(at[1] - corner.seen[1]);
+        notes.push(if went < 0.02 * by[0].hypot(by[1]) {
+            format!(
+                "Corner {} lies on a wall and slides along it only; the move points away from the wall, so it stays",
+                c + 1
+            )
+        } else {
+            format!("Corner {} lies on a wall and slid along it", c + 1)
+        });
+    }
+    Ok(notes)
+}
+
 /// Set the cells of blocks by hand (PL-23) in the blocks the plan gives:
 /// `changes` are a block (its number from 0) and its cells along its two
 /// directions, the later one first where two do not go together. An odd

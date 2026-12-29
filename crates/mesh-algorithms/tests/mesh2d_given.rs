@@ -198,3 +198,81 @@ fn blocks_that_do_not_fit_together_are_refused() {
     broken(&|g| g.corners[0].at[0] = f64::NAN, "no place");
     broken(&|g| g.edges[0].asked = 0.0, "a number that is none");
 }
+
+/// Keep: an inner corner moved by hand lies in the finished mesh exactly
+/// where it was put, is marked so that the next edit keeps it, and all
+/// blocks keep their cells; blocks laid again from that mesh hold it too.
+/// Breaks when: the smoothing takes it along (it ends somewhere else), or
+/// the mark is lost on the way to the file.
+#[test]
+fn an_inner_corner_stays_where_it_is_put() {
+    for (name, field) in [("cylinder in a duct", false), ("backward step", false)] {
+        let (outline, options, m, report) = made(name, field);
+        let g = given_of(&outline, &options, &m, &report);
+        let (inside, size) = block_quads::inside_with_size(&outline, &options).unwrap();
+        let c = g.corners.iter().position(|c| !c.on_wall).expect("inner");
+        let seen = g.corners[c].seen;
+        let step = 0.8 * size.at(seen);
+        let to = [seen[0] + step, seen[1] - 0.5 * step];
+        let mut moved = g.clone();
+        let cell = |p| size.at(p);
+        let got = given::move_corners(&mut moved, &[(c, to)], &inside, &cell).unwrap();
+        assert_eq!(got, [to]);
+        let (_, back) = again(&outline, &options, &moved);
+        assert_eq!((back.corners[c].seen, back.corners[c].held), (to, true));
+        assert_eq!(back.corners.iter().filter(|c| c.held).count(), 1);
+        for b in 0..g.blocks.len() {
+            assert_eq!(g.cells(b), back.cells(b), "{name}, block {b}");
+        }
+        let (_, twice) = again(&outline, &options, &back);
+        assert_eq!((twice.corners[c].seen, twice.corners[c].held), (to, true));
+    }
+}
+
+/// Keep: a corner on a wall slides along the wall and is held by nothing
+/// else; past the next corner, out of a corner of the wall, or an inner
+/// one into a body is refused, and so is a number that is not there.
+/// Breaks when: the place asked for is taken as it is and not the nearest
+/// one of the wall, or one of the checks goes.
+#[test]
+fn a_corner_on_a_wall_slides_along_it() {
+    let (outline, options, m, report) = made("cylinder in a duct", false);
+    let g = given_of(&outline, &options, &m, &report);
+    let (inside, size) = block_quads::inside_with_size(&outline, &options).unwrap();
+    let cell = |p| size.at(p);
+    let go = |c: usize, to: [f64; 2]| {
+        let mut moved = g.clone();
+        given::move_corners(&mut moved, &[(c, to)], &inside, &cell).map(|got| (moved, got[0]))
+    };
+    // on the lower wall of the duct, which runs along x, away from its ends
+    let low = g.corners.iter().map(|c| c.at[1]).fold(f64::MAX, f64::min);
+    let mut on_low: Vec<usize> = (0..g.corners.len())
+        .filter(|&c| g.corners[c].at[1] < low + 1e-9)
+        .collect();
+    on_low.sort_by(|&a, &b| g.corners[a].at[0].total_cmp(&g.corners[b].at[0]));
+    assert!(on_low.len() >= 4, "{on_low:?}");
+    let (c, next) = (on_low[1], on_low[2]);
+    let at = g.corners[c].at;
+    let step = 0.8 * size.at(at);
+    let (moved, got) = go(c, [at[0] + step, at[1] + 0.3 * step]).unwrap();
+    assert!((got[0] - at[0] - step).abs() < 1e-9 && (got[1] - at[1]).abs() < 1e-9);
+    let (_, back) = again(&outline, &options, &moved);
+    let seen = back.corners[c].seen;
+    assert!((seen[0] - got[0]).hypot(seen[1] - got[1]) < 0.05 * step);
+    assert!(!back.corners[c].held);
+
+    let beyond = [g.corners[next].at[0] + step, low];
+    assert!(go(c, beyond).unwrap_err().contains("would pass corner"));
+    let end = g.corners[on_low[0]].at;
+    let why = go(on_low[0], [end[0] + step, end[1]]).unwrap_err();
+    assert!(why.contains("lies in a corner of the wall"), "{why}");
+    let inner = g.corners.iter().position(|c| !c.on_wall).unwrap();
+    let body = &inside.loops[1];
+    let middle = [0, 1].map(|k| body.iter().map(|p| p[k]).sum::<f64>() / body.len() as f64);
+    assert!(
+        go(inner, middle)
+            .unwrap_err()
+            .contains("outside the section")
+    );
+    assert!(go(999, middle).unwrap_err().contains("no corner 1000"));
+}

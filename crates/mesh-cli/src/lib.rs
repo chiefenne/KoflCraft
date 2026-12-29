@@ -30,7 +30,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
   kofl section propose PART.step|.stl NEW_FILE.section.json [--units mm|cm|m|in]
   kofl section set FILE.section.json NEW_FILE.section.json [--rename OLD=NEW]... [--role NAME=ROLE]...
             [--moving NAME]... [--fixed NAME]... [--join NEW=A,B,...]... [--split NAME]... [--pick NAME=X,Y]...
-  kofl section set-blocks PLAN/blocks.json NEW_PLAN_DIR --cells NUMBER=ALONGxACROSS [--cells ...]...
+  kofl section set-blocks PLAN/blocks.json NEW_PLAN_DIR [--cells NUMBER=ALONGxACROSS]... [--move NUMBER=X,Y]...
             [--settings FILE]
   kofl heal SURFACE.stl|.vtkhdf [NEW_FILE.vtkhdf|.stl [--all]] [--patches FILE]
             [--weld-tol X] [--cell-size X]
@@ -781,6 +781,24 @@ fn set_blocks_input(
                     )
                 })?;
                 changes.push(json!({"cells": {"block": block, "cells": cells}}));
+            }
+            "--move" => {
+                let read = || {
+                    let (corner, by) = value.split_once('=')?;
+                    let (x, y) = by.split_once(',')?;
+                    let number = |t: &str| t.trim().parse::<f64>().ok().filter(|n| n.is_finite());
+                    let corner = corner.trim().parse::<usize>().ok().filter(|&n| n > 0)?;
+                    Some((corner, [number(x)?, number(y)?]))
+                };
+                let (corner, by) = read().ok_or_else(|| {
+                    Diagnostic::new(
+                        "invalid_arguments",
+                        format!(
+                            "--move takes NUMBER=X,Y, such as 17=2,-1 (corner 17, blue in the picture, by 2 in x and -1 in y, in the unit of the part), not {value}"
+                        ),
+                    )
+                })?;
+                changes.push(json!({"move": {"corner": corner, "by": by}}));
             }
             "--settings" if input.get("settings").is_none() => input["settings"] = json!(value),
             _ => return Err(usage()),
