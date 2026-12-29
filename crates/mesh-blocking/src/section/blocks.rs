@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 use super::settings::BlockLayout;
 use super::{Section, invalid};
-use crate::EngineError;
+use crate::BlockError;
 
 pub const BLOCKS_FORMAT: &str = "koflcraft.section-blocks";
 /// 2: the section, and where the blocks start from.
@@ -33,7 +33,7 @@ pub const BLOCKS_FORMAT_VERSION: u32 = 2;
 /// How much better the worst cell of a layout must be (scaled Jacobian)
 /// to decide between two layouts; within it the blocks are counted. The
 /// margin of the layouts of `block.propose`.
-pub const LAYOUT_MARGIN: f64 = crate::block_propose::LAYOUT_MARGIN;
+pub const LAYOUT_MARGIN: f64 = 0.05;
 /// The least difference of the area with free quads that decides between
 /// two layouts, as a share of the section.
 const FREE_MARGIN: f64 = 1e-3;
@@ -335,7 +335,7 @@ struct File {
 
 /// The section and the blocks of a file `koflcraft.section-blocks`, to
 /// mesh them or to change them.
-pub fn read(file: Value) -> Result<(Section, Given), EngineError> {
+pub fn read(file: Value) -> Result<(Section, Given), BlockError> {
     if file["format_version"] != BLOCKS_FORMAT_VERSION {
         return Err(invalid(format!(
             "this blocks file has version {} and version {BLOCKS_FORMAT_VERSION} is read; write it again with kofl mesh PART PLAN --cells quads --plan",

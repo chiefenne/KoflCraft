@@ -30,6 +30,8 @@
 //! - [`wall`]: one STL or STEP surface as the wall corners are tied to:
 //!   snapping with the kind of tie, the pointer's ray, the normal, the tie
 //!   check and the sections of a duct, each down the triangle tree;
+//! - [`section`]: the 2D blocks of a section (`koflcraft.section-blocks`),
+//!   their mesh and their changes by hand;
 //! - [`algo`]: the grid algorithms the check and the edits build on
 //!   (curves, node distributions, the transfinite grid).
 //!
@@ -50,6 +52,7 @@ pub mod fixtures;
 pub mod insert;
 pub mod periodic;
 pub mod recipe;
+pub mod section;
 pub mod template;
 pub mod tet;
 pub mod triangle;
