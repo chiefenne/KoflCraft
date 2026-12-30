@@ -202,7 +202,7 @@ tests = [
   "crates/mesh-engine/tests/layer_growth.rs::layers_keep_their_height_beside_concave_edges",
 ]
 commands = []
-gaps = "The rim row on a patch without layers and at an opening does not take the slide; rounded concave edges have no sharp vertex and keep the exact normals; the mean angle between layer cells rises where layers fill a corner that was squeezed before; the patent named in BL-12 is not assessed yet."
+gaps = "The rim row on a patch without layers and at an opening does not take the slide; rounded concave edges have no sharp vertex and keep the exact normals; the mean angle between layer cells rises where layers fill a corner that was squeezed before."
 
 [[feature]]
 id = "no-layers"

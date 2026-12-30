@@ -939,7 +939,7 @@ Checked 2026-11-22. "File" means the repository's `LICENSE` file was read; "GitH
 | `opencascade` crate (`bschwind/opencascade-rs`) | third party | LGPL-2.1 (0.3.0) | crates.io (2026-11-23) | **No** (LIC-14) | — |
 | `brepkit-io` | `andymai/brepkit` | AGPL-3.0-only (4.11.41, 2026-11-23) | crates.io (2026-11-23) | **No** | Excluded (SW-09, SW-14) |
 
-**Patents seen during screening:** US 10,776,540 B1 (conforming Voronoi mesh, VoroCrust line); US 12,094,059 (anisotropic polyhedra boundary layer adaptation, not read). Both go to the LIC-08 assessment before the related work is distributed commercially.
+**Patents seen during screening:** US 10,776,540 B1 (conforming Voronoi mesh, VoroCrust line); US 12,094,059 (Ansys, anisotropic polyhedra boundary layer adaptation; claims read 2026-12-30, they split existing layer cells and do not describe the BL-12 layer directions, see `research/smooth-layer-growth.md`). Both go to the LIC-08 assessment before the related work is distributed commercially.
 
 **Dependency caveat:** As of 2026-11-17, `brepkit` v3+ is AGPL-3.0-only or commercial; versions through 2.129.x are reported MIT OR Apache-2.0. This only establishes possible *license* eligibility for a pinned historical version; it does not demonstrate suitability, maintenance, numerical robustness or permission to copy its implementation. The project will not depend on it at M1.
 
