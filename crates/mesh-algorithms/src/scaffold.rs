@@ -1335,6 +1335,7 @@ pub fn build_with_mirrors(
             region_points: Vec::new(),
             layer_limit: Vec::new(),
             merge_above: None,
+            plain_growth: false,
             lift: Default::default(),
             joined: Default::default(),
         },

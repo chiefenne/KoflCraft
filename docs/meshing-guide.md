@@ -182,6 +182,7 @@ kofl mesh model.stl out-2 --settings out/settings.json
 | walls without layers | a planar patch grows none; the layers around run straight into it | `layers.none_on` |
 | yielding walls | crossing walls' layers run through this wall's layers down to it | `layers.yield_on` |
 | symmetry planes, several openings | automatic: layers run straight into every symmetry plane and opening | patch role `symmetry` |
+| layers in corners | automatic: beside a concave edge the layers turn towards the corner and keep their height ([details](nonconvex-duct.md#layers-in-corners)) | `advanced.plain_layer_growth` (`true` off) |
 | opening layers | a slab of layers along the flow at each opening (default 3) | `layers.openings` (`count: 0` off) |
 
 ### Sizes and grading ([reference](nonconvex-duct.md#local-sizes-datum-objects-and-coordinate-regions))

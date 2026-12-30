@@ -23,6 +23,8 @@ pub struct Measurements {
     pub merge: Option<super::MergeStats>,
     /// With wall corners moved onto the exact wall ([`super::WallLift`]).
     pub wall_corners: Option<WallCorners>,
+    /// How the wall layers grew (none without layers).
+    pub growth: Option<super::LayerGrowth>,
 }
 
 /// What became of the wall corners that were to go onto the exact wall
@@ -77,6 +79,78 @@ pub struct SolverRules {
     /// face's fan and the face's area vector (a graded quality measure, as
     /// the warpage angle of STAR-CCM+; no limit).
     pub maximum_warping: f64,
+    /// The faces between two cells of the wall layers.
+    pub layer_faces: LayerFaces,
+}
+
+/// Non-orthogonality of the faces between two layer cells: beside each
+/// other in one row, where the layer directions of two wall places show,
+/// and over each other in one stack.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayerFaces {
+    pub beside: Angles,
+    pub over: Angles,
+}
+
+/// Angles in bins of one degree, so that parts of a mesh add up.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Angles {
+    bins: Vec<usize>,
+    sum: f64,
+    /// The largest, degrees.
+    pub worst: f64,
+}
+
+impl Default for Angles {
+    fn default() -> Self {
+        Self {
+            bins: vec![0; 181],
+            sum: 0.0,
+            worst: 0.0,
+        }
+    }
+}
+
+impl Angles {
+    fn add(&mut self, degrees: f64) {
+        self.bins[(degrees.clamp(0.0, 180.0)) as usize] += 1;
+        self.sum += degrees;
+        self.worst = self.worst.max(degrees);
+    }
+
+    fn join(&mut self, other: &Self) {
+        for (a, b) in self.bins.iter_mut().zip(&other.bins) {
+            *a += b;
+        }
+        self.sum += other.sum;
+        self.worst = self.worst.max(other.worst);
+    }
+
+    pub fn count(&self) -> usize {
+        self.bins.iter().sum()
+    }
+
+    pub fn mean(&self) -> f64 {
+        self.sum / self.count().max(1) as f64
+    }
+
+    /// Angles of `degrees` (a whole number) and more.
+    pub fn from(&self, degrees: usize) -> usize {
+        self.bins.iter().skip(degrees).sum()
+    }
+
+    /// The upper end of the bin below which 99 of 100 angles lie.
+    pub fn p99(&self) -> usize {
+        let count = self.count();
+        let mut seen = 0;
+        for (k, n) in self.bins.iter().enumerate() {
+            seen += n;
+            if count > 0 && seen * 100 >= count * 99 {
+                return k + 1;
+            }
+        }
+        0
+    }
 }
 
 /// Area vector and centre of a face as finite-volume codes take them:
@@ -1104,10 +1178,16 @@ fn solver_rules_on(
     let turned_parts = chunked(parts.len(), 1, |range| {
         let mut worst = 0.0_f64;
         let mut turned = Vec::new();
+        let mut layer_faces = LayerFaces::default();
         for part in &parts[range] {
             for &(owner, neighbour, area) in &part.shared {
                 let (degrees, back) = non_orthogonality(centres[neighbour] - centres[owner], area);
                 worst = worst.max(degrees);
+                match (cells[owner].layer, cells[neighbour].layer) {
+                    (0, _) | (_, 0) => {}
+                    (a, b) if a == b => layer_faces.beside.add(degrees),
+                    _ => layer_faces.over.add(degrees),
+                }
                 if back {
                     turned.extend([owner, neighbour]);
                 }
@@ -1120,10 +1200,12 @@ fn solver_rules_on(
                 }
             }
         }
-        (worst, turned)
+        (worst, turned, layer_faces)
     })?;
     let mut turned = vec![false; cells.len()];
-    for (worst, ids) in turned_parts {
+    for (worst, ids, layer_faces) in turned_parts {
+        out.layer_faces.beside.join(&layer_faces.beside);
+        out.layer_faces.over.join(&layer_faces.over);
         out.maximum_non_orthogonality = out.maximum_non_orthogonality.max(worst);
         for id in ids {
             turned[id] = true;
@@ -1979,6 +2061,7 @@ pub(super) fn check_welded(
         solver_rules,
         merge: None,
         wall_corners: None,
+        growth: None,
     })
 }
 

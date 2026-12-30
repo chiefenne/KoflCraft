@@ -17,6 +17,7 @@ pub(super) struct Front {
     /// layer rows were placed by the sweep before this mesh was built), as
     /// in `squeeze`.
     pub yield_to: Vec<Vec<usize>>,
+    pub growth: LayerGrowth,
 }
 
 /// Which rims give way where the layers do not fit.
@@ -143,7 +144,8 @@ pub(super) fn still_pieces(
 /// (SHL-01): a copy and its original lie at one place and move as one
 /// vertex, with the wall normals of both sides. `passive` names the patch
 /// tags of sides on pieces that never move (see [`still_pieces`]). `giving`
-/// names the rims that give way with the wall beside them.
+/// names the rims that give way with the wall beside them. `smooth` turns
+/// the directions beside concave edges (see [`growth`]).
 #[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
     surface: &ClosedSurface,
@@ -155,6 +157,7 @@ pub(super) fn advance(
     twins: &[usize],
     passive: &[usize],
     giving: Rims,
+    smooth: bool,
 ) -> Result<Front, String> {
     let original = surface.vertices();
     if !twins.is_empty() && twins.len() != original.len() {
@@ -334,6 +337,7 @@ pub(super) fn advance(
             slide[v] = shift[canon(v)];
         }
     }
+    let mut slid = 0;
     let mut inner: Vec<_> = (0..original.len()).collect();
     let mut cells = Vec::new();
     let mut boundary = Vec::new();
@@ -414,6 +418,20 @@ pub(super) fn advance(
                     direction[i] = direction[i] / projection;
                 }
             }
+        }
+        if smooth {
+            slid = slide_beside_edges(
+                surface,
+                patches,
+                &canon,
+                &normals,
+                &on_wall,
+                &port_vertex,
+                &slip_rim,
+                &slide,
+                total,
+                &mut direction,
+            );
         }
         spread_on_lines(&slip_lines, &mut direction);
         for piece in &slip_inner {
@@ -565,6 +583,10 @@ pub(super) fn advance(
             scale[v] = rim.iter().map(|&u| scale[u]).fold(1.0, f64::min);
         }
     }
+    let growth = LayerGrowth {
+        smooth,
+        ..growth_of(surface, patches, &on_wall, &scale, slid)
+    };
     let free = |v: usize| on_wall[v] && !port_vertex[v] && !slip_rim[v];
     let mut yield_to: Vec<Vec<usize>> = (0..original.len())
         .map(|v| if free(v) { vec![v] } else { Vec::new() })
@@ -589,7 +611,106 @@ pub(super) fn advance(
         scale,
         wall_of,
         yield_to,
+        growth,
     })
+}
+
+/// How far the slide of a mitre reaches along the wall, in layer stacks
+/// (it falls to 1/e there): measured in research/smooth-layer-growth.md.
+const SLIDE_REACH: f64 = 1.5;
+
+/// Adds the slide of the mitres to the directions beside sharp edges (see
+/// [`growth`]) and gives the number of vertices it turned.
+#[allow(clippy::too_many_arguments)]
+fn slide_beside_edges(
+    surface: &ClosedSurface,
+    patches: &[usize],
+    canon: &dyn Fn(usize) -> usize,
+    normals: &[Vec<Vec3>],
+    on_wall: &[bool],
+    port_vertex: &[bool],
+    slip_rim: &[bool],
+    slide: &[Vec3],
+    total: f64,
+    direction: &mut [Vec3],
+) -> usize {
+    let points = surface.vertices();
+    let triangles: Vec<_> = surface
+        .facets()
+        .iter()
+        .map(|f| f.triangle.vertices.map(canon))
+        .collect();
+    let fixed: Vec<bool> = (0..points.len())
+        .map(|v| !on_wall[v] || port_vertex[v] || slip_rim[v] || slide[v] != Vec3::ZERO)
+        .collect();
+    let source: Vec<bool> = (0..points.len())
+        .map(|v| {
+            canon(v) == v && normals[v].len() > 1 && on_wall[v] && !port_vertex[v] && !slip_rim[v]
+        })
+        .collect();
+    let shift = growth::spread_slide(
+        &growth::Wall {
+            points,
+            triangles: &triangles,
+            patches,
+            normals,
+        },
+        direction,
+        &source,
+        &fixed,
+        SLIDE_REACH * total,
+    );
+    let mut advance = vec![f64::INFINITY; points.len()];
+    for ((t, f), &patch) in triangles.iter().zip(surface.facets()).zip(patches) {
+        if is_wall(patch) {
+            for &v in t {
+                advance[v] = advance[v].min(-(direction[v] + shift[v]).dot(f.plane.normal()));
+            }
+        }
+    }
+    let mut turned = 0;
+    for v in 0..points.len() {
+        if shift[v] != Vec3::ZERO && advance[v].is_finite() && advance[v] > POOR_ADVANCE {
+            direction[v] = (direction[v] + shift[v]) / advance[v];
+            turned += 1;
+        }
+    }
+    turned
+}
+
+/// What became of the layer heights, for the evidence.
+fn growth_of(
+    surface: &ClosedSurface,
+    patches: &[usize],
+    on_wall: &[bool],
+    scale: &[f64],
+    sliding: usize,
+) -> LayerGrowth {
+    let points = surface.vertices();
+    let (mut sum, mut area, mut largest_step) = (0.0, 0.0, 0.0_f64);
+    for (f, &patch) in surface.facets().iter().zip(patches) {
+        if !is_wall(patch) {
+            continue;
+        }
+        let t = f.triangle.vertices;
+        let [a, b, c] = t.map(|v| points[v]);
+        let twice = (b - a).cross(c - a).length();
+        area += twice;
+        sum += twice * t.iter().map(|&v| scale[v]).sum::<f64>() / 3.0;
+        for (u, v) in edges(t) {
+            largest_step = largest_step.max((scale[u] - scale[v]).abs());
+        }
+    }
+    let shares = || (0..points.len()).filter(|&v| on_wall[v]).map(|v| scale[v]);
+    LayerGrowth {
+        smooth: false,
+        vertices: shares().count(),
+        squeezed: shares().filter(|&s| s < 1.0).count(),
+        sliding,
+        mean_share: if area > 0.0 { sum / area } else { 1.0 },
+        least_share: shares().fold(1.0, f64::min),
+        largest_step,
+    }
 }
 
 /// One planar cap: its facets and its rim edges.

@@ -423,7 +423,7 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 | `output.handoff` | `vtkhdf` (default) or `vtu` |
 | `output.paraview`, `output.gmsh` | the viewer files (`--paraview`, `--gmsh`) |
 | `output.full_part` | a block topology whose cut faces are a periodic pair turned by 360°/n: `true` writes the whole part, n turned copies of the sector welded at the cut faces, in place of the sector ([block-mesher.md](block-mesher.md#periodic-pairs)); not with `output.gmsh` |
-| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above`, `flat_wall_faces` (STEP files: the wall corners of the cells stay on the triangles of the surface mesh, [above](#step-files)), `tolerance_of` (STEP assemblies: a tolerance of their own for single zones and patches, by name, [below](#every-zone-against-its-cad-volume)) |
+| `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above`, `plain_layer_growth` (wall layers along the wall normals only, [details](nonconvex-duct.md#layers-in-corners)), `flat_wall_faces` (STEP files: the wall corners of the cells stay on the triangles of the surface mesh, [above](#step-files)), `tolerance_of` (STEP assemblies: a tolerance of their own for single zones and patches, by name, [below](#every-zone-against-its-cad-volume)) |
 
 Unknown keys are refused, so a typo never passes silently.
 

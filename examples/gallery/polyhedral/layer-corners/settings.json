@@ -1,0 +1,6 @@
+{
+  "format": "koflcraft.mesh-settings",
+  "format_version": 1,
+  "size": {"min": 0.06, "max": 0.15},
+  "layers": {"count": 6, "first_height": 0.01, "growth": 1.3}
+}

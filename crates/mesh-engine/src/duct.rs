@@ -304,6 +304,10 @@ pub struct ScaffoldConfig {
     /// better; none: no merge. The median dual and hex cores only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_cells_above: Option<f64>,
+    /// Grow the wall layers without the smooth field of BL-12
+    /// ([`duct::Scaffold::plain_growth`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plain_layer_growth: bool,
     /// Leave the corners of the cells' wall faces on the flat triangles of
     /// the surface mesh. Otherwise, with a STEP file, they are moved onto
     /// its faces and edge curves ([`duct::WallLift`]).
@@ -1695,6 +1699,7 @@ fn generate_run(
             report["step"] = step.report();
         }
         scaffold_report = Some(report);
+        input.plain_growth = spec.plain_layer_growth;
         if let Some(above) = spec.merge_cells_above {
             if spec.core == CoreKind::Voronoi {
                 return Err(invalid(
@@ -2054,6 +2059,9 @@ fn generate_run(
         "generation_seconds": start.elapsed().as_secs_f64()
     });
     let mut report = report;
+    if let Some(g) = &m.growth {
+        report["layer_growth"] = growth_json(g, &m.solver_rules.layer_faces);
+    }
     if extra.units != Units::Metres {
         report["units"] = units_report(extra.units);
     }
@@ -2557,6 +2565,7 @@ pub(crate) fn mesh_surface(
         wall_join: WallJoinKind::default(),
         hex_core: None,
         merge_cells_above: None,
+        plain_layer_growth: false,
         flat_wall_faces: false,
         tolerance_of: Default::default(),
     };
@@ -2996,6 +3005,7 @@ pub fn setup(
             wall_join: WallJoinKind::default(),
             hex_core: None,
             merge_cells_above: None,
+            plain_layer_growth: false,
             flat_wall_faces: false,
             tolerance_of: Default::default(),
         }),
@@ -5082,6 +5092,30 @@ fn exact_wall_deviation(
         .map(|x| set.closest(x).map_or(f64::INFINITY, |(_, d)| d))
         .fold(0.0, f64::max);
     [to_faces, to_wall]
+}
+
+/// The `layer_growth` of the report (BL-12): how the wall layers grew and
+/// how skewed the faces between their cells are.
+fn growth_json(g: &duct::LayerGrowth, faces: &duct::LayerFaces) -> serde_json::Value {
+    let angles = |a: &duct::Angles| {
+        json!({
+            "faces": a.count(),
+            "mean": a.mean(),
+            "p99": a.p99(),
+            "worst": a.worst,
+            "above_70": a.from(70),
+        })
+    };
+    json!({
+        "method": if g.smooth { "smooth_field_v1" } else { "wall_normals_v1" },
+        "wall_vertices": g.vertices,
+        "squeezed": g.squeezed,
+        "sliding": g.sliding,
+        "mean_share": g.mean_share,
+        "least_share": g.least_share,
+        "largest_step": g.largest_step,
+        "non_orthogonality": {"beside": angles(&faces.beside), "over": angles(&faces.over)},
+    })
 }
 
 fn voronoi_json(v: &duct::VoronoiStats) -> Value {
