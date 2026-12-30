@@ -25,6 +25,7 @@ not exist yet (IO003: delete or rename the old one).
 | 254 | [Mesh a shell and tube heat exchanger with its materials](#heat-exchanger) |
 | 256 | [Mesh the air side and the water side of an assembly](#flow-assembly) |
 | 290 | [Keep the wall layers when you refine the inside](#same-layers) |
+| 352 | [Check that the wall layers kept their height](#layer-heights) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -585,6 +586,28 @@ kofl mesh part.stl mesh_fine --settings mesh_fine.json
 `--level medium` and `--level fine` instead refine everything that the
 settings leave open. The [quick start](../quickstart.md) does this for a pipe
 junction and solves both meshes ([gallery 290](../gallery/polyhedral.md#quickstart-t-junction)).
+
+<a id="layer-heights"></a>
+## 352. Check that the wall layers kept their height
+
+Where the layers do not fit (a narrow gap, a tight corner) they get thinner
+on their own. The report of every mesh says how much:
+
+```
+kofl mesh part.stl mesh
+python3 -c "import json; print(json.dumps(json.load(open('mesh/report.json'))['layer_growth'], indent=1))"
+```
+
+- `mean_share` near 1: the layers have the height you asked for.
+- `mean_share` clearly lower, or many `squeezed` of `wall_vertices`: ask for
+  fewer or thinner layers (`layers.count`, `layers.first_height`), or a
+  larger `size` so that the gaps hold them.
+- `non_orthogonality.beside.above_70`: faces between neighbouring layer
+  cells that a solver may complain about.
+
+To compare with layers along the wall normals only, set
+`{"advanced": {"plain_layer_growth": true}}`. Gallery
+[352](../gallery/polyhedral.md#layer-corners).
 
 <a id="heal"></a>
 ## Repair a broken STL and mesh it

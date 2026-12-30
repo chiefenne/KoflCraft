@@ -85,28 +85,36 @@ def centre(faces):
     return (v[:, None] * x).sum(0) / v.sum(), fs
 
 
-def section(faces, x):
-    """The closed outline of a cell in the plane at `x`: (y, z) points."""
+def sections(faces, x):
+    """The closed outlines of a cell in the plane at `x`: (y, z) points.
+    Each triangle of a face's fan gives one segment; a cell that is not
+    convex can have several outlines."""
     ends = []
     for p in faces:
-        d = p[:, 0] - x
-        e = np.roll(d, -1)
-        q = np.roll(p, -1, 0)
-        k = np.flatnonzero((d < 0) != (e < 0))
-        s = p[k] + (q[k] - p[k]) * (d[k] / (d[k] - e[k]))[:, None]
-        ends += [tuple(map(tuple, np.round(s[i : i + 2, 1:], 12))) for i in range(0, len(s) - 1, 2)]
-    if len(ends) < 3:
-        return None
-    # chain the segments end to end; ends may differ by rounding
-    chain = list(ends.pop())
+        m = p.mean(0)
+        for a, b in zip(p, np.roll(p, -1, 0)):
+            t = np.array([a, b, m])
+            d = t[:, 0] - x
+            hit = [
+                t[i, 1:] + (t[j, 1:] - t[i, 1:]) * (d[i] / (d[i] - d[j]))
+                for i, j in ((0, 1), (1, 2), (2, 0))
+                if (d[i] < 0) != (d[j] < 0)
+            ]
+            if len(hit) == 2 and np.abs(hit[0] - hit[1]).max() > 1e-9:
+                ends.append(hit)
+    loops = []
     while ends:
-        last = np.array(chain[-1])
-        best = min(
-            ((np.abs(last - e[s]).max(), i, s) for i, e in enumerate(ends) for s in (0, 1)),
-        )
-        e = ends.pop(best[1])
-        chain.append(e[1 - best[2]])
-    return np.array(chain[:-1])
+        chain = list(ends.pop())
+        while ends:
+            gap, i, s = min(
+                (np.abs(chain[-1] - e[s]).max(), i, s) for i, e in enumerate(ends) for s in (0, 1)
+            )
+            if gap > 1e-7:
+                break
+            chain.append(ends.pop(i)[1 - s])
+        if len(chain) > 3:
+            loops.append(np.array(chain[:-1]))
+    return loops
 
 
 def cut(path):
@@ -126,8 +134,7 @@ def cut(path):
             cos = abs(d @ n) / (np.linalg.norm(d) * np.linalg.norm(n))
             angle = np.degrees(np.arccos(min(cos, 1.0)))
             worst[[i, j]] = np.maximum(worst[[i, j]], angle)
-    shapes = [(section(c, CUT), w) for c, w in zip(near, worst)]
-    return [(s, w) for s, w in shapes if s is not None]
+    return [(s, w) for c, w in zip(near, worst) for s in sections(c, CUT)]
 
 
 def main():
