@@ -101,3 +101,21 @@ A vertex on an edge that follows a curve then goes onto the curve, and a vertex 
 onto the nearest `.tin` surface (`bspline`, trims not applied), within half its shortest block
 edge; counted as `placed_vertices_on_surfaces`. All of this is **guessed** from the files, not
 documented by ICEM.
+
+## Recheck of the released import (2026-12-30)
+
+Both large sample blockings again with the released KoflCraft 1.1.1, millimetres to metres:
+
+| | Blade passage | Distributor (design load) |
+|---|---:|---:|
+| Blocks | 525 | 3,102 |
+| Cells | 5.64 million | 3.44 million |
+| Cells by the file name | 5.85 million | 3.60 million |
+| Blocks failing the corner test | 36 | 12 |
+| Vertices placed by a guess | 690 of 1,200 | 3,607 of 4,958 |
+| Boundary faces without a clear family | 574 | 1,630 |
+| Boundary faces in no patch | 108 | 44 |
+
+The numbers of failing blocks are those of the last commit of 2026-12-20, so nothing got lost on
+the way into the release. Neither blocking can be meshed as it comes over: `kofl mesh` refuses
+both (`BLOCK001`). The cell counts are 4 % below the names of the files; why is not known.

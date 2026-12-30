@@ -1,0 +1,1 @@
+- **ICEM import checked on large blockings.** The two large sample blockings come over with the same numbers as before the release: 36 of 525 blocks of the blade passage and 12 of 3,102 of the distributor have a bad corner. They must be corrected by hand before such a blocking can be meshed.
