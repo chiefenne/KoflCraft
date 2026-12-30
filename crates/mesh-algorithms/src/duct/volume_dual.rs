@@ -86,6 +86,9 @@ pub struct Scaffold {
     /// non-orthogonal into one where that makes the faces around them
     /// better ([`super::merge`]); none: no merge.
     pub merge_above: Option<f64>,
+    /// Grow the wall layers along the plain mitres and wall normals, with
+    /// no smooth field beside concave edges (BL-12).
+    pub plain_growth: bool,
     /// Moves of the wall corners of the cells onto the exact geometry
     /// (empty: none). The corners of every layer row over a surface edge
     /// or triangle move by the same vector, so the layers keep their
@@ -2133,6 +2136,7 @@ fn prepare_with(
         &twins,
         &scaffold.passive_sides,
         giving,
+        !scaffold.plain_growth,
     )?;
     if !steps.is_empty() {
         let mut neighbours = vec![Vec::new(); scaffold.points.len()];
@@ -2212,6 +2216,7 @@ fn prepare_with(
                 &twins,
                 &scaffold.passive_sides,
                 giving,
+                !scaffold.plain_growth,
             )?;
         }
     }
@@ -2851,6 +2856,7 @@ fn build_dual_once(
     )?;
     measurements.merge = merged;
     measurements.wall_corners = wall_corners;
+    measurements.growth = (!steps.is_empty()).then_some(front.growth);
     lap("final check");
     Ok(Attempt::Built(Box::new((
         DuctMesh {
@@ -2992,6 +2998,7 @@ mod tests {
             &[],
             &[],
             front::Rims::Caps,
+            true,
         )
         .unwrap();
         // the rim: the top corners 4..8; free walls: the bottom and the centres
@@ -3094,6 +3101,7 @@ mod tests {
                 &[],
                 &[],
                 giving,
+                true,
             )
             .unwrap();
             front.points[front.inner[inside]] - points[inside]
@@ -3254,6 +3262,7 @@ mod tests {
             &[],
             &[],
             front::Rims::Caps,
+            true,
         )
         .unwrap();
         let moved = |v: usize| front.points[front.inner[v]] - points[v];
@@ -3300,6 +3309,7 @@ mod tests {
             &[],
             &[],
             front::Rims::Fixed,
+            true,
         )
         .unwrap();
         assert_eq!(fixed.scale[side[1][0][pieces - 1]], 1.0);

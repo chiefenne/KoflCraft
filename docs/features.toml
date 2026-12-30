@@ -191,6 +191,20 @@ commands = []
 gaps = "The median dual core can still fail a few cells where a tube meets a wall (six at 0.12 m on the gallery furnace); six layer prisms per wall triangle make layer-heavy meshes; openings that are neither caps nor flush (partly flush rims) are treated as caps"
 
 [[feature]]
+id = "smooth-layer-directions"
+title = "Wall layers turn towards concave corners by a smooth field (BL-12)"
+requirements = ["BL-12"]
+grade = "partial"
+how = "The part of a sharp vertex's mitre that runs along a wall is spread over the wall beside a concave edge by one implicit heat step of a tangent vector field (vector heat method, Sharp, Soliman & Crane 2019) with a reach of 1.5 layer stacks; layer heights do not change, and away from concave edges the direction is the exact wall normal. The limits in gaps come from the largest ball in front of the wall. Square tee with six layers: 98 % of the layer height kept instead of 80 %, 14 faces above 70 degrees between layer cells instead of 63. Cooling jacket 49 instead of 408, heat exchanger with five layers 171 instead of 432. The report names the method and the outcome under `layer_growth`; `advanced.plain_layer_growth` switches it off. Note: research/smooth-layer-growth.md."
+tests = [
+  "crates/mesh-algorithms/src/duct/growth.rs::the_slide_beside_a_concave_edge_is_the_exact_exponential",
+  "crates/mesh-algorithms/src/duct/growth.rs::nothing_slides_beside_a_convex_edge",
+  "crates/mesh-engine/tests/layer_growth.rs::layers_keep_their_height_beside_concave_edges",
+]
+commands = []
+gaps = "The rim row on a patch without layers and at an opening does not take the slide; rounded concave edges have no sharp vertex and keep the exact normals; the mean angle between layer cells rises where layers fill a corner that was squeezed before; the patent named in BL-12 is not assessed yet."
+
+[[feature]]
 id = "no-layers"
 title = "Wall patches without layers: layers run straight into them (BC-01)"
 requirements = ["BC-01"]

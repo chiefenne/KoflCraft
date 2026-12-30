@@ -38,6 +38,7 @@ went with the one meshing command (2026-11-30).
 | 60 | [Yielding layers and a hex core](#furnace-variants) | `layers.yield_on`, `mesher.core` | 38,441 and 18,930, 4 and 7 s |
 | 70 | [Baffle, plate and probe in a pipe](#pipe-shells) | `patch.propose`, `bc.skeleton`, `shell.add`, `grading.add` | 36,311, 21 s |
 | 290 | [The T-junction of the quick start, coarse and finer](#quickstart-t-junction) | `size`, `layers`, a MurmelCraft surface file or a patch map | 26,434 and 87,055, 25 and 66 s |
+| 352 | [Wall layers in the corners of a square tee](#layer-corners) | `layers`, `advanced.plain_layer_growth` | 36,686, 9 s |
 
 Every mesh below has no inverted face and no tangled cell and passes the
 solver rules KoflCraft checks before it writes the hand-off
@@ -272,3 +273,33 @@ kofl mesh t_junction.stl mesh_fine --patches patches_ready.json --settings mesh_
 Check: 26,434 and 87,055 cells, no inverted face, no tangled cell; the
 fitted volume differs from the STL by -0.30 % on the coarse mesh. FoehnCraft
 counts 18 and 57 faces with a skewness above 0.9.
+
+<a id="layer-corners"></a>
+## 352. Wall layers in the corners of a square tee
+
+![A cut across the square duct with six wall layers, coloured by the worst face angle of each cell. Left: the layers are pressed thin in the corners and red cells sit at their tips. Right: the layers keep their height into the corners and the red cells are gone](../figures/gallery/poly_layer_corners.jpg)
+
+Six wall layers, 0.128 high in all, in a duct of side 1 whose wall cells are
+up to 0.15 wide. Along the wall normals the layers beside a corner run into
+the layers of the other wall and are pressed thin. Now the layers next to a
+corner turn towards it and keep their height. This is the default; the left
+mesh uses `"advanced": {"plain_layer_growth": true}`.
+
+```
+kofl mesh test-fixtures/tee/tee.stl out/tee-corners --patches test-fixtures/tee/tee.patches.json --settings examples/gallery/polyhedral/layer-corners/settings.json
+kofl mesh test-fixtures/tee/tee.stl out/tee-plain --patches test-fixtures/tee/tee.patches.json --settings examples/gallery/polyhedral/layer-corners/settings-plain.json
+```
+
+| `layer_growth` in report.json | wall normals | now |
+|---|---|---|
+| height kept, mean over the wall (`mean_share`) | 80.3 % | 98.2 % |
+| wall points below the full height (`squeezed`) | 1,871 of 2,733 | 289 of 2,733 |
+| faces between layer cells above 70° (`beside.above_70`) | 63 | 14 |
+| mean angle of those faces | 13.4° | 17.2° |
+
+The mean angle rises because the full layers lean towards the corners. The
+picture is made by
+`python3 tools/gallery/layer_corners_gallery.py target/release/kofl target/gallery`;
+more parts are in the
+[research note](../../research/smooth-layer-growth.md). Recipe
+[352](../recipes/polyhedral.md#layer-heights).

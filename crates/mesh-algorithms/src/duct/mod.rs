@@ -3,6 +3,7 @@
 mod columns;
 mod convex;
 mod front;
+mod growth;
 mod hex_join;
 mod intersection;
 mod merge;
@@ -16,6 +17,7 @@ mod volume_dual;
 mod voronoi_core;
 mod wall_seeds;
 mod yield_layers;
+pub use growth::LayerGrowth;
 pub use merge::{MAX_PARTS as MAX_MERGED_PARTS, MergeStats};
 pub use volume_dual::{
     CrackStats, Scaffold, WallLift, build_volume_dual, build_volume_dual_hex, crack_shells,
@@ -31,7 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use polyhedral::{Face, Faces, MOST_POINTS, Polyhedron};
 pub use shell::{PlanarShell, ShellStats, imprint_planar_shell};
-pub use verify::{FaceKey, KeyHasher, KeyMap, KeySet, Measurements};
+pub use verify::{Angles, FaceKey, KeyHasher, KeyMap, KeySet, LayerFaces, Measurements};
 pub use yield_layers::{YieldPlane, extrude as extrude_yielding, shorten as shorten_yielding};
 
 #[derive(Clone)]

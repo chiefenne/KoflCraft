@@ -57,3 +57,4 @@ number.
 | 242 | [A finned pipe: water, metal and air in one mesh, solved by FoehnCraft](gallery/block.md#finned-pipe) | [Block-structured meshes](gallery/block.md) |
 | 290 | [The T-junction of the quick start, coarse and finer](gallery/polyhedral.md#quickstart-t-junction) | [Polyhedral and layered meshes](gallery/polyhedral.md) |
 | 293 | [A round T-junction blocked from its STL](gallery/block.md#tee-proposed) | [Block-structured meshes](gallery/block.md) |
+| 352 | [Wall layers in the corners of a square tee](gallery/polyhedral.md#layer-corners) | [Polyhedral and layered meshes](gallery/polyhedral.md) |

@@ -308,6 +308,12 @@ pub struct AdvancedSettings {
     /// better. Off when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merge_cells_above: Option<f64>,
+    /// `true` grows the wall layers along the wall normals and the mitres
+    /// of sharp edges only. Otherwise the layers beside a concave edge
+    /// turn towards its mitre, so that they do not run into it. Off when
+    /// absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plain_layer_growth: Option<bool>,
     /// With a STEP file the corners of the cells' wall faces lie on its
     /// faces and edge curves; `true` leaves them on the flat triangles of
     /// the surface mesh. Off when absent.
@@ -657,6 +663,7 @@ fn resolve_surface(
         )));
     }
     scaffold.merge_cells_above = a.merge_cells_above;
+    scaffold.plain_layer_growth = a.plain_layer_growth.unwrap_or(false);
     scaffold.flat_wall_faces = a.flat_wall_faces.unwrap_or(false);
     for (name, &v) in a.tolerance_of.iter().flatten() {
         positive(&format!("advanced.tolerance_of.{name}"), Some(v))?;
@@ -1238,6 +1245,7 @@ fn written_out(
             wall_join: Some(scaffold.wall_join),
             hex_core: scaffold.hex_core,
             merge_cells_above: scaffold.merge_cells_above,
+            plain_layer_growth: scaffold.plain_layer_growth.then_some(true),
             flat_wall_faces: scaffold.flat_wall_faces.then_some(true),
             tolerance_of: (!scaffold.tolerance_of.is_empty())
                 .then(|| scaffold.tolerance_of.clone()),
