@@ -51,7 +51,7 @@ Uses for KoflCraft: size-field diffusion from datum objects (Laplace/Poisson wit
 ## 5. Patents found during screening (for LIC-08)
 
 - US 10,776,540 B1, *Constructing a conforming Voronoi mesh for an arbitrarily-shaped enclosed geometric domain* (DOE/Sandia record on OSTI). It covers the VoroCrust line of mirrored-seed conformity. The mirrored-seed items above need a freedom-to-operate check before commercial distribution.
-- US 12,094,059, *Anisotropic polyhedra boundary layer adaptation method*: found by search, not read; to be assessed before BL-12 work.
+- US 12,094,059, *Anisotropic polyhedra boundary layer adaptation method*: claims read on 2026-12-30, see the last section of `smooth-layer-growth.md`.
 
 ## 6. Sources
 

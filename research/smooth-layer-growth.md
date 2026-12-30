@@ -109,7 +109,21 @@ gain, so the limits keep the plain rate rule.
 
 ## Patents (LIC-08)
 
-US 12,094,059 (*Anisotropic polyhedra boundary layer adaptation method*) is
-listed for assessment before BL-12 work. It could not be read from the build
-machine. By its title it adapts existing polyhedral layers; nothing of it
-was used here. The assessment before commercial distribution stays open.
+US 12,094,059 B1 (*Anisotropic polyhedra boundary layer adaptation method*,
+Ansys Inc., filed 2021-06-22, listed as active until 2042-04-14) was listed
+for assessment before BL-12 work. The build machine could not reach it while
+the work was done; its claims were read on 2026-12-30, after the method was
+finished, at <https://patents.google.com/patent/US12094059B1/en>.
+
+- What it claims: refining a mesh that already exists. All independent claims
+  take a polyhedral cell as a parent in a cell hierarchy, add mid-edge nodes
+  along the wall normal or along the wall, and split it into child cells, level
+  by level.
+- What BL-12 does: it chooses the direction in which new layers grow from the
+  wall. No cell is split and there is no cell hierarchy. The text does not
+  mention marching directions, concave corners or smoothing.
+- Where it would matter: a later feature that splits finished layer cells to
+  follow a solution. Read the claims again before such work starts.
+
+This is a technical reading by the developers, not legal advice. The LIC-08
+assessment before commercial distribution stays open.
