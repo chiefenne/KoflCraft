@@ -37,7 +37,7 @@ went with the one meshing command (2026-11-30).
 | 57b | [The seven-tube furnace](#furnace-7) | FoehnCraft gallery 259 | 223,340, 67 s |
 | 60 | [Yielding layers and a hex core](#furnace-variants) | `layers.yield_on`, `mesher.core` | 38,441 and 18,930, 4 and 7 s |
 | 70 | [Baffle, plate and probe in a pipe](#pipe-shells) | `patch.propose`, `bc.skeleton`, `shell.add`, `grading.add` | 36,311, 21 s |
-| 290 | [The T-junction of the quick start, coarse and finer](#quickstart-t-junction) | `size`, `layers`, a MurmelCraft surface file or a patch map | 26,434 and 87,055, 25 and 66 s |
+| 290 | [The T-junction of the quick start, coarse and finer](#quickstart-t-junction) | `size`, `layers`, a MurmelCraft surface file or a patch map | 27,198 and 87,644, 25 and 66 s |
 | 352 | [Wall layers in the corners of a square tee](#layer-corners) | `layers`, `advanced.plain_layer_growth` | 36,686, 9 s |
 
 Every mesh below has no inverted face and no tangled cell and passes the
@@ -270,9 +270,9 @@ kofl mesh t_junction.stl mesh_coarse --patches patches_ready.json --settings mes
 kofl mesh t_junction.stl mesh_fine --patches patches_ready.json --settings mesh_fine.json
 ```
 
-Check: 26,434 and 87,055 cells, no inverted face, no tangled cell; the
+Check: 27,198 and 87,644 cells, no inverted face, no tangled cell; the
 fitted volume differs from the STL by -0.30 % on the coarse mesh. FoehnCraft
-counts 18 and 57 faces with a skewness above 0.9.
+counts 19 and 56 faces with a skewness above 0.9.
 
 <a id="layer-corners"></a>
 ## 352. Wall layers in the corners of a square tee
