@@ -1,0 +1,1 @@
+- **The quick start's mesh settings name their unit.** `mesh_coarse.json` says `"units": "mm"`, so the mesh is in metres and the case needs no `scale` ([quick start](docs/quickstart.md)).
