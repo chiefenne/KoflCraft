@@ -47,6 +47,12 @@ in the same form as the companion solver
   translate it (LIC-03, LIC-09).
 - **MUST** build algorithms from papers and documented formats and cite them
   in `research/` or the relevant doc.
+- **MUST NOT** use a patented method, whether planned or built, and **MUST NOT**
+  take a design from a patent text (owner decision 2026-12-30, LIC-16). Methods
+  come from published, unpatented work. A paper can describe a patented
+  method, so **MUST** search for patents on a method before building it and
+  record the search with its sources. If a patent seems to cover it, choose
+  another published method or ask the owner; do not argue around the claims.
 - **MUST** look for algorithms first in the computer graphics and geometry
   processing literature, above all the work of Keenan Crane (CMU), Bruno
   Lévy (INRIA) and Leif Kobbelt (RWTH Aachen) (OBJ-19), and benchmark the
