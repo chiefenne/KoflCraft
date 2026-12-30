@@ -2078,7 +2078,7 @@ tests = [
   "crates/mesh-engine/src/icem_curves.rs::a_vertex_goes_onto_a_curve_and_a_surface",
 ]
 commands = ["kofl call icem.import --input import.json"]
-gaps = "Edges follow the .tin curves only where EDGE_CURVES ties them; the places of split vertices are guessed from the files and tested on made-up lattices; surface trims are not applied; collapsed blocks are refused; the ICEM spline law gets even cells; two numbers per edge row are not understood; only ICEM CFD 14 text files were read"
+gaps = "Edges follow the .tin curves only where EDGE_CURVES ties them; the places of split vertices are guessed from the files and tested on made-up lattices; surface trims are not applied; collapsed blocks are refused; the ICEM spline law gets even cells; two numbers per edge row are not understood; only ICEM CFD 14 text files were read; the two large sample blockings come over (525 and 3,102 blocks) but cannot be meshed before 36 and 12 blocks with a bad corner are corrected by hand"
 
 [[feature]]
 id = "mesh-connect"
