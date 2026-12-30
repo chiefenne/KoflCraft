@@ -41,13 +41,15 @@ meshed.
 
 ## 1. Look at the settings
 
-`mesh_coarse.json` says how the mesh should look. Lengths are in the unit of
-the STL, here millimetres.
+`mesh_coarse.json` says how the mesh should look. An STL holds numbers without
+a unit, so the file names it: `"units": "mm"`. The finished mesh is in metres,
+the unit of the solver.
 
 ```json
 {
   "format": "koflcraft.mesh-settings",
-  "format_version": 1,
+  "format_version": 2,
+  "units": "mm",
   "size": { "min": 2.0, "max": 5.0 },
   "layers": { "count": 2, "first_height": 1.2, "growth": 1.2 },
   "advanced": { "tolerance": 0.1, "max_wall_deviation": 0.15, "max_relative_geometry_error": 0.006 }
@@ -223,7 +225,7 @@ which values it changed. The wall layers must be the same as before.
 | Your own patch names are not in the mesh | A file `t_junction.patches.json` or `patches.json` beside the geometry is used first. Move it away. |
 | `IO003` … File exists | KoflCraft never writes over a mesh. Delete the folder or choose another name. |
 | Not enough memory, or it takes very long | The cells are too small. Halving `size` gives up to eight times the cells. Ask `kofl --check mesh …` first. |
-| The mesh is 1000 times too small or too large | These settings files say `"format_version": 1`: their mesh keeps the millimetres of the STL, and FoehnCraft scales it with `scale = 0.001` in the case file. Without a settings file, or with your own of version 2, the mesh is in metres already: then leave `scale` out of the case. See [units](mesh.md#units). |
+| The mesh is 1000 times too small or too large | The unit is wrong. These settings files say `"units": "mm"`, so the mesh is in metres and the case file needs no `scale`. A `t_junction.toml` with `scale = 0.001` is an older copy: download the input files again. See [units](mesh.md#units). |
 
 Is it something else? Open an
 [issue](https://github.com/chiefenne/KoflCraft/issues) with the message, your
