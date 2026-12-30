@@ -1,0 +1,1 @@
+- **Quick start (docs).** The cell counts are those of KoflCraft 1.1.1.

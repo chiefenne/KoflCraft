@@ -104,7 +104,7 @@ Look at three places in `mesh-evidence.json`:
 
 | Entry | Coarse mesh | What it should be |
 |---|---|---|
-| `cells` | 26 434 | what your computer can handle |
+| `cells` | 27 198 | what your computer can handle |
 | `inverted_faces`, `tangled_cells` | 0 and 0 | always 0 |
 | `patches` | five, with their roles | every opening is there and has the right role |
 
@@ -136,7 +136,7 @@ kofl mesh t_junction.vtkhdf mesh_fine --settings mesh_fine.json
 |---|---|---|
 | `size` | 2 to 5 mm | 1.2 to 2.5 mm |
 | `layers` | 2, first 1.2 mm | the same |
-| Cells | 26 434 | 87 055 |
+| Cells | 27 198 | 87 644 |
 | Time | 25 s | about 1 min |
 
 The cells inside are half as large. The layers at the wall stay as they are,
@@ -151,7 +151,7 @@ kofl --check mesh t_junction.vtkhdf my_mesh --settings my_mesh.json
 ```
 
 It says about how many cells you get, without making the mesh. The count is
-rough: for the coarse mesh it says 20 440 instead of 26 434.
+rough: for the coarse mesh it says 21 202 instead of 27 198.
 
 All settings are in [mesh.md](mesh.md), and the
 [meshing guide](meshing-guide.md) says which mesher suits which geometry.
@@ -197,7 +197,7 @@ These are the calls of the recorded chat
 | 1 | `mesh.estimate` | about 20 440 cells, 84 MB of memory, 42 MB of files |
 | 2 | `mesh.build` | the mesh in 25 s, and its report |
 
-A good answer from the report: *"The mesh has 26 434 cells. No face is
+A good answer from the report: *"The mesh has 27 198 cells. No face is
 inverted. The two wall layers have the thickness you asked for (1.2 and
 1.44 mm). The mesh is ready for FoehnCraft."*
 
