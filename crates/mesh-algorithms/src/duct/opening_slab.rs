@@ -25,6 +25,9 @@
 //!    opening, the end points projected onto the STL. Under core faces these
 //!    are the opening's own layers; under the wall layer columns they are
 //!    blocks of (wall layer × opening layer) cells, conforming on all sides.
+//!    With `one_cell` the faces of one cell on the cut stand under one
+//!    column: each polyhedron continues as a stack of polygon prisms, the
+//!    way the wall layers stand on the dual cells of their wall vertices.
 //!
 //! The domain of a CAD file has exact faces behind the STL ([`Rails`]):
 //! every moved point on a wall ends on them, and one on a CAD edge on that
@@ -39,6 +42,7 @@ use crate::remesh::ClosestSet;
 use crate::sizing::surface::Primitive;
 use mesh_core::geometry::PatchId;
 use mesh_geometry::SurfaceTriangle;
+use std::collections::HashSet;
 
 /// Width of the band behind the cut that moves with it, in slab
 /// thicknesses (the band is compressed to (RAMP) / (RAMP + 1)).
@@ -148,6 +152,12 @@ pub struct SlabStats {
     pub cells: usize,
     /// Faces on the cut that were extruded.
     pub faces: usize,
+    /// Columns they stand under: one per face, or one per cell on the cut
+    /// with `one_cell`.
+    pub columns: usize,
+    /// Cuts of a column in halves, because one of its cells or the cell it
+    /// stands on failed the solver rules.
+    pub split: usize,
     /// Smallest and largest traced slab thickness at the cut's nodes.
     pub thickness: [f64; 2],
 }
@@ -1009,6 +1019,141 @@ fn at_length(line: &[Vec3], s: f64) -> Vec3 {
     line[line.len() - 1]
 }
 
+/// The faces on the cuts in groups: those of one cell that hang together
+/// across shared edges, in the order they come.
+fn by_owner(slab: &[(BoundaryFace, usize)]) -> Vec<Vec<usize>> {
+    let mut of_owner = HashMap::<(usize, usize), Vec<usize>>::default();
+    let mut owners = Vec::new();
+    for (f, (face, k)) in slab.iter().enumerate() {
+        let list = of_owner.entry((face.owner, *k)).or_default();
+        if list.is_empty() {
+            owners.push((face.owner, *k));
+        }
+        list.push(f);
+    }
+    owners
+        .iter()
+        .flat_map(|o| connected(slab, of_owner.remove(o).unwrap_or_default()))
+        .collect()
+}
+
+/// `faces` in groups that hang together across shared edges, each in the
+/// order of a breadth-first walk from its first face.
+fn connected(slab: &[(BoundaryFace, usize)], mut faces: Vec<usize>) -> Vec<Vec<usize>> {
+    let mut groups = Vec::new();
+    while !faces.is_empty() {
+        let mut group = vec![faces.remove(0)];
+        let mut at = 0;
+        while at < group.len() {
+            let ring = &slab[group[at]].0.nodes;
+            let (beside, apart): (Vec<usize>, Vec<usize>) = faces.iter().partition(|f| {
+                let other = &slab[**f].0.nodes;
+                ring_edges(ring).any(|(a, b)| ring_edges(other).any(|e| e == (b, a)))
+            });
+            faces = apart;
+            group.extend(beside);
+            at += 1;
+        }
+        groups.push(group);
+    }
+    groups
+}
+
+/// The faces of a column in two halves that each hang together (or more
+/// parts, where one half does not): walked from the face at one end, so a
+/// ring of faces that is open at a notch is cut across from the notch.
+fn halves(slab: &[(BoundaryFace, usize)], mut faces: Vec<usize>) -> Vec<Vec<usize>> {
+    let middle = faces.len() / 2;
+    // the last face of a walk lies at an end
+    faces.rotate_right(1);
+    let mut near: Vec<usize> = connected(slab, faces).into_iter().flatten().collect();
+    let far = near.split_off(middle);
+    let mut parts = connected(slab, near);
+    parts.extend(connected(slab, far));
+    parts
+}
+
+/// The directed edges of a ring.
+fn ring_edges(ring: &[usize]) -> impl Iterator<Item = Edge> + '_ {
+    (0..ring.len()).map(|i| (ring[i], ring[(i + 1) % ring.len()]))
+}
+
+/// The cells of one column, numbered from `first`, and their boundary
+/// faces. A cell on several faces keeps them apart at its two ends and has
+/// no sides between them; the hand-off joins the ends it shares with one
+/// other cell into one polygon, as for the wall layers.
+fn stack(
+    points: &[Vec3],
+    rings: &[&[usize]],
+    levels: &HashMap<usize, Vec<usize>>,
+    layers: usize,
+    patch: usize,
+    edge_patch: &HashMap<Edge, usize>,
+    first: usize,
+) -> (Vec<Cell>, Vec<BoundaryFace>) {
+    let used: HashSet<Edge> = rings.iter().flat_map(|r| ring_edges(r)).collect();
+    let fans: Vec<_> = rings
+        .iter()
+        .map(|r| columns::ears(&r.iter().map(|&v| points[v]).collect::<Vec<_>>()))
+        .collect();
+    let mut cells = Vec::with_capacity(layers);
+    let mut outside = Vec::new();
+    for j in 1..=layers {
+        let id = first + cells.len();
+        let at = |v: usize| (levels[&v][j - 1], levels[&v][j]);
+        let (mut faces, mut wedges) = (Vec::new(), Vec::new());
+        let (mut interior, mut corners) = (Vec3::ZERO, 0);
+        for (ring, fan) in rings.iter().zip(&fans) {
+            let (low, high): (Vec<usize>, Vec<usize>) = ring.iter().map(|&v| at(v)).unzip();
+            faces.push(low.iter().rev().copied().collect::<Vec<_>>());
+            faces.push(high.clone());
+            for (u, v) in ring_edges(ring) {
+                if used.contains(&(v, u)) {
+                    continue;
+                }
+                let ((lu, hu), (lv, hv)) = (at(u), at(v));
+                let quad = vec![lu, lv, hv, hu];
+                if let Some(&patch) = edge_patch.get(&(v, u)) {
+                    outside.push(BoundaryFace {
+                        nodes: quad.clone(),
+                        patch,
+                        owner: id,
+                    });
+                }
+                faces.push(quad);
+            }
+            interior = low
+                .iter()
+                .zip(&high)
+                .fold(interior, |s, (&a, &b)| s + points[a] + points[b]);
+            corners += 2 * ring.len();
+            wedges.extend(
+                fan.iter()
+                    .map(|&[a, b, c]| [low[a], low[b], low[c], high[a], high[b], high[c]]),
+            );
+            if j == layers {
+                outside.push(BoundaryFace {
+                    nodes: high,
+                    patch,
+                    owner: id,
+                });
+            }
+        }
+        let volume = wedges
+            .iter()
+            .map(|w: &[usize; 6]| verify::wedge(w.map(|i| points[i])).1)
+            .sum();
+        let mut poly = Polyhedron::new(faces, interior / corners as f64, None, volume);
+        poly.prism = Some(wedges);
+        cells.push(Cell {
+            element: Element::Polyhedron(Box::new(poly)),
+            layer: 0,
+            region: 0,
+        });
+    }
+    (cells, outside)
+}
+
 /// Fill the slabs: extrude every boundary face of an opening of `slabs`
 /// along the field lines down to the opening (see the module doc), then
 /// check the whole mesh again. `stl` and `stl_patches` are the full
@@ -1019,6 +1164,7 @@ pub fn extrude(
     slabs: &[Slab],
     projector: &PatchProjector,
     patch_count: usize,
+    one_cell: bool,
 ) -> Result<Vec<SlabStats>, String> {
     let mut stats: Vec<SlabStats> = slabs
         .iter()
@@ -1130,59 +1276,93 @@ pub fn extrude(
             ids.push(mesh.points.len() - 1);
         }
     }
-    for (face, k) in &slab {
-        let n = slabs[*k].steps.len();
-        let ring = &face.nodes;
-        let m = ring.len();
-        stats[*k].faces += 1;
-        let lv: Vec<Vec<usize>> = (0..=n)
-            .map(|j| ring.iter().map(|v| levels[v][j]).collect())
-            .collect();
-        let flat: Vec<Vec3> = ring.iter().map(|&v| mesh.points[v]).collect();
-        let fan = columns::ears(&flat);
-        for j in 1..=n {
-            let id = mesh.cells.len();
-            let (low, high) = (&lv[j - 1], &lv[j]);
-            let mut faces = vec![low.iter().rev().copied().collect::<Vec<_>>(), high.clone()];
-            for i in 0..m {
-                let (u, v) = (ring[i], ring[(i + 1) % m]);
-                let quad = vec![low[i], low[(i + 1) % m], high[(i + 1) % m], high[i]];
-                if let Some(&patch) = edge_patch.get(&(v, u)) {
-                    keep.push(BoundaryFace {
-                        nodes: quad.clone(),
-                        patch,
-                        owner: id,
-                    });
-                }
-                faces.push(quad);
-            }
-            if j == n {
-                keep.push(BoundaryFace {
-                    nodes: high.clone(),
-                    patch: face.patch,
-                    owner: id,
-                });
-            }
-            let wedges: Vec<[usize; 6]> = fan
-                .iter()
-                .map(|&[a, b, c]| [low[a], low[b], low[c], high[a], high[b], high[c]])
-                .collect();
-            let expected: f64 = wedges
-                .iter()
-                .map(|w| verify::wedge(w.map(|i| mesh.points[i])).1)
-                .sum();
-            let interior = (0..m).fold(Vec3::ZERO, |s, i| {
-                s + mesh.points[low[i]] + mesh.points[high[i]]
-            }) / (2 * m) as f64;
-            let mut poly = Polyhedron::new(faces, interior, None, expected);
-            poly.prism = Some(wedges);
-            mesh.cells.push(Cell {
-                element: Element::Polyhedron(Box::new(poly)),
-                layer: 0,
-                region: 0,
-            });
-            stats[*k].cells += 1;
+    // the columns: the faces on the cut that each stands on
+    let mut columns: Vec<Vec<usize>> = if one_cell {
+        by_owner(&slab)
+    } else {
+        (0..slab.len()).map(|f| vec![f]).collect()
+    };
+    let built = mesh.cells.len();
+    let mut split = vec![0; slabs.len()];
+    loop {
+        // cell `built + i` belongs to column `column_of[i]`
+        let mut column_of = Vec::new();
+        let mut sides = Vec::new();
+        for (c, column) in columns.iter().enumerate() {
+            let faces: Vec<&[usize]> = column.iter().map(|&f| &slab[f].0.nodes[..]).collect();
+            let (patch, k) = (slab[column[0]].0.patch, slab[column[0]].1);
+            let first = mesh.cells.len();
+            let (cells, outside) = stack(
+                &mesh.points,
+                &faces,
+                &levels,
+                slabs[k].steps.len(),
+                patch,
+                &edge_patch,
+                first,
+            );
+            column_of.extend(std::iter::repeat_n(c, cells.len()));
+            mesh.cells.extend(cells);
+            sides.extend(outside);
         }
+        if columns.iter().any(|c| c.len() > 1) {
+            // a cell that fails takes its column, or the one on it, in halves
+            let mut apart = vec![false; columns.len()];
+            let failing: HashSet<usize> = verify::failing_cells(&mesh.points, &mesh.cells)?
+                .into_iter()
+                .collect();
+            for (c, column) in columns.iter().enumerate() {
+                apart[c] = column.len() > 1 && failing.contains(&slab[column[0]].0.owner);
+            }
+            for &id in failing.iter().filter(|&&id| id >= built) {
+                apart[column_of[id - built]] |= columns[column_of[id - built]].len() > 1;
+            }
+            if apart.contains(&true) {
+                if crate::trace_enabled() {
+                    for (column, _) in columns.iter().zip(&apart).filter(|(_, a)| **a) {
+                        let face = &slab[column[0]].0;
+                        let centre = column
+                            .iter()
+                            .fold(Vec3::ZERO, |s, &f| s + mesh.points[slab[f].0.nodes[0]])
+                            / column.len() as f64;
+                        eprintln!(
+                            "kofl trace: slab of patch {}: the column of {} faces on cell {} (wall layer {}) near ({:.3}, {:.3}, {:.3}) is halved, the cell itself fails: {}",
+                            face.patch,
+                            column.len(),
+                            face.owner,
+                            mesh.cells[face.owner].layer,
+                            centre.x,
+                            centre.y,
+                            centre.z,
+                            failing.contains(&face.owner)
+                        );
+                    }
+                }
+                mesh.cells.truncate(built);
+                let mut next = Vec::with_capacity(columns.len());
+                for (column, apart) in columns.into_iter().zip(apart) {
+                    if apart {
+                        split[slab[column[0]].1] += 1;
+                        next.extend(halves(&slab, column));
+                    } else {
+                        next.push(column);
+                    }
+                }
+                columns = next;
+                continue;
+            }
+        }
+        keep.extend(sides);
+        break;
+    }
+    for column in &columns {
+        let k = slab[column[0]].1;
+        stats[k].faces += column.len();
+        stats[k].columns += 1;
+        stats[k].cells += slabs[k].steps.len();
+    }
+    for (st, n) in stats.iter_mut().zip(split) {
+        st.split = n;
     }
     mesh.boundary = keep;
     if crate::trace_enabled() {
@@ -1220,5 +1400,36 @@ mod tests {
         assert!((f[1] - 4.0 / 7.0).abs() < 1e-12);
         assert!((f[2] - 6.0 / 7.0).abs() < 1e-12);
         assert_eq!(f[3], 1.0);
+    }
+
+    /// Keep rule. Invariant: the faces of one cell are one column, those of
+    /// a cell that touches the cut in two places are two, and an open fan (a
+    /// notched cell) is halved into two parts that each hang together.
+    /// Breaks when the walk of [`halves`] starts in the middle of the fan.
+    #[test]
+    fn faces_of_a_cell_group_and_halve_without_a_gap() {
+        // six triangles of an open fan round node 0, in a mixed order
+        let fan = |i: usize| vec![0, i, i + 1];
+        let face = |nodes: Vec<usize>, owner: usize| {
+            let patch = 1;
+            (
+                BoundaryFace {
+                    nodes,
+                    patch,
+                    owner,
+                },
+                0,
+            )
+        };
+        let mut slab: Vec<_> = [3, 1, 6, 2, 5, 4].map(|i| face(fan(i), 7)).into();
+        slab.push(face(vec![20, 21, 22], 7));
+        slab.push(face(fan(7), 8));
+        let groups = by_owner(&slab);
+        let mut sizes: Vec<usize> = groups.iter().map(Vec::len).collect();
+        sizes.sort_unstable();
+        assert_eq!(sizes, [1, 1, 6]);
+        let whole = groups.into_iter().find(|g| g.len() == 6).unwrap();
+        let parts = halves(&slab, whole);
+        assert_eq!(parts.iter().map(Vec::len).collect::<Vec<_>>(), [3, 3]);
     }
 }
