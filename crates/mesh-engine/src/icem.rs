@@ -46,6 +46,7 @@ use crate::block::{
     TOPOLOGY_PLAIN_VERSION, TopologyFile,
 };
 use crate::icem_curves;
+use crate::icem_repair::{self, FACES as BLOCK_FACES, Freedom};
 use crate::{EngineError, ErrorCode};
 
 /// Format name of the import report.
@@ -319,6 +320,7 @@ pub fn import(
     }
     let mut blocks: Vec<Block> = Vec::new();
     let (mut dead, mut supers, mut placed) = (0usize, 0usize, 0usize);
+    let mut parts: Vec<icem_repair::Part> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         if tokens[i] != "{" {
@@ -435,6 +437,19 @@ pub fn import(
             },
             id,
         )?;
+        parts.push(icem_repair::Part {
+            list: list.clone(),
+            edges: lattice_edges(dims),
+            first: blocks.len(),
+            blocks: (dims[0] - 1) * (dims[1] - 1) * (dims[2] - 1),
+            layout: format!(
+                "{name} {dims:?} {:?}",
+                axes.iter()
+                    .flatten()
+                    .map(|&(d, k)| cells_of(d, k))
+                    .collect::<Result<Vec<_>, _>>()?
+            ),
+        });
         let at = |a: usize, b: usize, c: usize| list[a + dims[0] * (b + dims[1] * c)];
         for c in 0..dims[2] - 1 {
             for b in 0..dims[1] - 1 {
@@ -468,8 +483,8 @@ pub fn import(
 
     // placed vertices on the boundary of the live blocks go onto the nearest
     // surface of the .tin (within half their shortest block edge)
-    let mut on_surfaces = 0usize;
-    let surfaces = tin
+    let mut on_surface: std::collections::BTreeSet<usize> = Default::default();
+    let tin_surfaces = tin
         .map(|t| icem_curves::read_surfaces(&t.replace('\r', "")))
         .unwrap_or_default();
     if tin.is_some() {
@@ -522,12 +537,178 @@ pub fn import(
         boundary.dedup();
         for v in boundary {
             let reach = 0.5 * shortest.get(&v).copied().unwrap_or(0.0);
-            if let Some((foot, _)) = icem_curves::nearest_on_surfaces(&surfaces, nodes[&v].p, reach)
+            if let Some((foot, _)) =
+                icem_curves::nearest_on_surfaces(&tin_surfaces, nodes[&v].p, reach)
                 && let Some(n) = nodes.get_mut(&v)
             {
                 n.p = foot;
-                on_surfaces += 1;
+                on_surface.insert(v);
             }
+        }
+    }
+
+    // right-handed blocks: a left-handed one swaps its first two axes
+    let lists: Vec<[usize; 8]> = blocks.iter().map(|b| b.corners).collect();
+    let mut flipped = 0;
+    for (b, left) in blocks
+        .iter_mut()
+        .zip(icem_repair::left_handed(&lists, |n| nodes[&n].p))
+    {
+        if left {
+            let c = b.corners;
+            b.corners = [c[0], c[3], c[2], c[1], c[4], c[7], c[6], c[5]];
+            b.cells = [b.cells[1], b.cells[0], b.cells[2]];
+            flipped += 1;
+        }
+        if (0..8).any(|i| (i + 1..8).any(|j| b.corners[i] == b.corners[j])) {
+            return Err(bad(
+                "a live block has two corners at one vertex (collapsed blocks are not imported yet)",
+            ));
+        }
+    }
+
+    // a guessed vertex that folds a block moves until the block is valid
+    let mut held: BTreeMap<usize, usize> = BTreeMap::new();
+    for (&(a, z), id) in &edge_curve {
+        if composite_poly.contains_key(id) {
+            for n in [a, z] {
+                // of two curves the vertex is tied to, the lower number
+                let c = held.entry(n).or_insert(*id);
+                *c = (*c).min(*id);
+            }
+        }
+    }
+    let free: BTreeMap<usize, Freedom> = blocks
+        .iter()
+        .flat_map(|b| b.corners)
+        .filter(|n| nodes[n].entity == PLACED)
+        .map(|n| {
+            let way = match held.get(&n).and_then(|id| composite_poly.get(id)) {
+                Some(poly) => Freedom::Curve(poly),
+                None if on_surface.contains(&n) => Freedom::Surface,
+                None => Freedom::Free,
+            };
+            (n, way)
+        })
+        .collect();
+    let lists: Vec<[usize; 8]> = blocks.iter().map(|b| b.corners).collect();
+    let mut at: HashMap<usize, [f64; 3]> = nodes.iter().map(|(n, v)| (*n, v.p)).collect();
+    let tie = |a: usize, z: usize| {
+        edge_curve
+            .get(&(a.min(z), a.max(z)))
+            .and_then(|c| composite_poly.get(c))
+            .map(Vec::as_slice)
+    };
+    let repaired = icem_repair::unfold(&lists, &mut at, &free, &tin_surfaces, tie);
+    for n in free.keys() {
+        if let (Some(node), Some(p)) = (nodes.get_mut(n), at.get(n)) {
+            node.p = *p;
+        }
+    }
+
+    // the families of the block faces that lie on the geometry:
+    // `{ n₁ n₂ family vertices … }`, a sheet of n₁ × n₂ vertices
+    let mut face_family: HashMap<[usize; 4], String> = HashMap::new();
+    if let Some((_, body)) = section(&blk, "SUPERFACES") {
+        for row in body.split('{').skip(1) {
+            let v: Vec<i64> = row
+                .split('}')
+                .next()
+                .unwrap_or("")
+                .split_whitespace()
+                .map(|t| number(t, "SUPERFACES entry"))
+                .collect::<Result<_, _>>()?;
+            let [n1, n2, family, sheet @ ..] = v.as_slice() else {
+                return Err(bad("SUPERFACES: a face is too short"));
+            };
+            let (n1, n2) = (*n1 as usize, *n2 as usize);
+            if n1 < 2 || n2 < 2 || n1.checked_mul(n2) != Some(sheet.len()) {
+                return Err(bad(format!(
+                    "SUPERFACES: a face of {n1} × {n2} vertices lists {}",
+                    sheet.len()
+                )));
+            }
+            let Some(name) = usize::try_from(*family)
+                .ok()
+                .and_then(|f| f.checked_sub(1))
+                .and_then(|f| families.get(f))
+            else {
+                continue;
+            };
+            for b in 0..n2 - 1 {
+                for a in 0..n1 - 1 {
+                    let mut key = [(a, b), (a + 1, b), (a, b + 1), (a + 1, b + 1)]
+                        .map(|(a, b)| sheet[a + n1 * b] as usize);
+                    key.sort_unstable();
+                    face_family.insert(key, name.clone());
+                }
+            }
+        }
+    }
+
+    // the surfaces of each family as one
+    let by_family: BTreeMap<String, icem_curves::Surface> = {
+        let mut of: BTreeMap<String, Vec<&icem_curves::Surface>> = BTreeMap::new();
+        for s in &tin_surfaces {
+            if let Some(f) = geometry.surfaces.get(&s.name) {
+                of.entry(f.clone()).or_default().push(s);
+            }
+        }
+        of.into_iter()
+            .map(|(f, s)| (f, icem_curves::joined(&s)))
+            .collect()
+    };
+    // the ways of the edges; one on a face of the geometry goes onto it
+    let mut edge_surfaces: HashMap<(usize, usize), std::collections::BTreeSet<&String>> =
+        HashMap::new();
+    for b in &blocks {
+        for f in BLOCK_FACES {
+            let q = f.map(|k| b.corners[k]);
+            let mut key = q;
+            key.sort_unstable();
+            if let Some(family) = face_family.get(&key) {
+                for k in 0..4 {
+                    let (a, z) = (q[k], q[(k + 1) % 4]);
+                    edge_surfaces
+                        .entry((a.min(z), a.max(z)))
+                        .or_default()
+                        .insert(family);
+                }
+            }
+        }
+    }
+    let shape = |at: &HashMap<usize, [f64; 3]>| {
+        icem_repair::shape_edges(
+            &lists,
+            at,
+            tie,
+            |face| face_family.contains_key(face),
+            |a, z| {
+                edge_surfaces
+                    .get(&(a.min(z), a.max(z)))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| by_family.get(*f))
+                    .collect()
+            },
+        )
+    };
+    let mut shaped = shape(&at);
+    let on_curve = |a: usize, z: usize| tie(a, z).is_some();
+    icem_repair::open_corners(&lists, &at, &mut shaped.bends, on_curve);
+    let lent = icem_repair::lend(
+        &lists,
+        &parts,
+        &mut at,
+        &mut shaped.bends,
+        |n| nodes[&n].entity != PLACED,
+        on_curve,
+    );
+    let opened = icem_repair::open_corners(&lists, &at, &mut shaped.bends, on_curve);
+    let through = icem_repair::ways_of(&at, &shaped.bends);
+    for n in free.keys() {
+        if let (Some(node), Some(p)) = (nodes.get_mut(n), at.get(n)) {
+            node.p = *p;
         }
     }
 
@@ -550,28 +731,6 @@ pub fn import(
         .keys()
         .map(|n| nodes[n].p.map(|x| x * scale))
         .collect();
-
-    // right-handed blocks: a left-handed one swaps its first two axes
-    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
-    let det = |a: [f64; 3], b: [f64; 3], c: [f64; 3]| {
-        a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0])
-            + a[2] * (b[0] * c[1] - b[1] * c[0])
-    };
-    let mut flipped = 0;
-    for b in &mut blocks {
-        let p = b.corners.map(|n| nodes[&n].p);
-        if det(sub(p[1], p[0]), sub(p[3], p[0]), sub(p[4], p[0])) < 0.0 {
-            let c = b.corners;
-            b.corners = [c[0], c[3], c[2], c[1], c[4], c[7], c[6], c[5]];
-            b.cells = [b.cells[1], b.cells[0], b.cells[2]];
-            flipped += 1;
-        }
-        if (0..8).any(|i| (i + 1..8).any(|j| b.corners[i] == b.corners[j])) {
-            return Err(bad(
-                "a live block has two corners at one vertex (collapsed blocks are not imported yet)",
-            ));
-        }
-    }
 
     // edge laws
     let mut ratios: HashMap<(usize, usize), Ratio> = HashMap::new();
@@ -610,7 +769,6 @@ pub fn import(
             );
         }
     }
-    let mut curved = 0usize;
     const EDGES: [(usize, usize); 12] = [
         (0, 1),
         (3, 2),
@@ -625,8 +783,34 @@ pub fn import(
         (2, 6),
         (3, 7),
     ];
+    // An edge without a row (nearly all of them end in a vertex NODES does not
+    // list) takes the spacing of the nearest edge opposite to it that has
+    // one, in the ratio of the lengths where it is the shorter one; so does
+    // an edge with ICEM's spline law, whose table is not understood.
+    let own: Vec<(usize, usize)> = ratios.keys().copied().collect();
+    let inherited = {
+        let places: HashMap<usize, [f64; 3]> = nodes.iter().map(|(n, v)| (*n, v.p)).collect();
+        icem_repair::nearest_opposite(&lists, &places, &own)
+    };
+    let mut taken_over = 0usize;
+    for (edge, from) in &inherited {
+        let Some(source) = ratios.get(from) else {
+            continue;
+        };
+        let length = |e: &(usize, usize)| icem_curves::distance(nodes[&e.0].p, nodes[&e.1].p);
+        let short = (length(edge) / length(from).max(1e-300)).min(1.0);
+        let size = |h: f64| if h < 1e9 { h * short } else { h };
+        let law = Ratio {
+            sp: source.sp.map(size),
+            r: source.r,
+            unknown: [0.0; 2],
+            max: size(source.max),
+        };
+        taken_over += 1;
+        ratios.insert(*edge, law);
+    }
     let mut edges: BTreeMap<(usize, usize), EdgeFile> = BTreeMap::new();
-    let (mut lowered, mut with_unknown) = (0usize, 0usize);
+    let (mut lowered, mut with_unknown, mut too_long) = (0usize, 0usize, 0usize);
     for b in &blocks {
         for (p, q) in EDGES {
             let (a, z) = (b.corners[p], b.corners[q]);
@@ -660,7 +844,12 @@ pub fn import(
                 let (first, first_ratio) = end(0);
                 let (last, last_ratio) = end(1);
                 let largest = (ratio.max > 0.0 && ratio.max < 1e9).then_some(ratio.max * scale);
-                if first.is_some() || last.is_some() || largest.is_some() {
+                let ends = first.unwrap_or(0.0) + last.unwrap_or(0.0);
+                let chord = icem_curves::distance(nodes[&from].p, nodes[&to].p) * scale;
+                if ends >= chord {
+                    // cells longer than the edge: even ones
+                    too_long += 1;
+                } else if first.is_some() || last.is_some() || largest.is_some() {
                     distribution = Some(DistributionFile::Growth {
                         first,
                         first_ratio,
@@ -671,14 +860,12 @@ pub fn import(
                 }
             }
             let mut curve = CurveFile::Line;
-            if let Some(poly) = edge_curve.get(&key).and_then(|c| composite_poly.get(c)) {
-                let (pa, pz) = (nodes[&from].p, nodes[&to].p);
-                if let Some(mid) = icem_curves::piece(poly, pa, pz, 7) {
-                    curve = CurveFile::Spline {
-                        through: mid.iter().map(|p| p.map(|x| x * scale)).collect(),
-                    };
-                    curved += 1;
+            if let Some(mid) = through.get(&key) {
+                let mut through: Vec<[f64; 3]> = mid.iter().map(|p| p.map(|x| x * scale)).collect();
+                if from > to {
+                    through.reverse();
                 }
+                curve = CurveFile::Spline { through };
             }
             if distribution.is_none() && matches!(curve, CurveFile::Line) {
                 continue;
@@ -702,17 +889,9 @@ pub fn import(
         .collect();
 
     // boundary faces and their families
-    const FACES: [[usize; 4]; 6] = [
-        [0, 3, 2, 1],
-        [4, 5, 6, 7],
-        [0, 1, 5, 4],
-        [2, 3, 7, 6],
-        [0, 4, 7, 3],
-        [1, 2, 6, 5],
-    ];
     let mut seen: HashMap<[usize; 4], (usize, [usize; 4])> = HashMap::new();
     for b in &blocks {
-        for f in FACES {
+        for f in BLOCK_FACES {
             let face = f.map(|k| b.corners[k]);
             let mut key = face;
             key.sort_unstable();
@@ -746,9 +925,20 @@ pub fn import(
         .map(|(f, _)| (*f).clone());
     let mut patches: BTreeMap<String, Vec<[usize; 4]>> = BTreeMap::new();
     let (mut from_surfaces, mut from_edges, mut guessed) = (0usize, 0usize, 0usize);
+    let (mut from_file, mut from_nearest) = (0usize, 0usize);
     let mut faces: Vec<&(usize, [usize; 4])> = seen.values().filter(|(n, _)| *n == 1).collect();
     faces.sort_by_key(|(_, f)| *f);
     for (_, face) in faces {
+        let mut key = *face;
+        key.sort_unstable();
+        if let Some(family) = face_family.get(&key) {
+            from_file += 1;
+            patches
+                .entry(family.clone())
+                .or_default()
+                .push(face.map(|n| index[&n]));
+            continue;
+        }
         let mut votes: BTreeMap<String, usize> = BTreeMap::new();
         for n in face {
             let node = &nodes[n];
@@ -761,7 +951,21 @@ pub fn import(
             }
         }
         let decided = if votes.is_empty() {
-            // no corner on a surface: the families of its curves and points
+            // no corner on a surface: the surface its middle lies on, else the
+            // families of its curves and points
+            let p = face.map(|n| nodes[&n].p);
+            let middle = [0, 1, 2].map(|k| p.iter().map(|q| q[k]).sum::<f64>() / 4.0);
+            let across = icem_curves::distance(p[0], p[2]).min(icem_curves::distance(p[1], p[3]));
+            if let Some(f) = icem_curves::nearest_surface(&tin_surfaces, middle, 0.25 * across)
+                .and_then(|(_, _, k)| geometry.surfaces.get(&tin_surfaces[k].name))
+            {
+                from_nearest += 1;
+                patches
+                    .entry(f.clone())
+                    .or_default()
+                    .push(face.map(|n| index[&n]));
+                continue;
+            }
             for n in face {
                 let node = &nodes[n];
                 let mut mine: std::collections::BTreeSet<String> = Default::default();
@@ -871,7 +1075,7 @@ pub fn import(
         exact: Vec::new(),
     };
     let mut notes = vec![
-        "block edges are straight lines between their vertices: the geometry of the .tin is not projected onto yet".to_string(),
+        "block edges follow the curves of the .tin they are tied to and the surfaces of their faces; the inside of a wall face is interpolated from its edges, not projected onto the surface".to_string(),
     ];
     if tin.is_none() {
         notes.push("no .tin given: every boundary face is in one patch".into());
@@ -884,7 +1088,7 @@ pub fn import(
     }
     if !live_spline.is_empty() {
         notes.push(format!(
-            "{} edges use the ICEM spline law, whose table is not understood: they have even cells (maintainer's card: growth for now)",
+            "{} edges use the ICEM spline law, whose table is not understood: they take the spacing of an opposite edge, or even cells when none has one",
             live_spline.len()
         ));
     }
@@ -904,6 +1108,13 @@ pub fn import(
              each was placed by smoothing between the vertices of its block that have one (a guess)"
         ));
     }
+    if lent.moved > 0 {
+        notes.push(format!(
+            "{} of the guessed vertices took their place from another copy of their part (blocks that repeat around an axis), because a block at them folded; the farthest moved {:e}",
+            lent.moved,
+            lent.farthest * scale
+        ));
+    }
     let report = json!({
         "format": IMPORT_FORMAT,
         "format_version": "1.0",
@@ -912,8 +1123,16 @@ pub fn import(
         "super_blocks": supers,
         "dead_super_blocks": dead,
         "vertices_placed_by_interpolation": placed,
-        "edges_on_curves": curved,
-        "placed_vertices_on_surfaces": on_surfaces,
+        "edges_on_curves": shaped.on_curves,
+        "edges_on_surfaces": shaped.on_surfaces,
+        "edges_bent_between": shaped.between,
+        "placed_vertices_on_surfaces": on_surface.len(),
+        "folded_blocks": {"before": repaired.folded[0], "after": opened.folded},
+        "placed_vertices_moved": {"count": repaired.moved, "farthest": repaired.farthest * scale},
+        "blocks_repaired_from_copies": {"before": lent.folded[0], "after": lent.folded[1], "vertices_moved": lent.moved, "farthest": lent.farthest * scale, "edges": lent.edges},
+        "straightened_edges": {"count": opened.straightened, "farthest": opened.off_shape * scale},
+        "edges_with_the_spacing_of_an_opposite_edge": taken_over,
+        "edges_shorter_than_their_end_cells": too_long,
         "blocks": blocks.len(),
         "domains": domains,
         "cells": cells,
@@ -922,7 +1141,7 @@ pub fn import(
         "edge_rows_with_unknown_numbers": with_unknown,
         "spline_edges": live_spline,
         "patches": file.patches.iter().map(|p| json!({"name": p.name, "role": p.role, "faces": p.faces.len()})).collect::<Vec<_>>(),
-        "face_families": {"from_surfaces": from_surfaces, "from_curves_and_points": from_edges, "fallback": guessed},
+        "face_families": {"from_file": from_file, "from_surfaces": from_surfaces, "from_nearest_surface": from_nearest, "from_curves_and_points": from_edges, "fallback": guessed},
         "notes": notes,
     });
     Ok((file, report))
@@ -959,6 +1178,18 @@ const PLACED: usize = usize::MAX;
 struct Curves<'a> {
     tied: &'a HashMap<(usize, usize), usize>,
     polylines: &'a HashMap<usize, Vec<[f64; 3]>>,
+}
+
+/// The block edges of a superblock of `dims` vertices, by the places of
+/// their ends in its vertex list.
+fn lattice_edges(dims: [usize; 3]) -> Vec<(usize, usize)> {
+    let step = [1, dims[0], dims[0] * dims[1]];
+    let count = dims[0] * dims[1] * dims[2];
+    (0..count)
+        .flat_map(|k| (0..3).map(move |axis| (k, axis)))
+        .filter(|&(k, axis)| k / step[axis] % dims[axis] + 1 < dims[axis])
+        .map(|(k, axis)| (k, k + step[axis]))
+        .collect()
 }
 
 /// Block vertices a superblock lists but `NODES` does not (the vertices of a
@@ -1404,8 +1635,20 @@ define_surface height 1 name srf.wall2 family WALLS tetra_size 10\r
         assert_eq!(report["cells"], 24);
         assert_eq!(file.vertices[1], [1.0, 0.0, 0.0]);
         // edge 1 → 0: the cell 0.05 at node 0, scaled, largest 0.6 scaled
-        // an edge with only a largest cell keeps it; the other has a cell
-        assert_eq!(file.edges.len(), 2);
+        // an edge with only a largest cell keeps it; the other has a cell.
+        // The three edges opposite to each take the same spacing
+        assert_eq!(file.edges.len(), 8);
+        assert_eq!(report["edges_with_the_spacing_of_an_opposite_edge"], 6);
+        for ends in [[3, 2], [5, 4], [7, 6]] {
+            let own = file.edges.iter().find(|e| e.vertices == [1, 0]).unwrap();
+            let e = file
+                .edges
+                .iter()
+                .find(|e| e.vertices == ends || e.vertices == [ends[1], ends[0]]);
+            let law = e.unwrap().distribution.clone();
+            let same = law == own.distribution;
+            assert!(same, "{ends:?}: {law:?}");
+        }
         let e = file.edges.iter().find(|e| e.vertices == [1, 0]).unwrap();
         assert_eq!(
             e.distribution,
@@ -1429,6 +1672,25 @@ define_surface height 1 name srf.wall2 family WALLS tetra_size 10\r
         // family of most surfaces, named in the report
         assert_eq!(report["face_families"]["fallback"], 4);
         assert_eq!(report["face_families"]["from_surfaces"], 2);
+    }
+
+    /// Invariant: a face the file lists with a family gets that family,
+    /// before any guess from surfaces: here the floor, which would go to the
+    /// family of most surfaces, is listed as INLET_A (the first family).
+    #[test]
+    fn a_listed_face_takes_the_family_of_the_file() {
+        let blk = BLK.replace(
+            "DEFAULT_BUNCHING_LAW",
+            "SUPERFACES\r\n{\r\n{ 2 2 1 \r\n 0 1 2 3 }\r\n}\r\nDEFAULT_BUNCHING_LAW",
+        );
+        let (file, report) = import(&blk, Some(TIN), 1.0).unwrap();
+        assert_eq!(report["face_families"]["from_file"], 1);
+        let inlet = file.patches.iter().find(|p| p.name == "INLET_A").unwrap();
+        assert!(inlet.faces.iter().any(|f| {
+            let mut f = *f;
+            f.sort_unstable();
+            f == [0, 1, 2, 3]
+        }));
     }
 
     /// Invariant: a file that is not a blocking, and a block that lists

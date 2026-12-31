@@ -891,14 +891,36 @@ out), the node counts of each block, the edge spacings as `growth` laws
 family on the boundary faces. The result says what it read under
 `import`: blocks, cells, edges with laws, faces whose family was a guess,
 and edges whose bunching rows hold numbers whose meaning is not known.
-What is not taken over yet: the projection of block edges and faces onto
-the geometry (the edges are straight), and ICEM's spline bunching (those
-edges are read as `growth` laws and named in `spline_edges`). The layout
-of the `.blk` file was read from sample files, not from a published
-format; `research/icem-blk-format.md` lists every rule with its evidence.
+Block edges follow the curves of the `.tin` they are tied to and the
+surfaces of their faces; an edge without a spacing of its own, or with
+ICEM's spline law (named in `spline_edges`), takes the one of an opposite
+edge. The layout of the `.blk` file was read from sample files, not from a
+published format; `research/icem-blk-format.md` lists every rule with its
+evidence.
+
+**Guessed vertices.** A blocking with split blocks does not list all of its
+vertices. The import places the missing ones and moves them where a block
+would fold: `folded_blocks` and `placed_vertices_moved` say how many and how
+far. When a part repeats around an axis (the passages of a wheel), a guess
+that went wrong takes its place from the copies where it is right
+(`blocks_repaired_from_copies`). Compare the farthest moves with the size of
+your part, and look at such a place before you trust the flow there.
 
 Then mesh it like any topology (recipe 37), or look at it first with
-`block.check`.
+`block.check`. A large blocking (millions of cells) is meshed in minutes
+without the smoother:
+
+```json
+{ "format": "koflcraft.mesh-settings", "mesher": { "block": { "kind": "tfi" } } }
+```
+
+as `settings.json`, then `kofl mesh draft_tube.json out --settings
+settings.json`. Places where cells fold are repaired on their own, with
+everything else left as it is (`smoothing.unfolded` in the report). The
+cells of strongly bent or flat blocks stay skewed then: read
+`min_scaled_jacobian` of each block in the report. The smoother (the
+default) makes them better, at a few seconds per step for every million
+cells.
 
 <a id="mesh-connect"></a>
 ## 234. Connect ready-made meshes of a machine's parts (a whole turbine)

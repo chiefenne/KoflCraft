@@ -379,7 +379,6 @@ pub fn along(poly: &[P], a: P, z: P, u: f64) -> Option<P> {
 
 /// A `.tin` surface as triangles (its trim is not applied), in file units.
 pub struct Surface {
-    #[allow(dead_code)]
     pub name: String,
     tris: Vec<[P; 3]>,
     lo: P,
@@ -408,6 +407,10 @@ pub fn read_surfaces(tin: &str) -> Vec<Surface> {
         };
         let mut j = i;
         while j < lines.len() && !lines[j].starts_with("define_") {
+            if lines[j].starts_with("unstruct_mesh") {
+                out.extend(read_mesh_surface(&lines[j..], name));
+                break;
+            }
             if lines[j].trim() == "bspline" && numbers(lines.get(j + 1).unwrap_or(&"")).len() == 5 {
                 if let Some(s) = read_bspline_surface(&lines[j + 1..], name) {
                     out.push(s);
@@ -419,6 +422,50 @@ pub fn read_surfaces(tin: &str) -> Vec<Surface> {
         i = j;
     }
     out
+}
+
+/// `unstruct_mesh n_points P n_triangles T`, then the points and the
+/// triangles (three point numbers from 0).
+fn read_mesh_surface(lines: &[&str], name: &str) -> Option<Surface> {
+    let t: Vec<&str> = lines.first()?.split_whitespace().collect();
+    let count = |key: &str| -> Option<usize> {
+        let k = t.iter().position(|w| *w == key)?;
+        t.get(k + 1)?.parse().ok()
+    };
+    let (n, m) = (count("n_points")?, count("n_triangles")?);
+    let points: Vec<P> = lines
+        .get(1..n.checked_add(1)?)?
+        .iter()
+        .map(|l| {
+            let mut v = l.split_whitespace().map(|x| x.parse::<f64>().ok());
+            Some([v.next()??, v.next()??, v.next()??])
+        })
+        .collect::<Option<_>>()?;
+    let tris: Vec<[P; 3]> = lines
+        .get(n + 1..n.checked_add(m)?.checked_add(1)?)?
+        .iter()
+        .map(|l| {
+            let mut v = l
+                .split_whitespace()
+                .map(|x| points.get(x.parse::<usize>().ok()?).copied());
+            Some([v.next()??, v.next()??, v.next()??])
+        })
+        .collect::<Option<_>>()?;
+    Some(Surface::new(name.to_string(), tris))
+}
+
+impl Surface {
+    fn new(name: String, tris: Vec<[P; 3]>) -> Self {
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for p in tris.iter().flatten() {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k]);
+                hi[k] = hi[k].max(p[k]);
+            }
+        }
+        Self { name, tris, lo, hi }
+    }
 }
 
 fn read_bspline_surface(lines: &[&str], name: &str) -> Option<Surface> {
@@ -515,20 +562,7 @@ fn read_bspline_surface(lines: &[&str], name: &str) -> Option<Surface> {
             tris.push([q(a, b), q(a + 1, b + 1), q(a, b + 1)]);
         }
     }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for p in &g {
-        for k in 0..3 {
-            lo[k] = lo[k].min(p[k]);
-            hi[k] = hi[k].max(p[k]);
-        }
-    }
-    Some(Surface {
-        name: name.to_string(),
-        tris,
-        lo,
-        hi,
-    })
+    Some(Surface::new(name.to_string(), tris))
 }
 
 /// The weight of a rational curve at `t` (1 for a plain one).
@@ -583,20 +617,68 @@ fn closest_on_triangle(p: P, [a, b, c]: [P; 3]) -> P {
 
 /// The point of the surfaces nearest to `p` within `reach`, and its distance.
 pub fn nearest_on_surfaces(surfaces: &[Surface], p: P, reach: f64) -> Option<(P, f64)> {
-    let mut best: Option<(P, f64)> = None;
-    for s in surfaces {
+    nearest_surface(surfaces, p, reach).map(|(q, d, _)| (q, d))
+}
+
+/// The same with the number of the surface.
+pub fn nearest_surface(surfaces: &[Surface], p: P, reach: f64) -> Option<(P, f64, usize)> {
+    let mut best: Option<(P, f64, usize)> = None;
+    for (k, s) in surfaces.iter().enumerate() {
         if (0..3).any(|k| p[k] < s.lo[k] - reach || p[k] > s.hi[k] + reach) {
             continue;
         }
         for &t in &s.tris {
+            let within = best.map_or(reach, |(_, d, _)| d);
+            if away(p, &t) > within {
+                continue;
+            }
             let q = closest_on_triangle(p, t);
             let d = dist(p, q);
-            if d <= reach && best.is_none_or(|(_, bd)| d < bd) {
-                best = Some((q, d));
+            if d <= reach && best.is_none_or(|(_, bd, _)| d < bd) {
+                best = Some((q, d, k));
             }
         }
     }
     best
+}
+
+/// Several surfaces as one.
+pub fn joined(surfaces: &[&Surface]) -> Surface {
+    Surface::new(
+        String::new(),
+        surfaces
+            .iter()
+            .flat_map(|s| s.tris.iter().copied())
+            .collect(),
+    )
+}
+
+/// How far `p` is from the box of a triangle along the axis where it is
+/// farthest: never more than its distance from the triangle.
+fn away(p: P, t: &[P; 3]) -> f64 {
+    (0..3)
+        .map(|k| {
+            let lo = t[0][k].min(t[1][k]).min(t[2][k]);
+            let hi = t[0][k].max(t[1][k]).max(t[2][k]);
+            (lo - p[k]).max(p[k] - hi)
+        })
+        .fold(0.0, f64::max)
+}
+
+/// The part of the surfaces within `reach` of `p`, for many searches there.
+pub fn near(surfaces: &[Surface], p: P, reach: f64) -> Surface {
+    let mut tris = Vec::new();
+    for s in surfaces {
+        if (0..3).any(|k| p[k] < s.lo[k] - reach || p[k] > s.hi[k] + reach) {
+            continue;
+        }
+        tris.extend(
+            s.tris
+                .iter()
+                .filter(|t| away(p, t) <= reach && dist(p, closest_on_triangle(p, **t)) <= reach),
+        );
+    }
+    Surface::new(String::new(), tris)
 }
 
 #[cfg(test)]
