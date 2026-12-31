@@ -221,19 +221,47 @@ fn openings(out: &mut String, r: &Value) {
         return;
     }
     let unit = r["units"]["geometry"].as_str().unwrap_or("");
-    let _ = writeln!(out, "\n  Layers at the openings");
+    let _ = writeln!(
+        out,
+        "\n  Layers at the openings{}",
+        if slabs["first_at"] == "polyhedra" {
+            ", from the polyhedra outwards"
+        } else {
+            ""
+        }
+    );
     let name = |v: &Value| v["name"].as_str().unwrap_or("").to_string();
     let wide = (rows.iter().chain(left_out))
         .map(|v| name(v).len())
         .max()
         .unwrap_or(0);
     for s in rows {
+        let of = |key: &str| s[key].as_f64();
+        let first = of("first_height").unwrap_or(0.0);
+        // before settings version 3 the first one lay at the opening
+        let heights = match of("last_height") {
+            Some(last) => format!("{} to {} {unit}", number(first), number(last)),
+            None => format!("the first {} {unit}", number(first)),
+        };
+        // the default height is halved where there is no room for it
+        let thin = of("opening_edge").filter(|&cell| {
+            s["as_asked"] == false && slabs["first_at"] == "polyhedra" && first < 0.75 * cell
+        });
+        let whose = if let Some(cell) = thin {
+            format!(
+                ", thinner than the cells ({} {unit}): no room for more",
+                number(cell)
+            )
+        } else if s["as_asked"] == true {
+            ", as set".to_string()
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "    {:<wide$}  {} layers, the first {} {unit}, together {} {unit}",
+            "    {:<wide$}  {} layers, {heights}, together {} {unit}{whose}",
             name(s),
             s["layers"].as_u64().unwrap_or(0),
-            number(s["first_height"].as_f64().unwrap_or(0.0)),
             number(s["thickness"]["mean"].as_f64().unwrap_or(0.0)),
         );
     }
