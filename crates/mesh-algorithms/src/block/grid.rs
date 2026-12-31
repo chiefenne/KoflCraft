@@ -1230,6 +1230,20 @@ fn coarse_faces(g: &mut Builder) -> Result<(), String> {
     Ok(())
 }
 
+/// The number of the eight corners of the cell at `c` whose three edges do
+/// not span a positive volume.
+fn folded_corners(at: &dyn Fn([usize; 3]) -> Vec3, c: [usize; 3]) -> usize {
+    let p: [Vec3; 8] =
+        std::array::from_fn(|s| at([c[0] + (s & 1), c[1] + (s >> 1 & 1), c[2] + (s >> 2)]));
+    (0..8usize)
+        .filter(|&s| {
+            let e: [Vec3; 3] = std::array::from_fn(|d| (p[s | 1 << d]) - (p[s & !(1 << d)]));
+            let det = e[0].cross(e[1]).dot(e[2]);
+            det.is_nan() || det <= 0.0
+        })
+        .count()
+}
+
 /// The interior nodes of a block by 3D transfinite interpolation of its
 /// six faces; then, where the block's edges along an axis carry a law with
 /// a spacing, the nodes of each grid line along that axis slide along it
@@ -1283,20 +1297,12 @@ fn fill_interior(
     let with_law: Vec<usize> = (0..3)
         .filter(|&a| any_law(&sides[a], ends.boundary[a]))
         .collect();
-    // a block whose lines are corrected is interpolated from its faces as
-    // they were before their own lines were (as the whole block would be,
-    // were it split), else from its faces as they are
-    let face = |points: &Vec<Vec3>, i: usize, j: usize, k: usize| {
-        let id = local[idx(i, j, k)];
-        match unmapped.get(&id) {
-            Some(&p) if !with_law.is_empty() => p,
-            _ => points[id],
-        }
-    };
     let [ni, nj, nk] = n;
     let cell = |i: usize, j: usize, k: usize| (i - 1) + (ni - 1) * ((j - 1) + (nj - 1) * (k - 1));
     let inner = (ni.saturating_sub(1)) * (nj.saturating_sub(1)) * (nk.saturating_sub(1));
-    let mut grid = vec![Vec3::ZERO; inner];
+    if inner == 0 {
+        return;
+    }
     let mut uvw = vec![[0.0; 3]; inner];
     for k in 1..nk {
         for j in 1..nj {
@@ -1312,47 +1318,67 @@ fn fill_interior(
                     v = blend(&s[1], j, w, u);
                     w = blend(&s[2], k, u, v);
                 }
-                let xp = |a, b, c| face(points, a, b, c);
-                let faces = xp(0, j, k) * (1.0 - u)
-                    + xp(ni, j, k) * u
-                    + xp(i, 0, k) * (1.0 - v)
-                    + xp(i, nj, k) * v
-                    + xp(i, j, 0) * (1.0 - w)
-                    + xp(i, j, nk) * w;
-                let edges = xp(0, 0, k) * ((1.0 - u) * (1.0 - v))
-                    + xp(0, nj, k) * ((1.0 - u) * v)
-                    + xp(ni, 0, k) * (u * (1.0 - v))
-                    + xp(ni, nj, k) * (u * v)
-                    + xp(0, j, 0) * ((1.0 - u) * (1.0 - w))
-                    + xp(0, j, nk) * ((1.0 - u) * w)
-                    + xp(ni, j, 0) * (u * (1.0 - w))
-                    + xp(ni, j, nk) * (u * w)
-                    + xp(i, 0, 0) * ((1.0 - v) * (1.0 - w))
-                    + xp(i, 0, nk) * ((1.0 - v) * w)
-                    + xp(i, nj, 0) * (v * (1.0 - w))
-                    + xp(i, nj, nk) * (v * w);
-                let mut corners = Vec3::ZERO;
-                for (ci, cj, ck) in [
-                    (0, 0, 0),
-                    (1, 0, 0),
-                    (0, 1, 0),
-                    (1, 1, 0),
-                    (0, 0, 1),
-                    (1, 0, 1),
-                    (0, 1, 1),
-                    (1, 1, 1),
-                ] {
-                    let wgt = (if ci == 1 { u } else { 1.0 - u })
-                        * (if cj == 1 { v } else { 1.0 - v })
-                        * (if ck == 1 { w } else { 1.0 - w });
-                    corners = corners + xp(ci * ni, cj * nj, ck * nk) * wgt;
-                }
-                grid[cell(i, j, k)] = faces - edges + corners;
                 uvw[cell(i, j, k)] = [u, v, w];
             }
         }
     }
-    if inner > 0 {
+    // the interpolation from the six faces, as they are or (`before`) as
+    // they were before their own lines were corrected
+    let interpolated = |before: bool| -> Vec<Vec3> {
+        let xp = |i: usize, j: usize, k: usize| {
+            let id = local[idx(i, j, k)];
+            match unmapped.get(&id) {
+                Some(&p) if before => p,
+                _ => points[id],
+            }
+        };
+        let mut grid = vec![Vec3::ZERO; inner];
+        for k in 1..nk {
+            for j in 1..nj {
+                for i in 1..ni {
+                    let [u, v, w] = uvw[cell(i, j, k)];
+                    let faces = xp(0, j, k) * (1.0 - u)
+                        + xp(ni, j, k) * u
+                        + xp(i, 0, k) * (1.0 - v)
+                        + xp(i, nj, k) * v
+                        + xp(i, j, 0) * (1.0 - w)
+                        + xp(i, j, nk) * w;
+                    let edges = xp(0, 0, k) * ((1.0 - u) * (1.0 - v))
+                        + xp(0, nj, k) * ((1.0 - u) * v)
+                        + xp(ni, 0, k) * (u * (1.0 - v))
+                        + xp(ni, nj, k) * (u * v)
+                        + xp(0, j, 0) * ((1.0 - u) * (1.0 - w))
+                        + xp(0, j, nk) * ((1.0 - u) * w)
+                        + xp(ni, j, 0) * (u * (1.0 - w))
+                        + xp(ni, j, nk) * (u * w)
+                        + xp(i, 0, 0) * ((1.0 - v) * (1.0 - w))
+                        + xp(i, 0, nk) * ((1.0 - v) * w)
+                        + xp(i, nj, 0) * (v * (1.0 - w))
+                        + xp(i, nj, nk) * (v * w);
+                    let mut corners = Vec3::ZERO;
+                    for (ci, cj, ck) in [
+                        (0, 0, 0),
+                        (1, 0, 0),
+                        (0, 1, 0),
+                        (1, 1, 0),
+                        (0, 0, 1),
+                        (1, 0, 1),
+                        (0, 1, 1),
+                        (1, 1, 1),
+                    ] {
+                        let wgt = (if ci == 1 { u } else { 1.0 - u })
+                            * (if cj == 1 { v } else { 1.0 - v })
+                            * (if ck == 1 { w } else { 1.0 - w });
+                        corners = corners + xp(ci * ni, cj * nj, ck * nk) * wgt;
+                    }
+                    grid[cell(i, j, k)] = faces - edges + corners;
+                }
+            }
+        }
+        grid
+    };
+    // the grid lines slid along themselves to the end cells of the edges
+    let corrected = |mut grid: Vec<Vec3>| -> Vec<Vec3> {
         let sweeps = if with_law.len() > 1 { 2 } else { 1 };
         for _ in 0..sweeps {
             for &axis in &with_law {
@@ -1394,7 +1420,52 @@ fn fill_interior(
                 }
             }
         }
-    }
+        grid
+    };
+    let folded = |grid: &[Vec3]| -> usize {
+        let at = |q: [usize; 3]| {
+            if (0..3).all(|d| q[d] > 0 && q[d] < n[d]) {
+                grid[cell(q[0], q[1], q[2])]
+            } else {
+                points[local[idx(q[0], q[1], q[2])]]
+            }
+        };
+        let mut count = 0;
+        for k in 0..nk {
+            for j in 0..nj {
+                for i in 0..ni {
+                    count += folded_corners(&at, [i, j, k]);
+                }
+            }
+        }
+        count
+    };
+    // A block whose lines are corrected is interpolated from its faces as
+    // they were before their own lines were (as the whole block would be,
+    // were it split). In a strongly bent or skewed block the two do not
+    // fit: a line then starts at a node of a face that has slid away from
+    // the line, and the cells between fold. Such a block takes the fill
+    // with the fewest folded corners: this one, the lines corrected from
+    // the faces as they are, or the plain interpolation from them (the
+    // cells at the walls then lie between those of the faces around).
+    let grid = if with_law.is_empty() {
+        interpolated(false)
+    } else {
+        let mut best = corrected(interpolated(true));
+        let mut fewest = folded(&best);
+        for slid in [true, false] {
+            if fewest == 0 {
+                break;
+            }
+            let plain = interpolated(false);
+            let other = if slid { corrected(plain) } else { plain };
+            let count = folded(&other);
+            if count < fewest {
+                (best, fewest) = (other, count);
+            }
+        }
+        best
+    };
     for k in 1..nk {
         for j in 1..nj {
             for i in 1..ni {
