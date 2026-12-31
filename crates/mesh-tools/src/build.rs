@@ -91,6 +91,10 @@ pub struct BuildInput {
     /// (PL-17). Of a 2D part only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cells: Option<mesh_engine::mesh2d::settings::Cells>,
+    /// Replace the output directory of an earlier build, once this one is
+    /// done. Command line only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
 }
 
 /// What a build runs on.
@@ -923,7 +927,7 @@ pub(crate) fn write_into(
     let (bundle, name) = ctx.target(&path)?;
     bundle
         .write_new(&name, bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(&path))?;
+        .map_err(|e| Diagnostic::io(e).with_path(&path))?;
     Ok(json!({ "path": path, "blake3": mesh_engine::file_digest(bytes) }))
 }
 
@@ -1020,6 +1024,16 @@ fn crossed(e: Diagnostic, p: &Prepared, geometry: &str) -> Diagnostic {
 
 pub(crate) fn build(input: Value, ctx: &Context) -> Run {
     let i: BuildInput = decode(input)?;
+    // looked at first: a mesh takes minutes, and an output that is there
+    // already would refuse it at the end
+    match crate::output::plan(&i, ctx)? {
+        None => build_into(i, ctx),
+        Some(replace) => replace.run(i, ctx, build_into),
+    }
+}
+
+/// The build into a directory that is not there yet.
+fn build_into(i: BuildInput, ctx: &Context) -> Run {
     // a 2D part: a section file, or a part that is one thin section
     if let Some(p) = crate::section::prepare(&i, ctx)? {
         return crate::section::run(&i, p, ctx);
@@ -1037,7 +1051,7 @@ pub(crate) fn build(input: Value, ctx: &Context) -> Run {
         Some(opts) if only_plan => {
             let (mesher, plan) = plan_only(&p, opts, &i.geometry)?;
             dir.bundle(&name)
-                .map_err(|e| Diagnostic::new("io_error", e).with_path(&i.output))?
+                .map_err(|e| Diagnostic::io(e).with_path(&i.output))?
                 .finish();
             Built {
                 report: Value::Null,

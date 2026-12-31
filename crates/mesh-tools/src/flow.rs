@@ -165,7 +165,7 @@ pub(crate) fn propose(input: Value, ctx: &Context) -> Run {
     let (text, report) = flow_space::propose_file(&name, &step, &parts, i.resolution, i.solids)?;
     let (dir, entry) = ctx.target(&i.output)?;
     dir.write_new(&entry, text.as_bytes())
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(&i.output))?;
+        .map_err(|e| Diagnostic::io(e).with_path(&i.output))?;
     let mut r = result("propose", report);
     r["output"] = json!(i.output);
     r["files"] = json!([{

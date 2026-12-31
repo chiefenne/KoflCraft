@@ -5,17 +5,22 @@
 //!
 //! The classic commands (`generate`, `export`, …) print the tool's result
 //! as before, and on failure an error object on standard error. `kofl call`
-//! prints the whole result envelope (`koflcraft.tool-result`).
+//! prints the whole result envelope (`koflcraft.tool-result`). In a
+//! terminal both are short text instead ([`text`]); `--json` and `--text`
+//! choose, wherever the output goes.
+
+mod text;
 
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io::{self, IsTerminal, Read, Write};
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::OnceLock;
 
 use mesh_tools::{Context, Diagnostic, Envelope, Journal, call_journaled};
 use serde_json::{Value, json};
 
-const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
+const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND [--json|--text]
   kofl commands [--markdown]
   kofl call TOOL_ID [--input FILE|-]
   kofl run --script JOURNAL [--keep-going]
@@ -27,6 +32,7 @@ const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND
             [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
             [--min-size X] [--max-size X] [--units mm|cm|m|in] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
             [--resolution coarse|normal|fine] [--space NAME] [--plan] [--confirm]
+            [--overwrite]
   kofl section propose PART.step|.stl NEW_FILE.section.json [--units mm|cm|m|in]
   kofl section set FILE.section.json NEW_FILE.section.json [--rename OLD=NEW]... [--role NAME=ROLE]...
             [--moving NAME]... [--fixed NAME]... [--join NEW=A,B,...]... [--split NAME]... [--pick NAME=X,Y]...
@@ -144,6 +150,9 @@ between z = 0 and z = 30 (axes x, y, z and r), `--cell` the same for the
 cells along that axis; `porous.grade` takes every other curve.
 Boundary patches are defined with the `patch.*` tools through
 `kofl call` (see docs/m2-stl.md); `--patches` meshes with their map.
+In a terminal a command prints a short text; the numbers are in the files
+it writes. `--json` prints the whole result as JSON, which a pipe or a
+file gets anyway; `--text` gives them the text too.
 `--journal FILE` (or `KOFL_JOURNAL`) appends every tool call to a
 journal that `kofl run --script` replays. `mesh-cli` accepts the same
 commands.";
@@ -158,8 +167,32 @@ enum Request {
     Text(String),
 }
 
+/// `--json` (`Some(false)`: `--text`), or what the output goes to.
+static JSON: OnceLock<Option<bool>> = OnceLock::new();
+
+/// Whether to print text rather than JSON to an output.
+fn as_text(terminal: bool) -> bool {
+    match JSON.get().copied().flatten() {
+        Some(json) => !json,
+        None => terminal,
+    }
+}
+
 pub fn main(program: &str) -> ExitCode {
     let mut args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    let mut json_flag = None;
+    args.retain(|a| match a.to_str() {
+        Some("--json") => {
+            json_flag = Some(true);
+            false
+        }
+        Some("--text") => {
+            json_flag = Some(false);
+            false
+        }
+        _ => true,
+    });
+    let _ = JSON.set(json_flag);
     let mut journal_flag = None;
     if args.len() >= 2 && args[0] == "--journal" {
         journal_flag = Some(std::path::PathBuf::from(args.remove(1)));
@@ -207,8 +240,15 @@ pub fn main(program: &str) -> ExitCode {
         }
         Ok(Request::Call(id, input)) => {
             let envelope = call_journaled(&id, input, &ctx, journal);
+            if as_text(io::stdout().is_terminal()) {
+                // a failed check comes with its report
+                if !envelope.ok() && !envelope.result.is_null() {
+                    println!("{}\n", text::result(&envelope));
+                }
+                return classic(envelope);
+            }
             if let Err(e) = print_json(&envelope) {
-                return fail(&Diagnostic::new("io_error", e));
+                return fail(&Diagnostic::io(e));
             }
             if envelope.ok() {
                 ExitCode::SUCCESS
@@ -227,9 +267,13 @@ fn classic(envelope: Envelope) -> ExitCode {
     for d in &envelope.diagnostics {
         eprintln!("warning: {d}");
     }
+    if as_text(io::stdout().is_terminal()) {
+        println!("{}", text::result(&envelope));
+        return ExitCode::SUCCESS;
+    }
     match print_json(&envelope.result) {
         Ok(()) => ExitCode::SUCCESS,
-        Err(e) => fail(&Diagnostic::new("io_error", e)),
+        Err(e) => fail(&Diagnostic::io(e)),
     }
 }
 
@@ -242,9 +286,16 @@ fn print_json(value: &impl serde::Serialize) -> io::Result<()> {
 /// The classic error object: `code` is the snake-case name scripts read,
 /// `diagnostic` the registered code (AG-18).
 fn fail(d: &Diagnostic) -> ExitCode {
+    if as_text(io::stderr().is_terminal()) {
+        eprintln!("{}", text::error(d));
+        return ExitCode::FAILURE;
+    }
     let mut error = json!({ "code": d.name, "diagnostic": d.code, "message": d.message });
     if let Some(path) = &d.path {
         error["path"] = json!(path);
+    }
+    if let Some(fix) = d.fix {
+        error["fix"] = json!(fix);
     }
     eprintln!("{}", json!({ "schema_version": 1, "error": error }));
     ExitCode::FAILURE
@@ -261,8 +312,7 @@ fn text(arg: &OsString) -> Result<&str, Diagnostic> {
 
 fn read_json(path: &OsString) -> Result<Value, Diagnostic> {
     let p = Path::new(path);
-    let bytes =
-        std::fs::read(p).map_err(|e| Diagnostic::new("io_error", e).with_path(p.display()))?;
+    let bytes = std::fs::read(p).map_err(|e| Diagnostic::io(e).with_path(p.display()))?;
     serde_json::from_slice(&bytes)
         .map_err(|e| Diagnostic::new("invalid_json", e).with_path(p.display()))
 }
@@ -274,6 +324,9 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
     };
     let rest = &args[1..];
     let request = match (command, rest) {
+        ("commands", []) if as_text(io::stdout().is_terminal()) => {
+            Request::Text(format!("{}\n", text::commands(&mesh_tools::catalogue())))
+        }
         ("commands", []) => Request::Text(format!(
             "{}\n",
             serde_json::to_string_pretty(&mesh_tools::catalogue()).unwrap_or_default()
@@ -287,7 +340,7 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
                 let mut s = String::new();
                 io::stdin()
                     .read_to_string(&mut s)
-                    .map_err(|e| Diagnostic::new("io_error", e))?;
+                    .map_err(Diagnostic::io)?;
                 serde_json::from_str(&s).map_err(|e| Diagnostic::new("invalid_json", e))?
             } else {
                 read_json(file)?
@@ -866,6 +919,7 @@ fn mesh_input(
             ("--gmsh", _) => ("gmsh", json!(true), tail),
             ("--plan", _) => ("plan", json!(true), tail),
             ("--confirm", _) => ("confirm", json!(true), tail),
+            ("--overwrite", _) => ("overwrite", json!(true), tail),
             (_, [value, tail @ ..]) => {
                 let value = text(value)?;
                 let number = || {

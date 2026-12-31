@@ -38,7 +38,7 @@ pub(crate) fn write_settings(
     bytes.push(b'\n');
     let (dir, name) = ctx.target(output)?;
     dir.write_new(&name, &bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(output))?;
+        .map_err(|e| Diagnostic::io(e).with_path(output))?;
     Ok(json!([{ "path": output, "blake3": mesh_engine::file_digest(&bytes) }]))
 }
 
@@ -130,6 +130,7 @@ pub(crate) fn list(input: Value, ctx: &Context) -> Run {
         resolution: None,
         dimension: None,
         cells: None,
+        overwrite: None,
     };
     let p = prepare(&build, ctx)?;
     Ok(p.resolved.partition.shell_listing(Some(&p.stl))?)

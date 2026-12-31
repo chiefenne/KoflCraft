@@ -83,7 +83,7 @@ fn write(
     bytes.push(b'\n');
     let (dir, name) = ctx.target(output)?;
     dir.write_new(&name, &bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(output))?;
+        .map_err(|e| Diagnostic::io(e).with_path(output))?;
     Ok(json!({
         "format": PATCH_RESULT_FORMAT,
         "format_version": crate::FORMAT_VERSION,
@@ -611,7 +611,7 @@ pub(crate) fn bc_skeleton(input: Value, ctx: &Context) -> Run {
     let bytes = k.text.as_bytes();
     let (dir, name) = ctx.target(&i.output)?;
     dir.write_new(&name, bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(&i.output))?;
+        .map_err(|e| Diagnostic::io(e).with_path(&i.output))?;
     let mut result = json!(k);
     result["format_version"] = json!(crate::FORMAT_VERSION);
     result["output"] = json!(i.output);

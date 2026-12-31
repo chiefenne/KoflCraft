@@ -302,8 +302,8 @@ pub const CODES: &[Code] = &[
         "IO003",
         "io_error",
         Error,
-        "A file could not be read or written (missing, exists already, permission).",
-        Some("Outputs must be new; pick a name that does not exist."),
+        "A file could not be read or written (missing, exists already, permission, too large).",
+        Some("Check the path, the permissions and the free space."),
     ),
     code(
         "IO004",
@@ -311,6 +311,13 @@ pub const CODES: &[Code] = &[
         Error,
         "A result could not be serialized.",
         None,
+    ),
+    code(
+        "IO005",
+        "output_exists",
+        Error,
+        "The output is there already. It was looked for before the work began, so nothing was computed and nothing was changed.",
+        Some("Choose another name, or delete the old one."),
     ),
     code(
         "MOT001",
@@ -387,6 +394,37 @@ impl Diagnostic {
             path: None,
             report: None,
         }
+    }
+
+    /// A refusal of the file system in plain words, with the way out for
+    /// the common ones.
+    pub fn io(error: std::io::Error) -> Self {
+        use std::io::ErrorKind;
+        let (message, fix) = match error.kind() {
+            ErrorKind::AlreadyExists => (
+                "a file or folder of this name exists already",
+                "KoflCraft never writes over it: choose another name, or delete the old one.",
+            ),
+            ErrorKind::NotFound => (
+                "there is no such file or folder",
+                "Check the path. The folder an output goes into must exist.",
+            ),
+            ErrorKind::PermissionDenied => (
+                "access is not permitted",
+                "Check who may read and write there.",
+            ),
+            _ => return Self::new("io_error", error),
+        };
+        Self {
+            fix: Some(fix),
+            ..Self::new("io_error", message)
+        }
+    }
+
+    /// A way out that fits this case better than the one of the code.
+    pub fn with_fix(mut self, fix: &'static str) -> Self {
+        self.fix = Some(fix);
+        self
     }
 
     pub fn with_path(mut self, path: impl std::fmt::Display) -> Self {

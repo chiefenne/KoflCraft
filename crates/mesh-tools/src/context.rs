@@ -67,8 +67,8 @@ fn invalid(path: &Path, message: &str) -> Diagnostic {
     Diagnostic::new("invalid_path", message).with_path(path.display())
 }
 
-fn io(path: &Path, error: impl std::fmt::Display) -> Diagnostic {
-    Diagnostic::new("io_error", error).with_path(path.display())
+fn io(path: &Path, error: std::io::Error) -> Diagnostic {
+    Diagnostic::io(error).with_path(path.display())
 }
 
 fn canonical_roots(roots: &[PathBuf]) -> Result<Vec<PathBuf>, Diagnostic> {

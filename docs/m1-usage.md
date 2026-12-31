@@ -53,7 +53,7 @@ Build evidence records the algorithm revision, engine version, OS and architectu
 | `report` | `mesh.report` (`mesh_report`) | Build evidence, validation result, fixture and seed, and indexed arrays of cell and face metrics |
 | `export` | `mesh.export` (`export_mesh`) | Output name, format and the SHA-256 of every written file |
 
-The CLI writes successful JSON to stdout and versioned error objects to stderr with a nonzero exit status. The error object has `code` and `message` fields. Input parsing and file errors can also include a path. Engine codes include `unsupported_schema`, `invalid_domain`, `invalid_sites`, `generation_failed`, `invalid_connectivity`, `digest_mismatch`, `validation_failed`, `unsupported_format`, `export_failed`, `io_error`, and `serialization_failed`.
+The CLI writes successful JSON to stdout and versioned error objects to stderr with a nonzero exit status (in a terminal short text instead, unless `--json` is given). The error object has `code` and `message` fields and, where there is one, the way out in `fix`. Input parsing and file errors can also include a path. Engine codes include `unsupported_schema`, `invalid_domain`, `invalid_sites`, `generation_failed`, `invalid_connectivity`, `digest_mismatch`, `validation_failed`, `unsupported_format`, `export_failed`, `io_error`, and `serialization_failed`.
 
 ## MCP
 

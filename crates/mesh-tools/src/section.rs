@@ -801,7 +801,7 @@ pub(crate) fn picture_path(output: &str) -> String {
 fn write_new(ctx: &Context, path: &str, bytes: &[u8]) -> Result<Value, Diagnostic> {
     let (dir, name) = ctx.target(path)?;
     dir.write_new(&name, bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(path))?;
+        .map_err(|e| Diagnostic::io(e).with_path(path))?;
     Ok(json!({ "path": path, "blake3": mesh_engine::file_digest(bytes) }))
 }
 

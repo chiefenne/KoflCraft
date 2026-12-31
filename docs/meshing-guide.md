@@ -85,6 +85,11 @@ Every run writes `foehncraft.vtkhdf` (the solver mesh), `report.json`,
 written out: edit it and run again with `--settings`). `--paraview` and
 `--gmsh` add viewer files. A mesh that fails validation is never written.
 
+The output folder must be new; `--overwrite` replaces the mesh of an
+earlier run once the new one is finished. The terminal shows a short
+summary, `--json` prints the whole result
+([in the terminal](mesh.md)).
+
 ## Which mesher for my geometry?
 
 | Your geometry | Start with | Why |

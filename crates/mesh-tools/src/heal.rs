@@ -152,7 +152,7 @@ pub(crate) fn repair(input: Value, ctx: &Context) -> Run {
         mesh_engine::features::to_bytes(&broken.file()?)?
     };
     dir.write_new(&name, &bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(&i.output))?;
+        .map_err(|e| Diagnostic::io(e).with_path(&i.output))?;
     // judged on the file as anyone will read it, not on what is in memory
     let after = heal::open(&bytes, None)?.check(&sizes)?;
     let takes = ready(&bytes);

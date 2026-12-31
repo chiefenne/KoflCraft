@@ -36,6 +36,25 @@ The output directory holds what a solver needs:
 stay hexahedra, polyhedra are written as pyramids and tetrahedra from their
 centroid). MurmelCraft opens `foehncraft.vtkhdf` directly.
 
+**In the terminal** you read a short summary: the cells, the checks, the
+patches, the layers at the openings and what to do next. The numbers are in
+`report.json`. `--json` prints the whole result as JSON instead; a program
+or a file that takes the output (`kofl … > result.json`) gets JSON anyway,
+and `--text` gives it the summary. An error says what is wrong, where, and
+what to do; in JSON these are `message`, `path` and `fix`.
+
+**The output folder must be new.** `kofl mesh` looks at it first and stops
+at once when it exists. `--overwrite` replaces the mesh in it:
+
+```sh
+kofl mesh pipe.stl mesh --settings mesh/settings.json --overwrite
+```
+
+The old mesh stays until the new one is finished, so a build that fails or
+is stopped leaves it as it was. A folder that `kofl mesh` did not make, or
+that holds other files as well (the results of a solver, notes), is never
+replaced; the message names them. An assistant over MCP cannot overwrite.
+
 **To change a mesh, edit its `settings.json` and run again with
 `--settings`.** The file of the last run builds the same mesh again, so a
 change is always one edit away from a mesh you know.

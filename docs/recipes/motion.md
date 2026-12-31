@@ -137,8 +137,8 @@ kofl motion transfer OLD/foehncraft.vtkhdf NEW/foehncraft.vtkhdf handover --back
 ```
 
 The first line prints the rows to compute and writes nothing. The folder
-above the output must exist (`mkdir -p` it; `kofl` answers `IO003` "No
-such file or directory" otherwise). `handover/` holds `transfer.h5` (old to new), with `--back` also
+above the output must exist (`mkdir -p` it; `kofl` answers `IO003` "there
+is no such file or folder" otherwise). `handover/` holds `transfer.h5` (old to new), with `--back` also
 `transfer_back.h5` (new to old), and the report `transfer.json`. What to
 look at in the report:
 

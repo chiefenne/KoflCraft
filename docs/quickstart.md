@@ -86,7 +86,7 @@ kofl mesh t_junction.stl mesh_coarse --patches patches_ready.json --settings mes
 
 Both give the same cells. (The numbers on this page are from the day it was
 written; another version of KoflCraft makes a few percent more or fewer.)
-KoflCraft prints a report in JSON and writes the
+KoflCraft prints a short summary and writes the
 folder `mesh_coarse`:
 
 | File | What it is |
@@ -96,8 +96,9 @@ folder `mesh_coarse`:
 | `report.json` | sizes, layers, and how well the mesh fits the STL |
 | `settings.json` | your settings with every other choice written out |
 
-The folder must not exist before. To make the mesh again, delete it or choose
-another name.
+If the folder exists already, KoflCraft says so at once and does nothing. To
+make the mesh again, choose another name, or add `--overwrite` to replace the
+old mesh.
 
 ## 3. Is the mesh good?
 
@@ -224,7 +225,7 @@ which values it changed. The wall layers must be the same as before.
 | `MESH006` … patch area differs | The wanted accuracy does not fit the size of the triangles of the STL. Use a larger `tolerance`. |
 | `PATCH001` … has no role | Give it one in MurmelCraft and save again, or use `patches_ready.json`. |
 | Your own patch names are not in the mesh | A file `t_junction.patches.json` or `patches.json` beside the geometry is used first. Move it away. |
-| `IO003` … File exists | KoflCraft never writes over a mesh. Delete the folder or choose another name. |
+| `IO005` The output folder … exists already | Choose another name, or add `--overwrite` to replace the old mesh. KoflCraft 1.1 and older say `IO003` … File exists, and only after the whole mesh is computed: delete the folder first. |
 | Not enough memory, or it takes very long | The cells are too small. Halving `size` gives up to eight times the cells. Ask `kofl --check mesh …` first. |
 | `IN002` … unknown field `units` | Your KoflCraft is older than 1.1.0. Update it (with Kraxn, or `git pull` and `cargo install --locked --path crates/mesh-cli`) and check with `kofl info`. Do not delete the line: the mesh would be 1 000 times too large for the case. |
 | The mesh is 1000 times too small or too large | The unit is wrong. These settings files say `"units": "mm"`, so the mesh is in metres and the case file needs no `scale`. A `t_junction.toml` with `scale = 0.001` is an older copy: download the input files again. See [units](mesh.md#units). |
