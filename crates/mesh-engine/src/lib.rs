@@ -16,6 +16,7 @@ pub mod handoff;
 pub mod heal;
 pub mod icem;
 mod icem_curves;
+mod icem_repair;
 mod join;
 pub mod mesh2d;
 pub mod motion;

@@ -718,6 +718,13 @@ pub fn grid_with_tfi(
             }
         }
     }
+    let unfolded =
+        if matches!(algorithm, VolumeAlgorithm::Tfi) && algo::variational::has_folds(&grid) {
+            let options = smoother_options(file, &grid, &paired, true)?;
+            unfold(&mut grid, &options)?
+        } else {
+            None
+        };
     let s = smooth(&mut grid, &options)
         .map_err(|e| EngineError::new(ErrorCode::GenerationFailed, e))?;
     if options.max_iterations > 0 && !s.converged {
@@ -744,6 +751,9 @@ pub fn grid_with_tfi(
         "contour_nodes": s.contour_nodes,
         "contour_slide_max": s.contour_slide_max,
     });
+    if let Some(u) = unfolded {
+        report["unfolded"] = u;
+    }
     close_pairs(file, &mut grid, &paired, &mut report);
     Ok((grid, report, tfi))
 }
@@ -935,38 +945,11 @@ fn variational_grid(
             "wall_orthogonality needs a patch with the role wall or a solid zone beside a fluid one; set wall_orthogonality to false or give a patch that role",
         ));
     }
-    let mut options = VariationalOptions {
-        wall_patches: if use_walls { walls.clone() } else { Vec::new() },
-        solid_domains: if use_walls {
-            solids.clone()
-        } else {
-            Vec::new()
-        },
-        sliding_patches: role_patches(file, PatchRole::Symmetry),
-        slide_curved: wall_sliding,
-        fine_faces: if wall_sliding {
-            reference_faces(&file.topology()?, &grid)
-        } else {
-            Vec::new()
-        },
-        revolutions: file.revolutions(&grid),
-        // the two sides of a periodic pair move as one: smoothed apart,
-        // the cells of the second side would be bent when it is set back
-        // onto the first's image
-        twins: paired
-            .iter()
-            .map(|p| Twins {
-                turn: [
-                    Vec3::new(1.0, 0.0, 0.0),
-                    Vec3::new(0.0, 1.0, 0.0),
-                    Vec3::new(0.0, 0.0, 1.0),
-                ]
-                .map(|e| p.pair.motion.turn(e)),
-                nodes: p.twin.iter().map(|(&b, &a)| (a, b)).collect(),
-            })
-            .collect(),
-        ..VariationalOptions::default()
-    };
+    let mut options = smoother_options(file, &grid, paired, wall_sliding)?;
+    if use_walls {
+        options.wall_patches = walls.clone();
+        options.solid_domains = solids.clone();
+    }
     if let Some(l) = volume_weight {
         options.lambda = l;
     }
@@ -978,6 +961,7 @@ fn variational_grid(
         options.max_iterations = n;
     }
     let before = wall_angles(&grid, &walls, &solids, &options.sliding_patches);
+    let unfolded = unfold(&mut grid, &options)?;
     let s = match crate::progress::sink() {
         None => smooth_variational_with(&mut grid, &options, &mut |_| {}),
         Some(show) => {
@@ -1019,7 +1003,7 @@ fn variational_grid(
         ));
     }
     let after = wall_angles(&grid, &walls, &solids, &options.sliding_patches);
-    let report = json!({
+    let mut report = json!({
         "iterations": s.iterations, "outer_steps": s.outer_steps, "converged": s.converged,
         "energy": {"tfi": s.energy_before, "final": s.energy_after},
         "min_corner_det": {"tfi": s.min_det_before, "final": s.min_det_after},
@@ -1039,7 +1023,67 @@ fn variational_grid(
         "threads": s.threads,
         "wall_angle_deg": {"max_tfi": before.0, "max": after.0, "mean_tfi": before.1, "mean": after.1},
     });
+    if let Some(u) = unfolded {
+        report["unfolded"] = u;
+    }
     Ok((grid, report))
+}
+
+/// How the nodes of a grid may move: the options of the variational
+/// smoother that follow from the topology.
+fn smoother_options(
+    file: &TopologyFile,
+    grid: &BlockGrid,
+    paired: &[crate::block_periodic::PairNodes],
+    slide_curved: bool,
+) -> Result<VariationalOptions, EngineError> {
+    Ok(VariationalOptions {
+        sliding_patches: role_patches(file, PatchRole::Symmetry),
+        slide_curved,
+        fine_faces: if slide_curved {
+            reference_faces(&file.topology()?, grid)
+        } else {
+            Vec::new()
+        },
+        revolutions: file.revolutions(grid),
+        // the two sides of a periodic pair move as one: smoothed apart,
+        // the cells of the second side would be bent when it is set back
+        // onto the first's image
+        twins: paired
+            .iter()
+            .map(|p| Twins {
+                turn: [
+                    Vec3::new(1.0, 0.0, 0.0),
+                    Vec3::new(0.0, 1.0, 0.0),
+                    Vec3::new(0.0, 0.0, 1.0),
+                ]
+                .map(|e| p.pair.motion.turn(e)),
+                nodes: p.twin.iter().map(|(&b, &a)| (a, b)).collect(),
+            })
+            .collect(),
+        ..VariationalOptions::default()
+    })
+}
+
+/// Unfold the places of the grid with folded cells
+/// ([`algo::variational::untangle`]) and say what moved; nothing for a grid
+/// without a folded cell.
+fn unfold(
+    grid: &mut BlockGrid,
+    options: &VariationalOptions,
+) -> Result<Option<Value>, EngineError> {
+    if !algo::variational::has_folds(grid) {
+        return Ok(None);
+    }
+    if let Some(show) = crate::progress::sink() {
+        show("progress: repairing the places with folded cells");
+    }
+    let u = algo::variational::untangle(grid, options)
+        .map_err(|e| EngineError::new(ErrorCode::GenerationFailed, e))?;
+    Ok((u.folded_before > 0).then(|| {
+        json!({"folded_cells": {"before": u.folded_before, "after": u.folded_after},
+               "places": u.patches, "moved_nodes": u.moved, "farthest_move": u.farthest})
+    }))
 }
 
 /// Contacts between two fluid zones (MD-08): the topology gives the two

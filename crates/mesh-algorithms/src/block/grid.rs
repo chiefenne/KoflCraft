@@ -1021,6 +1021,57 @@ fn slide(line: &mut [Vec3], target: &[f64]) -> bool {
     true
 }
 
+/// How far the lines of a face may lie off its bend, square to it and as a share of its width
+/// there, before its nodes take the sides at their shares ([`tfi_face`]).
+const CUT: f64 = 0.1;
+
+/// The point of the polyline `p` at the share `t` of its length, `s` the
+/// shares of its points.
+fn at_share(p: &[Vec3], s: &[f64], t: f64) -> Vec3 {
+    let k = s.partition_point(|&x| x < t).clamp(1, p.len() - 1);
+    let h = s[k] - s[k - 1];
+    let w = if h > 0.0 { (t - s[k - 1]) / h } else { 1.0 };
+    p[k - 1] + (p[k] - p[k - 1]) * w
+}
+
+/// The width of a face between two opposite sides at the share `t` of both,
+/// square to the first.
+fn across(p: &[Vec3], sp: &[f64], q: &[Vec3], sq: &[f64], t: f64) -> f64 {
+    let k = sp.partition_point(|&x| x < t).clamp(1, p.len() - 1);
+    let along = p[k] - p[k - 1];
+    let over = at_share(q, sq, t) - at_share(p, sp, t);
+    over.cross(along).length() / along.length().max(f64::MIN_POSITIVE)
+}
+
+/// The folds of a face grid of `m` cells: corners that turn out of
+/// their quad, and neighbouring quads that turn out of each other, by more
+/// than [`super::attach::SHARP_DEG`], where the wall counts as sharp.
+fn folded_quads(grid: &[Vec3], m: [usize; 2]) -> usize {
+    let at = |i: usize, j: usize| grid[i + (m[0] + 1) * j];
+    let quad = |i: usize, j: usize| [at(i, j), at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)];
+    let normal = |q: [Vec3; 4]| {
+        let a = (q[2] - q[0]).cross(q[3] - q[1]);
+        a / a.length().max(f64::MIN_POSITIVE)
+    };
+    let sharp = super::attach::SHARP_DEG.to_radians().cos();
+    let mut n = 0;
+    for j in 0..m[1] {
+        for i in 0..m[0] {
+            let q = quad(i, j);
+            let a = normal(q);
+            n += (0..4)
+                .filter(|&k| {
+                    let c = (q[(k + 1) % 4] - q[k]).cross(q[(k + 3) % 4] - q[k]);
+                    c.dot(a) <= sharp * c.length()
+                })
+                .count();
+            n += usize::from(i + 1 < m[0] && normal(quad(i + 1, j)).dot(a) < sharp);
+            n += usize::from(j + 1 < m[1] && normal(quad(i, j + 1)).dot(a) < sharp);
+        }
+    }
+    n
+}
+
 /// The nodes of a face by 2D transfinite interpolation of its four sides
 /// (node ids, `bottom` and `top` along the first axis, `left` and `right`
 /// along the second), index i + (m1 + 1) j; interior nodes are appended to
@@ -1049,38 +1100,63 @@ fn tfi_face(
     let (p00, p10, p11, p01) = (bp[0], bp[m1], tp[m1], tp[0]);
     let at = |i: usize, j: usize| i + (m1 + 1) * j;
     let mut ids = vec![usize::MAX; (m1 + 1) * (m2 + 1)];
-    let mut grid = vec![Vec3::ZERO; (m1 + 1) * (m2 + 1)];
+    let mut rim = vec![Vec3::ZERO; (m1 + 1) * (m2 + 1)];
     let mut uv = vec![(0.0, 0.0); (m1 + 1) * (m2 + 1)];
     for i in 0..=m1 {
         ids[at(i, 0)] = bottom[i];
         ids[at(i, m2)] = top[i];
-        grid[at(i, 0)] = bp[i];
-        grid[at(i, m2)] = tp[i];
+        rim[at(i, 0)] = bp[i];
+        rim[at(i, m2)] = tp[i];
     }
     for j in 0..=m2 {
         ids[at(0, j)] = left[j];
         ids[at(m1, j)] = right[j];
-        grid[at(0, j)] = lp[j];
-        grid[at(m1, j)] = rp[j];
+        rim[at(0, j)] = lp[j];
+        rim[at(m1, j)] = rp[j];
     }
     for j in 1..m2 {
         for i in 1..m1 {
             // u = sb + v (st − sb), v = sl + u (sr − sl)
             let (db, dl) = (st[i] - sb[i], sr[j] - sl[j]);
             let u = (sb[i] + sl[j] * db) / (1.0 - dl * db);
-            let v = sl[j] + u * dl;
-            grid[at(i, j)] = bp[i] * (1.0 - v) + tp[i] * v + lp[j] * (1.0 - u) + rp[j] * u
-                - (p00 * ((1.0 - u) * (1.0 - v))
-                    + p10 * (u * (1.0 - v))
-                    + p11 * (u * v)
-                    + p01 * ((1.0 - u) * v));
-            uv[at(i, j)] = (u, v);
+            uv[at(i, j)] = (u, sl[j] + u * dl);
         }
     }
-    let interpolated = grid.clone();
-    let mut unmapped = None;
-    if let Some((ends, record)) = ends {
-        unmapped = Some(record);
+    // the interpolation takes the four sides at the node's own numbers i
+    // and j, or (`by_share`) at its shares u and v of their lengths
+    let interpolated = |by_share: bool| {
+        let mut grid = rim.clone();
+        for j in 1..m2 {
+            for i in 1..m1 {
+                let (u, v) = uv[at(i, j)];
+                let (b, t, l, r) = if by_share {
+                    (
+                        at_share(&bp, &sb, u),
+                        at_share(&tp, &st, u),
+                        at_share(&lp, &sl, v),
+                        at_share(&rp, &sr, v),
+                    )
+                } else {
+                    (bp[i], tp[i], lp[j], rp[j])
+                };
+                grid[at(i, j)] = b * (1.0 - v) + t * v + l * (1.0 - u) + r * u
+                    - (p00 * ((1.0 - u) * (1.0 - v))
+                        + p10 * (u * (1.0 - v))
+                        + p11 * (u * v)
+                        + p01 * ((1.0 - u) * v));
+            }
+        }
+        grid
+    };
+    let (ends, mut unmapped) = match ends {
+        Some((ends, record)) => (Some(ends), Some(record)),
+        None => (None, None),
+    };
+    // the lines slid along themselves to the end cells of the sides
+    let corrected = |mut grid: Vec<Vec3>| {
+        let Some(ends) = ends else {
+            return grid;
+        };
         let law = |side: &[usize]| law_between(ends.laws, side[0], side[side.len() - 1]);
         // a row (along the first axis) blends bottom and top, a column
         // (along the second) blends left and right
@@ -1123,6 +1199,34 @@ fn tfi_face(
                 }
             }
         }
+        grid
+    };
+    let folds = |grid: &[Vec3]| folded_quads(grid, [m1, m2]);
+    // Two curved sides whose nodes lie at very different shares of their
+    // length are joined by slanted lines, which cut the corner of the bend
+    // and leave a narrow face: its nodes then take the sides at their shares.
+    let straight_across = interpolated(true);
+    let mut base = interpolated(false);
+    let off = (1..m2).any(|j| {
+        (1..m1).any(|i| {
+            let (u, v) = uv[at(i, j)];
+            let across = across(&bp, &sb, &tp, &st, u).min(across(&lp, &sl, &rp, &sr, v));
+            // what lies off within the face is no harm
+            let x = &straight_across;
+            let normal =
+                (x[at(i + 1, j)] - x[at(i - 1, j)]).cross(x[at(i, j + 1)] - x[at(i, j - 1)]);
+            let off = (x[at(i, j)] - base[at(i, j)]).dot(normal).abs();
+            off > CUT * across * normal.length()
+        })
+    });
+    if off {
+        base = straight_across;
+    }
+    // lines slid into folds stay as they were (a coarse grid of a round face
+    // has the same sharp turns in both)
+    let mut grid = corrected(base.clone());
+    if 2 * folds(&base) < folds(&grid) {
+        grid = base.clone();
     }
     let onto = |p: Vec3| match project {
         Some(f) => f(p),
@@ -1133,9 +1237,9 @@ fn tfi_face(
             let p = grid[at(i, j)];
             ids[at(i, j)] = points.len();
             if let Some(record) = unmapped.as_mut()
-                && p != interpolated[at(i, j)]
+                && p != base[at(i, j)]
             {
-                record.insert(points.len(), onto(interpolated[at(i, j)]));
+                record.insert(points.len(), onto(base[at(i, j)]));
             }
             points.push(onto(p));
         }
@@ -1230,6 +1334,20 @@ fn coarse_faces(g: &mut Builder) -> Result<(), String> {
     Ok(())
 }
 
+/// The number of the eight corners of the cell at `c` whose three edges do
+/// not span a positive volume.
+fn folded_corners(at: &dyn Fn([usize; 3]) -> Vec3, c: [usize; 3]) -> usize {
+    let p: [Vec3; 8] =
+        std::array::from_fn(|s| at([c[0] + (s & 1), c[1] + (s >> 1 & 1), c[2] + (s >> 2)]));
+    (0..8usize)
+        .filter(|&s| {
+            let e: [Vec3; 3] = std::array::from_fn(|d| (p[s | 1 << d]) - (p[s & !(1 << d)]));
+            let det = e[0].cross(e[1]).dot(e[2]);
+            det.is_nan() || det <= 0.0
+        })
+        .count()
+}
+
 /// The interior nodes of a block by 3D transfinite interpolation of its
 /// six faces; then, where the block's edges along an axis carry a law with
 /// a spacing, the nodes of each grid line along that axis slide along it
@@ -1283,20 +1401,12 @@ fn fill_interior(
     let with_law: Vec<usize> = (0..3)
         .filter(|&a| any_law(&sides[a], ends.boundary[a]))
         .collect();
-    // a block whose lines are corrected is interpolated from its faces as
-    // they were before their own lines were (as the whole block would be,
-    // were it split), else from its faces as they are
-    let face = |points: &Vec<Vec3>, i: usize, j: usize, k: usize| {
-        let id = local[idx(i, j, k)];
-        match unmapped.get(&id) {
-            Some(&p) if !with_law.is_empty() => p,
-            _ => points[id],
-        }
-    };
     let [ni, nj, nk] = n;
     let cell = |i: usize, j: usize, k: usize| (i - 1) + (ni - 1) * ((j - 1) + (nj - 1) * (k - 1));
     let inner = (ni.saturating_sub(1)) * (nj.saturating_sub(1)) * (nk.saturating_sub(1));
-    let mut grid = vec![Vec3::ZERO; inner];
+    if inner == 0 {
+        return;
+    }
     let mut uvw = vec![[0.0; 3]; inner];
     for k in 1..nk {
         for j in 1..nj {
@@ -1312,47 +1422,67 @@ fn fill_interior(
                     v = blend(&s[1], j, w, u);
                     w = blend(&s[2], k, u, v);
                 }
-                let xp = |a, b, c| face(points, a, b, c);
-                let faces = xp(0, j, k) * (1.0 - u)
-                    + xp(ni, j, k) * u
-                    + xp(i, 0, k) * (1.0 - v)
-                    + xp(i, nj, k) * v
-                    + xp(i, j, 0) * (1.0 - w)
-                    + xp(i, j, nk) * w;
-                let edges = xp(0, 0, k) * ((1.0 - u) * (1.0 - v))
-                    + xp(0, nj, k) * ((1.0 - u) * v)
-                    + xp(ni, 0, k) * (u * (1.0 - v))
-                    + xp(ni, nj, k) * (u * v)
-                    + xp(0, j, 0) * ((1.0 - u) * (1.0 - w))
-                    + xp(0, j, nk) * ((1.0 - u) * w)
-                    + xp(ni, j, 0) * (u * (1.0 - w))
-                    + xp(ni, j, nk) * (u * w)
-                    + xp(i, 0, 0) * ((1.0 - v) * (1.0 - w))
-                    + xp(i, 0, nk) * ((1.0 - v) * w)
-                    + xp(i, nj, 0) * (v * (1.0 - w))
-                    + xp(i, nj, nk) * (v * w);
-                let mut corners = Vec3::ZERO;
-                for (ci, cj, ck) in [
-                    (0, 0, 0),
-                    (1, 0, 0),
-                    (0, 1, 0),
-                    (1, 1, 0),
-                    (0, 0, 1),
-                    (1, 0, 1),
-                    (0, 1, 1),
-                    (1, 1, 1),
-                ] {
-                    let wgt = (if ci == 1 { u } else { 1.0 - u })
-                        * (if cj == 1 { v } else { 1.0 - v })
-                        * (if ck == 1 { w } else { 1.0 - w });
-                    corners = corners + xp(ci * ni, cj * nj, ck * nk) * wgt;
-                }
-                grid[cell(i, j, k)] = faces - edges + corners;
                 uvw[cell(i, j, k)] = [u, v, w];
             }
         }
     }
-    if inner > 0 {
+    // the interpolation from the six faces, as they are or (`before`) as
+    // they were before their own lines were corrected
+    let interpolated = |before: bool| -> Vec<Vec3> {
+        let xp = |i: usize, j: usize, k: usize| {
+            let id = local[idx(i, j, k)];
+            match unmapped.get(&id) {
+                Some(&p) if before => p,
+                _ => points[id],
+            }
+        };
+        let mut grid = vec![Vec3::ZERO; inner];
+        for k in 1..nk {
+            for j in 1..nj {
+                for i in 1..ni {
+                    let [u, v, w] = uvw[cell(i, j, k)];
+                    let faces = xp(0, j, k) * (1.0 - u)
+                        + xp(ni, j, k) * u
+                        + xp(i, 0, k) * (1.0 - v)
+                        + xp(i, nj, k) * v
+                        + xp(i, j, 0) * (1.0 - w)
+                        + xp(i, j, nk) * w;
+                    let edges = xp(0, 0, k) * ((1.0 - u) * (1.0 - v))
+                        + xp(0, nj, k) * ((1.0 - u) * v)
+                        + xp(ni, 0, k) * (u * (1.0 - v))
+                        + xp(ni, nj, k) * (u * v)
+                        + xp(0, j, 0) * ((1.0 - u) * (1.0 - w))
+                        + xp(0, j, nk) * ((1.0 - u) * w)
+                        + xp(ni, j, 0) * (u * (1.0 - w))
+                        + xp(ni, j, nk) * (u * w)
+                        + xp(i, 0, 0) * ((1.0 - v) * (1.0 - w))
+                        + xp(i, 0, nk) * ((1.0 - v) * w)
+                        + xp(i, nj, 0) * (v * (1.0 - w))
+                        + xp(i, nj, nk) * (v * w);
+                    let mut corners = Vec3::ZERO;
+                    for (ci, cj, ck) in [
+                        (0, 0, 0),
+                        (1, 0, 0),
+                        (0, 1, 0),
+                        (1, 1, 0),
+                        (0, 0, 1),
+                        (1, 0, 1),
+                        (0, 1, 1),
+                        (1, 1, 1),
+                    ] {
+                        let wgt = (if ci == 1 { u } else { 1.0 - u })
+                            * (if cj == 1 { v } else { 1.0 - v })
+                            * (if ck == 1 { w } else { 1.0 - w });
+                        corners = corners + xp(ci * ni, cj * nj, ck * nk) * wgt;
+                    }
+                    grid[cell(i, j, k)] = faces - edges + corners;
+                }
+            }
+        }
+        grid
+    };
+    // the grid lines slid along themselves to the end cells of the edges
+    let corrected = |mut grid: Vec<Vec3>| -> Vec<Vec3> {
         let sweeps = if with_law.len() > 1 { 2 } else { 1 };
         for _ in 0..sweeps {
             for &axis in &with_law {
@@ -1394,7 +1524,52 @@ fn fill_interior(
                 }
             }
         }
-    }
+        grid
+    };
+    let folded = |grid: &[Vec3]| -> usize {
+        let at = |q: [usize; 3]| {
+            if (0..3).all(|d| q[d] > 0 && q[d] < n[d]) {
+                grid[cell(q[0], q[1], q[2])]
+            } else {
+                points[local[idx(q[0], q[1], q[2])]]
+            }
+        };
+        let mut count = 0;
+        for k in 0..nk {
+            for j in 0..nj {
+                for i in 0..ni {
+                    count += folded_corners(&at, [i, j, k]);
+                }
+            }
+        }
+        count
+    };
+    // A block whose lines are corrected is interpolated from its faces as
+    // they were before their own lines were (as the whole block would be,
+    // were it split). In a strongly bent or skewed block the two do not
+    // fit: a line then starts at a node of a face that has slid away from
+    // the line, and the cells between fold. Such a block takes the fill
+    // with the fewest folded corners: this one, the lines corrected from
+    // the faces as they are, or the plain interpolation from them (the
+    // cells at the walls then lie between those of the faces around).
+    let grid = if with_law.is_empty() {
+        interpolated(false)
+    } else {
+        let mut best = corrected(interpolated(true));
+        let mut fewest = folded(&best);
+        for slid in [true, false] {
+            if fewest == 0 {
+                break;
+            }
+            let plain = interpolated(false);
+            let other = if slid { corrected(plain) } else { plain };
+            let count = folded(&other);
+            if count < fewest {
+                (best, fewest) = (other, count);
+            }
+        }
+        best
+    };
     for k in 1..nk {
         for j in 1..nj {
             for i in 1..ni {
@@ -1748,5 +1923,128 @@ mod tests {
         let before = straight.clone();
         assert!(!slide(&mut straight, &target));
         assert_eq!(straight, before);
+    }
+
+    // Invariant: a narrow face round a bend stays on the bend when its two
+    // long sides have their nodes at very different shares of their length.
+    // Here a strip 0.05 wide lies on a quarter of a unit cylinder, one side
+    // with 24 even cells, the other with cells that grow from one end.
+    // Joining node to node cuts the bend: the strip then dips 0.09 below the
+    // cylinder, further than it is wide, and the block under it folds.
+    #[test]
+    fn a_narrow_face_stays_on_its_bend() {
+        let (n, m) = (24usize, 4usize);
+        let quarter = std::f64::consts::FRAC_PI_2;
+        let on = |t: f64, z: f64| Vec3::new((quarter * t).cos(), (quarter * t).sin(), z);
+        let grown = |k: usize| (1.2f64.powi(k as i32) - 1.0) / (1.2f64.powi(n as i32) - 1.0);
+        let mut points = Vec::new();
+        let mut side = |p: Vec<Vec3>| -> Vec<usize> {
+            let first = points.len();
+            points.extend(p);
+            (first..points.len()).collect()
+        };
+        let width = 0.05;
+        let bottom = side((0..=n).map(|k| on(k as f64 / n as f64, 0.0)).collect());
+        let top = side((0..=n).map(|k| on(grown(k), width)).collect());
+        let left = side(
+            (0..=m)
+                .map(|k| on(0.0, width * k as f64 / m as f64))
+                .collect(),
+        );
+        let right = side(
+            (0..=m)
+                .map(|k| on(1.0, width * k as f64 / m as f64))
+                .collect(),
+        );
+        let ids = tfi_face(&mut points, &bottom, &top, &left, &right, None, None);
+        let dip = ids
+            .iter()
+            .map(|&v| 1.0 - points[v].x.hypot(points[v].y))
+            .fold(0.0f64, f64::max);
+        // the longest chord of the sides is 0.27 long, its rise 0.009
+        assert!(dip < 0.2 * width, "{dip}");
+    }
+
+    // Invariant: a bent block whose edges ask for different spacings is
+    // filled without a folded cell when one of the ways to fill it has none.
+    // Here a block 0.1 thick bends by 1.2 rad about a unit cylinder; its
+    // arcs are fine at one end, two of its other edges at an end of theirs.
+    // Filled only from the faces before their lines were moved to those
+    // spacings, 1,923 of its 9,216 corners fold.
+    #[test]
+    fn a_bent_block_takes_the_fill_without_folds() {
+        use mesh_core::block::{BlockSpec, Curve, EdgeSpec, PatchSpec};
+        let on = |r: f64, a: f64, z: f64| Vec3::new(r * a.cos(), r * a.sin(), z);
+        let turn = 1.2;
+        // along the arc, inward, up
+        let vertices: Vec<Vec3> = [0.0, 0.5]
+            .iter()
+            .flat_map(|&z| {
+                [
+                    on(1.1, 0.0, z),
+                    on(1.1, turn, z),
+                    on(1.0, turn, z),
+                    on(1.0, 0.0, z),
+                ]
+            })
+            .collect();
+        let edge = |a: usize, b: usize, first: Option<f64>, last: Option<f64>| {
+            let (p, q) = (vertices[a], vertices[b]);
+            let long = (q - p).length();
+            let radius = p.x.hypot(p.y);
+            EdgeSpec {
+                vertices: [a, b],
+                curve: if a / 4 == b / 4 {
+                    let through = on(radius, turn / 2.0, p.z);
+                    Curve::Arc { through }
+                } else {
+                    Curve::Line
+                },
+                distribution: Distribution::Growth {
+                    first: first.map(|h| h * long),
+                    first_ratio: 1.5,
+                    last: last.map(|h| h * long),
+                    last_ratio: 1.5,
+                    largest: None,
+                },
+            }
+        };
+        let fine = Some(0.002);
+        let mut edges: Vec<EdgeSpec> = [(0, 1), (3, 2), (4, 5), (7, 6)]
+            .iter()
+            .map(|&(a, b)| edge(a, b, fine, None))
+            .collect();
+        edges.push(edge(0, 4, None, fine));
+        edges.push(edge(2, 6, Some(0.005), Some(0.005)));
+        let mut across = edge(0, 3, None, fine);
+        across.curve = Curve::Line;
+        edges.push(across);
+        let t = BlockTopology {
+            edges,
+            blocks: vec![BlockSpec {
+                vertices: [0, 1, 2, 3, 4, 5, 6, 7],
+                cells: [16, 6, 12],
+                domain: "fluid".into(),
+            }],
+            patches: vec![PatchSpec {
+                name: "walls".into(),
+                faces: HEX_FACES.to_vec(),
+            }],
+            vertices: vertices.clone(),
+            ..Default::default()
+        };
+        let grid = build(&t).unwrap();
+        let worst = grid
+            .hexes
+            .iter()
+            .flat_map(|h| {
+                let p = h.map(|v| grid.points[v]);
+                (0..8).map(move |slot| {
+                    let e = super::super::corner_edges(&p, slot);
+                    e[0].cross(e[1]).dot(e[2])
+                })
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(worst > 0.0, "{worst:e}");
     }
 }

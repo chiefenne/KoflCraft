@@ -37,12 +37,11 @@ Units: none in the file; the sample files are in millimetres.
 
 - `c7` (0 in every row read) and `c8` (0 or 1); **guess**: a lock flag.
 - The table of a spline edge (6 increasing numbers in 0..1, each with 0 or
-  1). Imported with even cells (maintainer's card: growth for now).
+  1). Imported with the spacing of the nearest opposite edge.
 - The third number `o` of `d:k:o` (0 or 1 for the O-grid direction 3 in the
   draft tube); **guess**: which side of an O-grid. Not needed: the vertex
   list fixes the block.
-- `SUPERFACES`, `EDGE_CURVES` (edge to curve associations), `SHARED_WALLS`,
-  `MATERIALS`: not read; the edges are imported straight.
+- `SHARED_WALLS`, `MATERIALS`: not read.
 
 ## Patch families
 
@@ -118,4 +117,71 @@ Both large sample blockings again with the released KoflCraft 1.1.1, millimetres
 
 The numbers of failing blocks are those of the last commit of 2026-12-20, so nothing got lost on
 the way into the release. Neither blocking can be meshed as it comes over: `kofl mesh` refuses
-both (`BLOCK001`). The cell counts are 4 % below the names of the files; why is not known.
+both (`BLOCK001`). The cell counts are 4 % below the names of the files: the names count nodes (next section).
+
+## Meshing the two large samples (2026-12-31)
+
+**The files, read further.**
+
+| Record | Layout | Evidence |
+|---|---|---|
+| `SUPERFACES { n1 n2 family v … }` | a sheet of `n1 × n2` vertices, first axis fastest, that lies on the geometry of the family (numbered from 1) | 1,339 (distributor) and 900 (blade passage) boundary faces of the live blocks are a quad of such a sheet, corner for corner |
+| the number in the file name | nodes, not cells | distributor 3,607,016 nodes (name 3.60M), blade passage 5,809,860 (name 5.85M) |
+| edges without a row in `EDGE_RATIOS` | nearly all end in a vertex `NODES` does not list | **guess:** they take the spacing of the nearest opposite edge, shortened with the edge |
+
+A face that `SUPERFACES` does not list takes the family of the nearest surface. Faces without a
+clear family fell from 574 to 27 (blade passage) and from 1,630 to 191 (distributor).
+
+**Why blocks were bad.** A few were only turned round: the import looked at one corner to tell a
+right-handed block, and that corner was folded. All others touch a guessed vertex. What is done now
+(`icem_repair.rs`; the sources are named there):
+
+1. The turn of a block follows from its neighbours, the sign of the whole from the volumes.
+2. A guessed vertex moves until every corner of its blocks has a scaled Jacobian of 0.15, or no
+   move helps: a pattern search (Hooke & Jeeves 1961) on the smallest corner, one vertex at a time
+   (Freitag, Jones & Plassmann 1995; Amenta, Bern & Eppstein 1999). An edge under 2 % of its
+   opposite ones counts as bad too: a guess had slid onto the vertex at the end of its curve.
+3. An edge without a curve takes the bend of its opposite edges (a discrete Laplace equation, from
+   curves to surfaces to volumes as in Gordon & Hall 1973), and is bent back only where it folds a
+   corner.
+4. The blade passage repeats 15 times around the axis (turned by 24°), and its guesses differ by up
+   to 9 mm between the copies. The motion between two copies is the least-squares one of their
+   listed vertices (Horn 1987). A block whose inside folds, or nearly, takes its guessed vertices
+   and bends as the median of the copies that are good. Blocks that fold in most copies are left
+   out: they would only spoil their neighbours.
+
+**What the block mesher had to learn** (all block topologies, `block/grid.rs` and
+`block/variational/untangle.rs`):
+
+- The interior of a block with a spacing law was filled from faces whose lines had been moved to
+  the law. In bent blocks that folds; now the fill with the fewest folded corners is taken. Blocks
+  without folds keep their nodes.
+- A narrow face round a bend, with its nodes at very different shares of the length of its two long
+  sides, was joined node to node; the lines cut the bend. It now takes the sides at equal shares of
+  their length. Flat faces, and faces that lie within a tenth of their width of the bend, keep their nodes.
+- Cells that still fold, and cells whose warped faces pass through each other, are repaired in
+  small patches with the energy of the smoother (Garanzha et al. 2021) and a fixed rim, as Freitag
+  and Plassmann (2000) do for single nodes. First with the walls held, then sliding.
+
+| | Blade passage | Distributor |
+|---|---:|---:|
+| Blocks with a bad corner | 0 (before 36) | 0 (before 12) |
+| Folded corners before the local repair | about 24,000 (first try 1,160,803) | about 1,100 |
+| Cells repaired in patches | 5,720 | 329 |
+| Folded or tangled cells in the mesh | 0 | 0 |
+| Cells | 5,638,935 | 3,438,563 |
+| Time on 4 cores | 2 min | 40 s |
+| Smallest scaled Jacobian | 0.0007 | 0.004 |
+| Farthest move of a guessed vertex (repair) | 61 mm | 204 mm |
+
+The meshes are made without smoothing (settings `mesher.block.kind` `tfi`); 118 of the 525 blocks of the
+blade passage have a cell below 0.05, most of them at the nose of the blade. FoehnCraft 2.4.5 reads both
+and calls them valid (`foehn mesh`); whether a flow converges on them is not tested. The blade itself (746,610 cells) comes over as a solid zone,
+because its blocks are live in the file.
+
+**Patents.** Searched before and during the work (2026-12-31), by reading the claims of what came
+up: US 5,892,514, US 5,453,934, EP 3,345,164 B1, US 9,082,220 and US 10,210,657 B2 (improving a
+hexahedral mesh by its edges and cones). None describes moving single guessed block vertices by a
+pattern search, repairing folded places in patches, or taking vertices from turned copies; for the
+last two and for the face filling a search found papers and program help only. The methods used are
+those of the cited publications. A search is not a legal clearance.
