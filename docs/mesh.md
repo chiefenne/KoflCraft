@@ -416,6 +416,10 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 }
 ```
 
+Values that do not fit are all named in one message before the mesh is
+made. A default gives way to what you set, with a note; a value you set is
+used as it is or refused, never changed.
+
 | Key | What it sets |
 | --- | --- |
 | `units` | the unit of the numbers of the STL or surface file, and with it of every length in this file: `mm`, `cm`, `m` or `in` ([below](#units)) (`--units`) |

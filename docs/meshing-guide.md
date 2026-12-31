@@ -799,11 +799,11 @@ note. **no**: refused or not built. **?**: not refused, but not tested
 | prism wall layers | yes | yes | yes | yes | limited | auto: one stack for all; block: wall spacing of the topology |
 | level, min/max size | yes | yes | yes | yes | no | block: `block.set_count` |
 | local sizes (`grading.*`) | yes | ? | ? | limited | no | auto: in the polyhedral part |
-| shells | yes | limited | ? | no | no | Voronoi cuts finished (convex) cells; not with `yield_on` or opening layers |
+| shells | yes | limited | ? | no | no | Voronoi cuts finished (convex) cells; not with `yield_on`; opening layers are left off |
 | `layers.none_on` | yes | no | ? | no | – | planar patches only |
-| `layers.yield_on` | yes | no | no | no | – | not with shells, zones, opening layers |
-| symmetry planes, several openings | yes | limited | limited | limited | yes | opening layers need the median dual (else `layers.openings.count: 0`); auto: no symmetry plane behind a cut |
-| rotor/stator `zones` | limited | no | no | no | no | one rotor; no `yield_on`, no opening layers |
+| `layers.yield_on` | yes | no | no | no | – | not with shells, zones; opening layers are left off |
+| symmetry planes, several openings | yes | limited | no | limited | yes | opening layers need the median dual, the hex core leaves them off; auto: no symmetry plane behind a cut |
+| rotor/stator `zones` | limited | no | no | no | no | one rotor; no `yield_on`; opening layers are left off |
 | several regions (`domains`) | limited | no | no | no | – | contacts by hand as planes or surfaces of revolution; not with `zones`, shells, `yield_on`; opening layers are left off; block: zones of the topology |
 | bare STL + `patch.*` maps | yes | yes | yes | yes | limited | block: STL walls via `block.set_surface`, or the blocks proposed from the STL (`--mesher block --plan`, pipes only) |
 | MurmelCraft surface file | yes | yes | yes | yes | limited | block: as a wall surface, or as the part of a proposal |
@@ -898,7 +898,9 @@ polyhedra). A block mesh and a polyhedral mesh cannot be joined yet.
 | layers where two fluids touch | not built | none |
 | auto with shells, zones, `none_on`, `yield_on`, Voronoi or hex core | refused | the polyhedral mesher |
 | `advanced.merge_cells_above` with the Voronoi core | refused | the median dual core |
-| shells + `yield_on`; opening layers + shells, `yield_on` or zones | refused | drop one, or `layers.openings.count: 0` |
+| shells + `yield_on` | refused | drop one |
+| opening layers + shells, `yield_on`, zones or `hex_core` | opening layers are a default and left off, with a note; refused at once when `layers.openings` is set | leave `layers.openings` out |
+| `voronoi` + symmetry planes, `none_on` or several openings | refused at once, with the patches | `median_dual` or `hex_core` |
 | layers on a shell; two touching shells; a shell over an opening | not built | separate, non-touching shells |
 | more than one rotor; zones with Voronoi or hex core | refused | one rotor, median dual |
 | elliptic grid with T-junctions or revolutions | refused | TFI or variational |

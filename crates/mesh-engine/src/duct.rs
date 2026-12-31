@@ -2541,7 +2541,7 @@ impl SlabSetup {
 }
 
 /// Most layers of an opening slab.
-const MAX_OPENING_LAYERS: usize = 50;
+pub(crate) const MAX_OPENING_LAYERS: usize = 50;
 
 /// The polyhedral mesh (median dual with wall layers) of a closed surface
 /// built in memory: patch ids 1 and 2 are planar caps, 3 and up walls. The
@@ -2636,7 +2636,14 @@ fn prepare(
             .collect();
         if ids.is_empty() && !names.iter().any(|(n, _)| n == name) {
             return Err(invalid(&format!(
-                "no_layers or layers_yield names an unknown patch {name:?}"
+                "layers.none_on or layers.yield_on names {name}, and the part has no such patch; its patches are {}",
+                names
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, _)| patches.iter().any(|&p| duct::patch_index(p) == i + 1))
+                    .map(|(_, (n, _))| n.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )));
         }
         for p in patches.iter_mut().filter(|p| ids.contains(p)) {

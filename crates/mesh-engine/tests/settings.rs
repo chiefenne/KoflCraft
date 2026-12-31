@@ -339,3 +339,62 @@ fn openings_without_wall_layers_take_the_opening_layer_settings() {
             .contains("layers.openings.growth")
     );
 }
+
+/// Keep rule. Invariant: the layers at the openings are a default, so a
+/// setting they cannot be built with yet goes first and the build says so;
+/// asked for by name they are refused before the build, with the way out.
+/// Breaks when a default stops a build again (`mesher.core hex_core` failed
+/// on every part with several openings until `layers.openings.count` was 0)
+/// or a value that was asked for is dropped in silence.
+#[test]
+fn default_opening_layers_give_way_and_asked_ones_are_refused() {
+    const FILE: &[u8] = include_bytes!("../../../test-fixtures/tjunction/tjunction.vtkhdf");
+    let map = DuctPatches::Map(
+        mesh_engine::surface::embedded_patch_map(FILE)
+            .unwrap()
+            .unwrap(),
+    );
+    let resolve = |v: Value| settings::resolve(FILE, &map, &settings(v));
+    let plate = json!([{"name": "plate",
+        "polygon": [[-0.1, 0.0, 0.1], [0.1, 0.0, 0.1], [0.0, 0.0, 0.2]]}]);
+    for (key, with) in [
+        ("hex_core", json!({"mesher": {"core": "hex_core"}})),
+        ("shells", json!({"shells": plate})),
+    ] {
+        let r = resolve(with.clone()).unwrap();
+        let p = serde_json::to_value(&r.partition).unwrap();
+        assert!(p["opening_layers"].is_null(), "{key}");
+        assert!(r.notes.len() == 1 && r.notes[0].contains(key));
+        let mut asked = with;
+        asked["layers"] = json!({"openings": {"growth": 1.1}});
+        let e = resolve(asked).err().unwrap().to_string();
+        assert!(e.contains("layers.openings") && e.contains(key), "{e}");
+    }
+    assert!(resolve(json!({})).unwrap().notes.is_empty());
+    let e = resolve(json!({"mesher": {"core": "voronoi"}}))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("symmetry") && e.contains("hex_core"), "{e}");
+    let e = resolve(json!({"layers": {"yield_on": ["outlet"]}}))
+        .err()
+        .unwrap()
+        .to_string();
+    assert!(e.contains("opening outlet"), "{e}");
+}
+
+/// Keep rule. Invariant: one run names every value that does not fit, not
+/// the first one only.
+#[test]
+fn every_problem_of_the_settings_is_told_at_once() {
+    let e = refused(json!({"size": {"min": 5.0, "max": 2.0},
+        "layers": {"growth": 0.0, "openings": {"count": 60, "first_height": -1.0}}}));
+    for key in [
+        "size.min",
+        "layers.growth",
+        "layers.openings.count",
+        "layers.openings.first_height",
+    ] {
+        assert!(e.contains(key), "{key}: {e}");
+    }
+}

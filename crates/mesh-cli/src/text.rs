@@ -70,7 +70,8 @@ fn codes(r: &Value) -> String {
 /// A first capital and a full stop.
 fn sentence(s: &str) -> String {
     let mut t = s.trim().to_string();
-    if !t.ends_with(['.', '!', '?', ':']) {
+    // a list ends as it is
+    if !t.ends_with(['.', '!', '?', ':']) && !t.contains('\n') {
         t.push('.');
     }
     // a name or a path at the start keeps its letters
@@ -136,7 +137,15 @@ fn mesh(r: &Value) -> String {
         count(summary["cells"].as_u64().unwrap_or(0)),
     );
     if let Some(made) = r["mesher"]["made"].as_str() {
-        line(&mut out, "Made of", made);
+        line(
+            &mut out,
+            "Made of",
+            if made == "polyhedral everywhere" {
+                "polyhedra"
+            } else {
+                made
+            },
+        );
     }
     if let Some(s) = r["units"]["size"].as_array() {
         let s: Vec<String> = s.iter().filter_map(Value::as_f64).map(number).collect();
@@ -246,7 +255,8 @@ fn ending(out: &mut String, r: &Value, folder: &str, report: Option<&str>) {
         &r["healed"]["note"],
         &r["overwrite_note"],
     ];
-    for note in notes.into_iter().filter_map(Value::as_str) {
+    let more = r["notes"].as_array().into_iter().flatten();
+    for note in notes.into_iter().chain(more).filter_map(Value::as_str) {
         let _ = writeln!(out, "\n  Note: {}", sentence(note));
     }
     if let Some(next) = r["next"].as_str() {
