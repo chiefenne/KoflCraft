@@ -23,7 +23,8 @@ with an AI assistant. If a step does not work, look at
 
 Install KoflCraft with the installer
 [Kraxn](https://github.com/chiefenne/MurmelCraft/blob/main/docs/kraxn.md), or
-as described in the [README](../README.md#install). Then get the input files:
+as described in the [README](../README.md#install). You need KoflCraft 1.1.0
+or newer (`kofl info` shows the version). Then get the input files:
 
 ```sh
 mkdir -p ~/t-junction && cd ~/t-junction
@@ -225,6 +226,7 @@ which values it changed. The wall layers must be the same as before.
 | Your own patch names are not in the mesh | A file `t_junction.patches.json` or `patches.json` beside the geometry is used first. Move it away. |
 | `IO003` … File exists | KoflCraft never writes over a mesh. Delete the folder or choose another name. |
 | Not enough memory, or it takes very long | The cells are too small. Halving `size` gives up to eight times the cells. Ask `kofl --check mesh …` first. |
+| `IN002` … unknown field `units` | Your KoflCraft is older than 1.1.0. Update it (with Kraxn, or `git pull` and `cargo install --locked --path crates/mesh-cli`) and check with `kofl info`. Do not delete the line: the mesh would be 1 000 times too large for the case. |
 | The mesh is 1000 times too small or too large | The unit is wrong. These settings files say `"units": "mm"`, so the mesh is in metres and the case file needs no `scale`. A `t_junction.toml` with `scale = 0.001` is an older copy: download the input files again. See [units](mesh.md#units). |
 
 Is it something else? Open an
