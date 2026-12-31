@@ -97,7 +97,7 @@ pub(crate) fn template(input: Value, ctx: &Context) -> Run {
     let mut result = write_topology(ctx, &i.output, &file)?;
     let bytes = skeleton.text.as_bytes();
     dir.write_new(&name, bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(case))?;
+        .map_err(|e| Diagnostic::io(e).with_path(case))?;
     if let Some(files) = result["files"].as_array_mut() {
         files.push(json!({ "path": case, "blake3": mesh_engine::file_digest(bytes) }));
     }
@@ -208,7 +208,7 @@ fn write_checked(
     let bytes = file.to_text()?.into_bytes();
     let (dir, name) = ctx.target(output)?;
     dir.write_new(&name, &bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(output))?;
+        .map_err(|e| Diagnostic::io(e).with_path(output))?;
     let mut result = json!({
         "format": BLOCK_RESULT_FORMAT,
         "format_version": crate::FORMAT_VERSION,

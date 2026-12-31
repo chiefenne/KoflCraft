@@ -38,7 +38,7 @@ fn write(ctx: &Context, file: &SurfaceFile, output: &str, extra: Value) -> Run {
     let bytes = features::to_bytes(file)?;
     let (dir, name) = ctx.target(output)?;
     dir.write_new(&name, &bytes)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(output))?;
+        .map_err(|e| Diagnostic::io(e).with_path(output))?;
     let listing = features::listing(file)?;
     let mut result = json!({
         "format": EDGE_RESULT_FORMAT,

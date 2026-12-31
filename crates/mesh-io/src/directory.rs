@@ -130,6 +130,75 @@ impl MeshDirectory {
         })
     }
 
+    /// Whether anything of this name is there (a file, a directory or a
+    /// link).
+    pub fn holds(&self, name: &OsStr) -> io::Result<bool> {
+        match self.0.symlink_metadata(single_entry(name)?) {
+            Ok(_) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The names in the directory `name` that are not regular files, and
+    /// those that are.
+    pub fn list(&self, name: &OsStr) -> io::Result<(Vec<OsString>, Vec<OsString>)> {
+        let path = single_entry(name)?;
+        if !self.0.symlink_metadata(path)?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "not a directory",
+            ));
+        }
+        let (mut other, mut files) = (Vec::new(), Vec::new());
+        for entry in self.0.read_dir(path)? {
+            let entry = entry?;
+            if entry.file_type()?.is_file() {
+                files.push(entry.file_name());
+            } else {
+                other.push(entry.file_name());
+            }
+        }
+        other.sort();
+        files.sort();
+        Ok((other, files))
+    }
+
+    /// Rename a file or directory of this directory; a file takes the
+    /// place of a file of the new name.
+    pub fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        self.0
+            .rename(single_entry(from)?, &self.0, single_entry(to)?)
+    }
+
+    /// Put the directory `new` in the place of the directory `name`, whose
+    /// `files` are removed with it. The old one is moved aside first and
+    /// comes back when the new one cannot take its place; it is removed
+    /// last, and only its `files` are, so nothing that came into it in the
+    /// meantime is lost (the directory then stays under the name returned).
+    pub fn replace_directory(
+        &self,
+        new: &OsStr,
+        name: &OsStr,
+        files: &[OsString],
+    ) -> io::Result<Option<OsString>> {
+        let mut aside = OsString::from(".");
+        aside.push(name);
+        aside.push(".old");
+        self.rename(name, &aside)?;
+        if let Err(e) = self.rename(new, name) {
+            return Err(with_cleanup(e, self.rename(&aside, name)));
+        }
+        let removed = self.0.open_dir(&aside).and_then(|old| {
+            for file in files {
+                old.remove_file(single_entry(file)?)?;
+            }
+            drop(old);
+            self.0.remove_dir(&aside)
+        });
+        Ok(removed.err().map(|_| aside))
+    }
+
     /// Start the new directory `name` for a bundle of files written one by
     /// one with [`Bundle::stream`].
     pub fn bundle(&self, name: &OsStr) -> io::Result<Bundle<'_>> {

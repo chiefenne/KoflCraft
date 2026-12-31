@@ -7,7 +7,8 @@ its settings are described in [mesh.md](../mesh.md), the mesher in
 pictures of complete cases are on the gallery page
 [Polyhedral and layered meshes](../gallery/polyhedral.md). `kofl` is
 `target/release/kofl`; every tool reads one JSON file, and outputs must
-not exist yet (IO003: delete or rename the old one).
+not exist yet (IO005: rename or delete
+the old one, or add `--overwrite`).
 
 | # | Recipe |
 |---|---|

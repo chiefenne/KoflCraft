@@ -5,7 +5,8 @@ block mesher. The inputs, templates and tools are described in
 [block-mesher.md](../block-mesher.md); pictures of complete cases are on
 the gallery page [Block-structured meshes](../gallery/block.md).
 `kofl` is `target/release/kofl`; every tool reads one JSON file, and
-outputs must not exist yet (IO003: delete or rename the old one).
+outputs must not exist yet (IO005: rename or delete
+the old one, or add `--overwrite`).
 
 | # | Recipe |
 |---|---|

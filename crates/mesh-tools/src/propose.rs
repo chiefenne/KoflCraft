@@ -246,7 +246,7 @@ fn write_plan(
         &[note],
     );
     dir.bundle(&name)
-        .map_err(|e| Diagnostic::new("io_error", e).with_path(output))?
+        .map_err(|e| Diagnostic::io(e).with_path(output))?
         .finish();
     let mut files = Vec::new();
     let mut names = json!({
