@@ -56,6 +56,15 @@ const CORNERS: [[usize; 3]; 8] = [
 /// guessed vertices allow it (1 is a right-angled corner, 0 a flat one).
 pub const TARGET: f64 = 0.15;
 
+/// A block edge shorter than this, over the middle one of the three edges
+/// opposite to it, has no width: a guess on a curve can end up at the vertex
+/// at the curve's end. (The thinnest wall layers of the samples have 0.03.)
+const PINCHED: f64 = 0.02;
+
+/// How long such an edge should be. Any other edge up to this length does
+/// not get shorter.
+const SHORT: f64 = 0.1;
+
 /// What a corner that only bending an edge can open is opened to.
 const FLAT: f64 = 0.02;
 
@@ -190,6 +199,8 @@ struct Layout<'a, 'm, T> {
     blocks: &'a [[usize; 8]],
     at: &'m mut HashMap<usize, P>,
     tie: T,
+    /// See [`Layout::limits`].
+    limits: HashMap<Edge, f64>,
 }
 
 impl<'a, T: Fn(usize, usize) -> Option<&'a [P]>> Layout<'a, '_, T> {
@@ -214,6 +225,51 @@ impl<'a, T: Fn(usize, usize) -> Option<&'a [P]>> Layout<'a, '_, T> {
         scaled(x, y, z)
     }
 
+    /// The middle length of the three edges opposite to the edge between
+    /// the corners `a` and `z` of block `b`.
+    fn across(&self, b: usize, a: usize, z: usize) -> f64 {
+        let v = &self.blocks[b];
+        for axis in EDGES {
+            if let Some(own) = axis.iter().position(|e| *e == (a, z) || *e == (z, a)) {
+                let mut l: Vec<f64> = (0..4)
+                    .filter(|k| *k != own)
+                    .map(|k| distance(self.at[&v[axis[k].0]], self.at[&v[axis[k].1]]))
+                    .collect();
+                l.sort_by(f64::total_cmp);
+                return l[1];
+            }
+        }
+        0.0
+    }
+
+    /// Whether a side of the block has (nearly) no width.
+    fn pinched(&self, b: usize) -> bool {
+        let v = &self.blocks[b];
+        EDGES.iter().flatten().any(|&(a, z)| {
+            distance(self.at[&v[a]], self.at[&v[z]]) < PINCHED * self.across(b, a, z)
+        })
+    }
+
+    /// The least each edge of the blocks may measure, over the middle one of
+    /// those opposite to it.
+    fn limits(&self) -> HashMap<Edge, f64> {
+        let mut out: HashMap<Edge, f64> = HashMap::new();
+        for (b, v) in self.blocks.iter().enumerate() {
+            for (a, z) in EDGES.into_iter().flatten() {
+                let own = distance(self.at[&v[a]], self.at[&v[z]]);
+                let share = own / self.across(b, a, z).max(1e-300);
+                let least = if share < PINCHED {
+                    SHORT
+                } else {
+                    share.min(SHORT)
+                };
+                let l = out.entry(key(v[a], v[z])).or_insert(least);
+                *l = l.min(least);
+            }
+        }
+        out
+    }
+
     fn folded(&self) -> Vec<bool> {
         (0..self.blocks.len())
             .map(|b| (0..8).any(|c| self.corner(b, c) <= 0.0))
@@ -226,6 +282,8 @@ impl<'a, T: Fn(usize, usize) -> Option<&'a [P]>> Layout<'a, '_, T> {
         // the corners a move of `n` changes, and which of their edges end in it
         let mut touched: Vec<([P; 3], [Option<(usize, usize)>; 3])> = Vec::new();
         let mut ends: Vec<usize> = Vec::new();
+        // the shortest the edges to those may be
+        let mut least: Vec<(usize, f64)> = Vec::new();
         for &b in bs {
             let v = &self.blocks[b];
             let own = v.iter().position(|x| *x == n).unwrap_or(0);
@@ -246,6 +304,12 @@ impl<'a, T: Fn(usize, usize) -> Option<&'a [P]>> Layout<'a, '_, T> {
                 });
                 touched.push((self.directions(b, c), which));
             }
+            for k in CORNERS[own] {
+                if let Some(e) = ends.iter().position(|x| *x == v[k]) {
+                    let share = self.limits.get(&key(n, v[k])).copied().unwrap_or(0.0);
+                    least.push((e, share * self.across(b, own, k)));
+                }
+            }
         }
         let lack = |me: &Self| -> f64 {
             let now: Vec<[P; 2]> = ends.iter().map(|&e| me.leaves(n, e)).collect();
@@ -256,7 +320,15 @@ impl<'a, T: Fn(usize, usize) -> Option<&'a [P]>> Layout<'a, '_, T> {
                         [0, 1, 2].map(|k| which[k].map_or(d[k], |(e, side)| now[e][side]));
                     (TARGET - scaled(x, y, z)).max(0.0).powi(2)
                 })
-                .sum()
+                .sum::<f64>()
+                + least
+                    .iter()
+                    .filter(|(_, l)| *l > 0.0)
+                    .map(|&(e, l)| {
+                        let own = distance(me.at[&n], me.at[&ends[e]]);
+                        (TARGET * (1.0 - own / l).max(0.0)).powi(2)
+                    })
+                    .sum::<f64>()
         };
         let before = lack(self);
         if before <= 0.0 {
@@ -325,14 +397,20 @@ pub fn unfold<'a>(
         }
     }
     let start: BTreeMap<usize, P> = free.keys().map(|n| (*n, at[n])).collect();
-    let mut me = Layout { blocks, at, tie };
+    let mut me = Layout {
+        blocks,
+        at,
+        tie,
+        limits: HashMap::new(),
+    };
+    me.limits = me.limits();
     let folded = me.folded();
     let mut out = Repaired::default();
     out.folded[0] = folded.iter().filter(|f| **f).count();
-    // only folded blocks start the repair: a guess that gives valid blocks
+    // only folded blocks and those with a side of no width start the repair: a guess that gives valid blocks
     // stays, until a neighbour's move brings it below the target
     let mut active: std::collections::BTreeSet<usize> = (0..blocks.len())
-        .filter(|b| folded[*b])
+        .filter(|b| folded[*b] || me.pinched(*b))
         .flat_map(|b| blocks[b])
         .filter(|n| free.contains_key(n))
         .collect();
@@ -372,7 +450,7 @@ const EDGES: [[(usize, usize); 4]; 3] = [
     [(0, 4), (1, 5), (2, 6), (3, 7)],
 ];
 
-type Edge = (usize, usize);
+pub type Edge = (usize, usize);
 
 fn key(a: usize, z: usize) -> Edge {
     (a.min(z), a.max(z))
@@ -380,7 +458,7 @@ fn key(a: usize, z: usize) -> Edge {
 
 /// The way of a block edge between its ends: its offsets from the chord at
 /// even steps, from the lower to the higher vertex.
-type Bend = [P; POINTS];
+pub type Bend = [P; POINTS];
 
 fn chord(a: P, z: P, k: usize) -> P {
     let t = (k + 1) as f64 / (POINTS + 1) as f64;
@@ -390,13 +468,17 @@ fn chord(a: P, z: P, k: usize) -> P {
 /// What [`shape_edges`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Shaped {
-    /// The inner points of every edge that is not straight, by its lower
-    /// and higher vertex, in that order.
-    pub through: BTreeMap<Edge, Vec<P>>,
     /// Edges on a curve, on a surface, and between those.
     pub on_curves: usize,
     pub on_surfaces: usize,
     pub between: usize,
+    /// The bend of every edge that is not straight.
+    pub bends: BTreeMap<Edge, Bend>,
+}
+
+/// What [`open_corners`] did.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Opened {
     /// Edges bent back towards their chord to open a corner, and the
     /// largest distance that moved one.
     pub straightened: usize,
@@ -445,7 +527,9 @@ pub fn shape_edges<'a>(
                     let link = Link {
                         to: key(b, y),
                         same: (a < z) == (b < y),
-                        weight: 1.0 / apart.max(1e-300),
+                        weight: apart.max(1e-100).powf(
+                            -std::env::var("S6POW").map_or(1.0, |v| v.parse::<f64>().unwrap()),
+                        ),
                     };
                     let mut q = [a, z, b, y];
                     q.sort_unstable();
@@ -531,10 +615,24 @@ pub fn shape_edges<'a>(
     spread(&opposite, &known, &mut bends);
     bends.retain(|_, b| b.iter().any(|p| norm(*p) > 1e-3));
     out.between = bends.keys().filter(|e| !fixed[e]).count();
+    out.bends = bends;
+    out
+}
+
+/// Bend edges back towards their chords where their ways fold a corner of a
+/// block, as little as opens it. `tied` tells the edges on a curve.
+pub fn open_corners(
+    blocks: &[[usize; 8]],
+    at: &HashMap<usize, P>,
+    bends: &mut BTreeMap<Edge, Bend>,
+    tied: impl Fn(usize, usize) -> bool,
+) -> Opened {
+    let fixed: BTreeMap<Edge, bool> = bends.keys().map(|e| (*e, tied(e.0, e.1))).collect();
+    let mut out = Opened::default();
     let mut me = Ways {
         blocks,
         at,
-        bends,
+        bends: std::mem::take(bends),
         share: BTreeMap::new(),
     };
     let mut around: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -558,10 +656,10 @@ pub fn shape_edges<'a>(
     out.straightened = me.share.len();
     for (e, bend) in &me.bends {
         let share = me.share.get(e).copied().unwrap_or(1.0);
-        let most = bend.iter().map(|p| norm(*p)).fold(0.0, f64::max) * length(e);
+        let most = bend.iter().map(|p| norm(*p)).fold(0.0, f64::max) * distance(at[&e.0], at[&e.1]);
         out.off_shape = out.off_shape.max((1.0 - share) * most);
         if share > 0.0 {
-            out.through.insert(*e, me.points(e, share));
+            bends.insert(*e, bend.map(|p| p.map(|x| x * share)));
         }
     }
     out
@@ -783,4 +881,411 @@ pub fn nearest_opposite(
             }
         })
         .collect()
+}
+
+/// A structured part of the blocking (a superblock): its vertices in order,
+/// and what a copy of it has in common with it (its layout and family).
+pub struct Part {
+    pub list: Vec<usize>,
+    /// Its block edges, by the places of their ends in the list.
+    pub edges: Vec<(usize, usize)>,
+    /// The number of its first block; the others follow, in the same order
+    /// in every copy.
+    pub first: usize,
+    pub blocks: usize,
+    pub layout: String,
+}
+
+/// What [`lend`] did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Lent {
+    /// Blocks whose inside folds, before and after.
+    pub folded: [usize; 2],
+    /// Vertices that moved, and the farthest.
+    pub moved: usize,
+    pub farthest: f64,
+    /// Edges that took the way of their copies.
+    pub edges: usize,
+}
+
+/// A rotation and a shift.
+#[derive(Clone, Copy)]
+struct Motion {
+    turn: [P; 3],
+    from: P,
+    to: P,
+}
+
+impl Motion {
+    fn of(&self, p: P) -> P {
+        let d = sub(p, self.from);
+        [0, 1, 2].map(|i| {
+            self.to[i] + self.turn[i][0] * d[0] + self.turn[i][1] * d[1] + self.turn[i][2] * d[2]
+        })
+    }
+}
+
+/// The motion that carries the first point of every pair nearest to the
+/// second (least squares, by the unit quaternion: B. K. P. Horn, J. Opt.
+/// Soc. Am. A 4, 1987; the largest eigenvector by power iteration).
+fn motion(pairs: &[(P, P)]) -> Option<Motion> {
+    let n = pairs.len() as f64;
+    if pairs.len() < 4 {
+        return None;
+    }
+    let mean = |f: &dyn Fn(&(P, P)) -> P| {
+        [0, 1, 2].map(|i| pairs.iter().map(|p| f(p)[i]).sum::<f64>() / n)
+    };
+    let (from, to) = (mean(&|p| p.0), mean(&|p| p.1));
+    let mut s = [[0.0; 3]; 3];
+    let mut size = 0.0;
+    for (a, b) in pairs {
+        let (a, b) = (sub(*a, from), sub(*b, to));
+        size += norm(a) * norm(b);
+        for i in 0..3 {
+            for j in 0..3 {
+                s[i][j] += a[i] * b[j];
+            }
+        }
+    }
+    let [x, y, z] = s;
+    let m = [
+        [x[0] + y[1] + z[2], y[2] - z[1], z[0] - x[2], x[1] - y[0]],
+        [y[2] - z[1], x[0] - y[1] - z[2], x[1] + y[0], z[0] + x[2]],
+        [z[0] - x[2], x[1] + y[0], y[1] - x[0] - z[2], y[2] + z[1]],
+        [x[1] - y[0], z[0] + x[2], y[2] + z[1], z[2] - x[0] - y[1]],
+    ];
+    // no eigenvalue is below -size, so all of the shifted ones are positive
+    let mut q = [0.5, 0.5, 0.5, 0.5];
+    for start in 0..4 {
+        let mut v = [0.1; 4];
+        v[start] = 1.0;
+        for _ in 0..500 {
+            let w: [f64; 4] =
+                std::array::from_fn(|i| size * v[i] + (0..4).map(|j| m[i][j] * v[j]).sum::<f64>());
+            let l = w.iter().map(|x| x * x).sum::<f64>().sqrt();
+            if l.is_nan() || l <= 0.0 {
+                return None;
+            }
+            v = w.map(|x| x / l);
+        }
+        let value = |v: &[f64; 4]| -> f64 {
+            (0..4)
+                .map(|i| v[i] * (0..4).map(|j| m[i][j] * v[j]).sum::<f64>())
+                .sum()
+        };
+        if start == 0 || value(&v) > value(&q) {
+            q = v;
+        }
+    }
+    let [w, x, y, z] = q;
+    Some(Motion {
+        turn: [
+            [
+                w * w + x * x - y * y - z * z,
+                2.0 * (x * y - w * z),
+                2.0 * (x * z + w * y),
+            ],
+            [
+                2.0 * (x * y + w * z),
+                w * w - x * x + y * y - z * z,
+                2.0 * (y * z - w * x),
+            ],
+            [
+                2.0 * (x * z - w * y),
+                2.0 * (y * z + w * x),
+                w * w - x * x - y * y + z * z,
+            ],
+        ],
+        from,
+        to,
+    })
+}
+
+fn median(mut v: Vec<f64>) -> f64 {
+    v.sort_by(f64::total_cmp);
+    v.get(v.len() / 2).copied().unwrap_or(0.0)
+}
+
+/// Two parts are copies when their listed vertices, carried onto each
+/// other, lie within this share of the part's size (in the median).
+const COPY: f64 = 0.02;
+
+/// Rounds of [`lend`].
+const ROUNDS: usize = 8;
+
+/// The inner points of every edge from its bend.
+pub fn ways_of(at: &HashMap<usize, P>, bends: &BTreeMap<Edge, Bend>) -> BTreeMap<Edge, Vec<P>> {
+    bends
+        .iter()
+        .map(|(e, bend)| {
+            let (a, z) = (at[&e.0], at[&e.1]);
+            let l = distance(a, z);
+            let points = bend
+                .iter()
+                .enumerate()
+                .map(|(k, m)| {
+                    let c = chord(a, z, k);
+                    [0, 1, 2].map(|i| c[i] + m[i] * l)
+                })
+                .collect();
+            (*e, points)
+        })
+        .collect()
+}
+
+/// Whether the inside of a block folds: a grid of even cells interpolated
+/// from its twelve edges (transfinite interpolation, Gordon & Hall 1973) has
+/// a corner of no positive volume.
+fn folds(v: &[usize; 8], at: &HashMap<usize, P>, ways: &BTreeMap<Edge, Vec<P>>) -> bool {
+    const N: usize = POINTS + 1;
+    // the corner of the block with the ends of the three axes
+    const SLOT: [[[usize; 2]; 2]; 2] = [[[0, 4], [3, 7]], [[1, 5], [2, 6]]];
+    let along = |axis: usize, s: usize, t: usize| -> Vec<P> {
+        let slot = |r: usize| match axis {
+            0 => SLOT[r][s][t],
+            1 => SLOT[s][r][t],
+            _ => SLOT[s][t][r],
+        };
+        let (a, z) = (v[slot(0)], v[slot(1)]);
+        let mut mid = ways
+            .get(&key(a, z))
+            .cloned()
+            .unwrap_or_else(|| (0..POINTS).map(|k| chord(at[&a], at[&z], k)).collect());
+        if a > z && ways.contains_key(&key(a, z)) {
+            mid.reverse();
+        }
+        std::iter::once(at[&a]).chain(mid).chain([at[&z]]).collect()
+    };
+    let edges: [[[Vec<P>; 2]; 2]; 3] = std::array::from_fn(|axis| {
+        std::array::from_fn(|s| std::array::from_fn(|t| along(axis, s, t)))
+    });
+    let point = |c: [usize; 3]| -> P {
+        let u = c.map(|x| x as f64 / N as f64);
+        let w = |x: f64, s: usize| if s == 1 { x } else { 1.0 - x };
+        let mut p = [0.0; 3];
+        for s in 0..2 {
+            for t in 0..2 {
+                for (q, f) in [
+                    (edges[0][s][t][c[0]], w(u[1], s) * w(u[2], t)),
+                    (edges[1][s][t][c[1]], w(u[0], s) * w(u[2], t)),
+                    (edges[2][s][t][c[2]], w(u[0], s) * w(u[1], t)),
+                ] {
+                    p = [0, 1, 2].map(|i| p[i] + f * q[i]);
+                }
+                for r in 0..2 {
+                    let f = -2.0 * w(u[0], r) * w(u[1], s) * w(u[2], t);
+                    let q = at[&v[SLOT[r][s][t]]];
+                    p = [0, 1, 2].map(|i| p[i] + f * q[i]);
+                }
+            }
+        }
+        p
+    };
+    let grid: Vec<P> = (0..(N + 1).pow(3))
+        .map(|k| point([k % (N + 1), k / (N + 1) % (N + 1), k / (N + 1).pow(2)]))
+        .collect();
+    let node = |c: [usize; 3]| grid[c[0] + (N + 1) * (c[1] + (N + 1) * c[2])];
+    (0..N.pow(3) * 8).any(|k| {
+        let (cell, s) = (k / 8, k % 8);
+        let side = [s & 1, s >> 1 & 1, s >> 2];
+        let c = [cell % N, cell / N % N, cell / N.pow(2)];
+        let own: [usize; 3] = std::array::from_fn(|d| c[d] + side[d]);
+        let e: [P; 3] = std::array::from_fn(|d| {
+            let (mut lo, mut hi) = (own, own);
+            lo[d] = c[d];
+            hi[d] = c[d] + 1;
+            sub(node(hi), node(lo))
+        });
+        let j = scaled(e[0], e[1], e[2]);
+        j.is_nan() || j <= 0.0
+    })
+}
+
+/// The motions between the copies of each part that has some: `(part, copy,
+/// motion of the copy onto the part)`.
+fn copies(
+    parts: &[Part],
+    at: &HashMap<usize, P>,
+    listed: &impl Fn(usize) -> bool,
+) -> Vec<(usize, usize, Motion)> {
+    let mut groups: BTreeMap<(&str, usize), Vec<usize>> = BTreeMap::new();
+    for (k, p) in parts.iter().enumerate() {
+        groups.entry((&p.layout, p.list.len())).or_default().push(k);
+    }
+    let mut out = Vec::new();
+    for group in groups.values() {
+        for &k in group {
+            let own = &parts[k].list;
+            for &c in group.iter().filter(|c| **c != k) {
+                let mut pairs: Vec<(P, P)> = parts[c]
+                    .list
+                    .iter()
+                    .zip(own)
+                    .filter(|(a, b)| listed(**a) && listed(**b))
+                    .map(|(a, b)| (at[a], at[b]))
+                    .collect();
+                // twice more without the listed vertices that do not fit
+                let mut found = motion(&pairs);
+                for _ in 0..2 {
+                    let Some(m) = found else { break };
+                    let off = |p: &(P, P)| distance(m.of(p.0), p.1);
+                    let limit = 3.0 * median(pairs.iter().map(off).collect());
+                    let good: Vec<(P, P)> =
+                        pairs.iter().filter(|p| off(p) <= limit).copied().collect();
+                    if good.len() < 4 || good.len() == pairs.len() {
+                        break;
+                    }
+                    pairs = good;
+                    found = motion(&pairs);
+                }
+                let Some(m) = found else { continue };
+                let size = pairs
+                    .iter()
+                    .map(|p| distance(p.1, m.to))
+                    .fold(0.0f64, f64::max);
+                let off = median(pairs.iter().map(|p| distance(m.of(p.0), p.1)).collect());
+                if off <= COPY * size {
+                    out.push((k, c, m));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Where a block folds inside, take its guessed vertices and the ways of its
+/// edges from the copies of its part that do not. The blocking of a machine
+/// repeats one passage around the axis; every copy has its vertices guessed
+/// on its own, from geometry that differs a little, and here and there one
+/// goes wrong. A vertex goes to the median of its places in the good copies,
+/// carried over by the motion between the listed vertices of the two; what
+/// is good stays. `held` names the edges that follow a curve of the file.
+pub fn lend(
+    blocks: &[[usize; 8]],
+    parts: &[Part],
+    at: &mut HashMap<usize, P>,
+    bends: &mut BTreeMap<Edge, Bend>,
+    listed: impl Fn(usize) -> bool,
+    held: impl Fn(usize, usize) -> bool,
+) -> Lent {
+    let mut out = Lent::default();
+    let start = at.clone();
+    let folded = |at: &HashMap<usize, P>, bends: &BTreeMap<Edge, Bend>| -> Vec<bool> {
+        let ways = ways_of(at, bends);
+        blocks.iter().map(|v| folds(v, at, &ways)).collect()
+    };
+    let count = |f: &[bool]| f.iter().filter(|x| **x).count();
+    let mut bad = folded(at, bends);
+    out.folded = [count(&bad); 2];
+    if out.folded[0] == 0 {
+        return out;
+    }
+    eprintln!(
+        "S6 {:?}",
+        bad.iter()
+            .enumerate()
+            .filter(|x| *x.1)
+            .map(|x| x.0)
+            .collect::<Vec<_>>()
+    );
+    let motions = copies(parts, at, &listed);
+    eprintln!("S6 {} motions", motions.len());
+    let mut best = (out.folded[0], at.clone(), bends.clone());
+    let mut took = std::collections::BTreeSet::new();
+    // a block that folds in most copies too has no good one to learn from,
+    // and its vertices would only spoil the blocks around it
+    let mut hopeful = vec![false; blocks.len()];
+    for (k, part) in parts.iter().enumerate() {
+        for i in 0..part.blocks {
+            let of: Vec<bool> = motions
+                .iter()
+                .filter(|(own, _, _)| *own == k)
+                .map(|(_, c, _)| bad[parts[*c].first + i])
+                .collect();
+            hopeful[part.first + i] = 2 * count(&of) < of.len();
+        }
+    }
+    for _ in 0..ROUNDS {
+        let mut sick = std::collections::BTreeSet::new();
+        let mut sick_edges = std::collections::BTreeSet::new();
+        for (v, _) in blocks
+            .iter()
+            .zip(bad.iter().zip(&hopeful))
+            .filter(|(_, (b, h))| **b && **h)
+        {
+            sick.extend(v.iter().copied());
+            sick_edges.extend(EDGES.iter().flatten().map(|&(a, z)| key(v[a], v[z])));
+        }
+        let mut places: BTreeMap<usize, Vec<P>> = BTreeMap::new();
+        let mut turns: BTreeMap<Edge, Vec<Bend>> = BTreeMap::new();
+        for (k, c, m) in &motions {
+            let (own, other) = (&parts[*k].list, &parts[*c].list);
+            for (b, a) in own.iter().zip(other) {
+                if sick.contains(b) && !listed(*b) && !sick.contains(a) {
+                    places.entry(*b).or_default().push(m.of(at[a]));
+                }
+            }
+            for &(i, j) in &parts[*k].edges {
+                let (e, f) = (key(own[i], own[j]), key(other[i], other[j]));
+                if !sick_edges.contains(&e) || held(e.0, e.1) || sick_edges.contains(&f) {
+                    continue;
+                }
+                let mut bend = bends.get(&f).copied().unwrap_or([[0.0; 3]; POINTS]);
+                if (own[i] < own[j]) != (other[i] < other[j]) {
+                    bend.reverse();
+                }
+                turns
+                    .entry(e)
+                    .or_default()
+                    .push(bend.map(|d| [0, 1, 2].map(|i| dot(m.turn[i], d))));
+            }
+        }
+        if places.is_empty() && turns.is_empty() {
+            break;
+        }
+        for (n, p) in places {
+            at.insert(
+                n,
+                [0, 1, 2].map(|i| median(p.iter().map(|x| x[i]).collect())),
+            );
+        }
+        for (e, b) in turns {
+            let bend = std::array::from_fn(|k| {
+                [0, 1, 2].map(|i| median(b.iter().map(|x| x[k][i]).collect()))
+            });
+            took.insert(e);
+            bends.insert(e, bend);
+        }
+        bad = folded(at, bends);
+        let now = count(&bad);
+        eprintln!(
+            "S6 {now} {:?}",
+            bad.iter()
+                .enumerate()
+                .filter(|x| *x.1)
+                .map(|x| x.0)
+                .collect::<Vec<_>>()
+        );
+        if now < best.0 {
+            best = (now, at.clone(), bends.clone());
+        }
+        if now == 0 {
+            break;
+        }
+    }
+    (out.folded[1], *at, *bends) = best;
+    out.edges = took.len();
+    for (n, p) in &start {
+        let d = distance(*p, at[n]);
+        if d > 0.0 {
+            out.moved += 1;
+            out.farthest = out.farthest.max(d);
+        }
+    }
+    out
+}
+
+fn dot(a: P, b: P) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }

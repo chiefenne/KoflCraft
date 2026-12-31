@@ -320,6 +320,7 @@ pub fn import(
     }
     let mut blocks: Vec<Block> = Vec::new();
     let (mut dead, mut supers, mut placed) = (0usize, 0usize, 0usize);
+    let mut parts: Vec<icem_repair::Part> = Vec::new();
     let mut i = 0;
     while i < tokens.len() {
         if tokens[i] != "{" {
@@ -436,6 +437,19 @@ pub fn import(
             },
             id,
         )?;
+        parts.push(icem_repair::Part {
+            list: list.clone(),
+            edges: lattice_edges(dims),
+            first: blocks.len(),
+            blocks: (dims[0] - 1) * (dims[1] - 1) * (dims[2] - 1),
+            layout: format!(
+                "{name} {dims:?} {:?}",
+                axes.iter()
+                    .flatten()
+                    .map(|&(d, k)| cells_of(d, k))
+                    .collect::<Result<Vec<_>, _>>()?
+            ),
+        });
         let at = |a: usize, b: usize, c: usize| list[a + dims[0] * (b + dims[1] * c)];
         for c in 0..dims[2] - 1 {
             for b in 0..dims[1] - 1 {
@@ -579,12 +593,13 @@ pub fn import(
         .collect();
     let lists: Vec<[usize; 8]> = blocks.iter().map(|b| b.corners).collect();
     let mut at: HashMap<usize, [f64; 3]> = nodes.iter().map(|(n, v)| (*n, v.p)).collect();
-    let repaired = icem_repair::unfold(&lists, &mut at, &free, &tin_surfaces, |a, z| {
+    let tie = |a: usize, z: usize| {
         edge_curve
             .get(&(a.min(z), a.max(z)))
             .and_then(|c| composite_poly.get(c))
             .map(Vec::as_slice)
-    });
+    };
+    let repaired = icem_repair::unfold(&lists, &mut at, &free, &tin_surfaces, tie);
     for n in free.keys() {
         if let (Some(node), Some(p)) = (nodes.get_mut(n), at.get(n)) {
             node.p = *p;
@@ -662,25 +677,41 @@ pub fn import(
             }
         }
     }
-    let shaped = icem_repair::shape_edges(
+    let shape = |at: &HashMap<usize, [f64; 3]>| {
+        icem_repair::shape_edges(
+            &lists,
+            at,
+            tie,
+            |face| face_family.contains_key(face),
+            |a, z| {
+                edge_surfaces
+                    .get(&(a.min(z), a.max(z)))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|f| by_family.get(*f))
+                    .collect()
+            },
+        )
+    };
+    let mut shaped = shape(&at);
+    let on_curve = |a: usize, z: usize| tie(a, z).is_some();
+    icem_repair::open_corners(&lists, &at, &mut shaped.bends, on_curve);
+    let lent = icem_repair::lend(
         &lists,
-        &at,
-        |a, z| {
-            edge_curve
-                .get(&(a.min(z), a.max(z)))
-                .and_then(|c| composite_poly.get(c))
-                .map(Vec::as_slice)
-        },
-        |face| face_family.contains_key(face),
-        |a, z| {
-            edge_surfaces
-                .get(&(a.min(z), a.max(z)))
-                .into_iter()
-                .flatten()
-                .filter_map(|f| by_family.get(*f))
-                .collect()
-        },
+        &parts,
+        &mut at,
+        &mut shaped.bends,
+        |n| nodes[&n].entity != PLACED,
+        on_curve,
     );
+    let opened = icem_repair::open_corners(&lists, &at, &mut shaped.bends, on_curve);
+    eprintln!("S6 {lent:?}");
+    let through = icem_repair::ways_of(&at, &shaped.bends);
+    for n in free.keys() {
+        if let (Some(node), Some(p)) = (nodes.get_mut(n), at.get(n)) {
+            node.p = *p;
+        }
+    }
 
     // vertices of the live blocks, in node order
     let mut index: BTreeMap<usize, usize> = BTreeMap::new();
@@ -830,7 +861,7 @@ pub fn import(
                 }
             }
             let mut curve = CurveFile::Line;
-            if let Some(mid) = shaped.through.get(&key) {
+            if let Some(mid) = through.get(&key) {
                 let mut through: Vec<[f64; 3]> = mid.iter().map(|p| p.map(|x| x * scale)).collect();
                 if from > to {
                     through.reverse();
@@ -1090,9 +1121,9 @@ pub fn import(
         "edges_on_surfaces": shaped.on_surfaces,
         "edges_bent_between": shaped.between,
         "placed_vertices_on_surfaces": on_surface.len(),
-        "folded_blocks": {"before": repaired.folded[0], "after": shaped.folded},
+        "folded_blocks": {"before": repaired.folded[0], "after": opened.folded},
         "placed_vertices_moved": {"count": repaired.moved, "farthest": repaired.farthest * scale},
-        "straightened_edges": {"count": shaped.straightened, "farthest": shaped.off_shape * scale},
+        "straightened_edges": {"count": opened.straightened, "farthest": opened.off_shape * scale},
         "edges_with_the_spacing_of_an_opposite_edge": taken_over,
         "edges_shorter_than_their_end_cells": too_long,
         "blocks": blocks.len(),
@@ -1140,6 +1171,18 @@ const PLACED: usize = usize::MAX;
 struct Curves<'a> {
     tied: &'a HashMap<(usize, usize), usize>,
     polylines: &'a HashMap<usize, Vec<[f64; 3]>>,
+}
+
+/// The block edges of a superblock of `dims` vertices, by the places of
+/// their ends in its vertex list.
+fn lattice_edges(dims: [usize; 3]) -> Vec<(usize, usize)> {
+    let step = [1, dims[0], dims[0] * dims[1]];
+    let count = dims[0] * dims[1] * dims[2];
+    (0..count)
+        .flat_map(|k| (0..3).map(move |axis| (k, axis)))
+        .filter(|&(k, axis)| k / step[axis] % dims[axis] + 1 < dims[axis])
+        .map(|(k, axis)| (k, k + step[axis]))
+        .collect()
 }
 
 /// Block vertices a superblock lists but `NODES` does not (the vertices of a

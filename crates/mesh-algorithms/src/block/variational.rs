@@ -61,6 +61,9 @@ use super::grid::{BlockGrid, FineFace, boundary_faces, fine_faces};
 use super::{corner_edges, slot_corner};
 use mesh_core::block::{BLOCK_FACES, corner_slot};
 
+mod untangle;
+pub use untangle::{Untangled, has_folds, untangle};
+
 /// Options of the variational smoother.
 #[derive(Clone, Debug, PartialEq)]
 pub struct VariationalOptions {
@@ -337,9 +340,12 @@ struct WallLine {
 }
 
 fn corners(grid: &BlockGrid) -> Vec<Corner> {
-    let x = &grid.points;
-    let mut out = Vec::with_capacity(grid.hexes.len() * 8);
-    for h in &grid.hexes {
+    corners_of(&grid.hexes, &grid.points)
+}
+
+fn corners_of(hexes: &[[usize; 8]], x: &[Vec3]) -> Vec<Corner> {
+    let mut out = Vec::with_capacity(hexes.len() * 8);
+    for h in hexes {
         let p = h.map(|v| x[v]);
         for slot in 0..8 {
             let c = slot_corner(slot);
@@ -644,6 +650,9 @@ fn offsets(freedom: &[Freedom], ties: &[Tie]) -> (Vec<usize>, usize, Vec<Option<
 
 struct Problem<'a> {
     x0: Vec<Vec3>,
+    /// The grid's nodes the problem is about, when it is a part of the
+    /// grid: `att` knows a node by its number in the grid.
+    names: Option<&'a [usize]>,
     freedom: Vec<Freedom>,
     /// First free coordinate of each node (the nodes of a tied ring share
     /// theirs).
@@ -674,6 +683,11 @@ struct Problem<'a> {
 }
 
 impl Problem<'_> {
+    /// The number of node `v` in the grid.
+    fn name(&self, v: usize) -> usize {
+        self.names.map_or(v, |n| n[v])
+    }
+
     fn positions(&self, u: &[f64]) -> Vec<Vec3> {
         self.positions_normals(u).0
     }
@@ -695,7 +709,7 @@ impl Problem<'_> {
             if self.freedom[v].dofs() > 0 {
                 let hints = self.hints.get(i).unwrap_or(&[None; 2]);
                 self.att
-                    .project_with_normals_near(v, x[v], self.scale[v], hints)
+                    .project_with_normals_near(self.name(v), x[v], self.scale[v], hints)
             } else {
                 (x[v], [Vec3::ZERO; 2], 0)
             }
@@ -734,7 +748,7 @@ impl Problem<'_> {
         let hints = self.over_curved(&|i| {
             let v = self.curved[i];
             // a node moves about a cell between rebases at most
-            self.att.hints(v, self.x0[v], self.scale[v])
+            self.att.hints(self.name(v), self.x0[v], self.scale[v])
         });
         self.hints = hints;
     }
@@ -750,7 +764,7 @@ impl Problem<'_> {
         self.take_hints();
         for &v in &self.curved {
             let old = self.freedom[v];
-            let mut new = freedom_at(self.att, v, self.x0[v]);
+            let mut new = freedom_at(self.att, self.name(v), self.x0[v]);
             if let Some(t) = self.tie_of[v] {
                 let tie = &self.ties[t];
                 // (a pair's twin follows its lead below)
@@ -944,6 +958,7 @@ pub fn smooth_variational_with(
     let curved_nodes = curved.len();
     let mut problem = Problem {
         x0: grid.points.clone(),
+        names: None,
         freedom: freedom.clone(),
         offset,
         dofs,
