@@ -32,6 +32,10 @@ pub const SETTINGS_FORMAT: &str = "koflcraft.mesh-settings";
 /// 2 (2026-12-26): `units`, millimetres for an STL that does not say them.
 /// A file of version 1 without `units` keeps the numbers of the STL.
 pub const SETTINGS_VERSION: u32 = 3;
+/// The version written for a 2D part. Version 3 changed the layers at the
+/// openings of a 3D mesh only, and a MurmelCraft that reads up to 2 opens
+/// the blocks with these settings.
+pub const SETTINGS_VERSION_2D: u32 = 2;
 
 /// The settings of a mesh build.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
