@@ -1,1 +1,0 @@
-- **2D blocks with the mouse.** The guide and PL-23 say how MurmelCraft's flat view makes the changes of `kofl section set-blocks`: drag a corner, set cells, split a block or its row by a right click, delete, save, then `kofl mesh PLAN/blocks.json OUT`.

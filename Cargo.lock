@@ -305,7 +305,7 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "koflcraft"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-algorithms",
  "mesh-core",
@@ -385,7 +385,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "mesh-acceptance"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-core",
  "mesh-engine",
@@ -395,7 +395,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-algorithms"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "block-smoother",
  "mesh-core",
@@ -406,7 +406,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-blocking"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-algorithms",
  "mesh-core",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-cli"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "mesh-mcp",
@@ -428,14 +428,14 @@ dependencies = [
 
 [[package]]
 name = "mesh-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "mesh-engine"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-algorithms",
  "mesh-blocking",
@@ -455,7 +455,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-features"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-query",
  "mesh-step",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-flow"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "mesh-step",
@@ -475,7 +475,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-geometry"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-core",
  "mesh-query",
@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-io"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "blake3",
  "cap-std",
@@ -499,7 +499,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-mcp"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-engine",
  "mesh-tools",
@@ -510,7 +510,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-porous"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-query",
  "naga",
@@ -520,18 +520,18 @@ dependencies = [
 
 [[package]]
 name = "mesh-quality"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-core",
 ]
 
 [[package]]
 name = "mesh-query"
-version = "1.1.0"
+version = "1.2.0"
 
 [[package]]
 name = "mesh-step"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -541,7 +541,7 @@ dependencies = [
 
 [[package]]
 name = "mesh-tools"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "mesh-engine",
  "serde",
@@ -1024,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "serde",
  "serde_json",

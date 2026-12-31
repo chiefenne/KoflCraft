@@ -1,1 +1,0 @@
-- **The quick start says which KoflCraft it needs.** Version 1.1.0 or newer; an older one stops with `unknown field units` ([quick start](docs/quickstart.md#before-you-start)).

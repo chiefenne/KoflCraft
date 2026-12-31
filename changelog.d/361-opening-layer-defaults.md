@@ -1,2 +1,0 @@
-- **Defaults give way to what you set.** `mesher.core hex_core`, shells, zones and `layers.yield_on` failed on a part with several openings, because the layers at the openings are on by default. They are now left off, with a note. With `layers.openings` in the settings the combination is refused at once, with the way out.
-- **All problems of the settings in one message**, before the mesh is made. A wrong patch name comes with the names the part has; the Voronoi core on a part with patches without wall layers is refused at once with their names.

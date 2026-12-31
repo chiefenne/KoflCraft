@@ -610,7 +610,7 @@ J=test-fixtures/quickstart-junction
 kofl mesh $J/t_junction.stl junction --patches $J/patches_ready.json --settings openings.json
 ```
 
-About 20 seconds, 27,766 cells. Read "Layers at the openings" in the
+About 20 seconds, 21,467 cells. Read "Layers at the openings" in the
 summary: `inlet_cold` has the default (3 layers from 4.5 to 6.4 mm), the
 other two what is set. Too many layers are refused with a count and a first
 height that fit; try `"count": 15`. All keys:
