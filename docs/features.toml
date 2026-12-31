@@ -2067,9 +2067,18 @@ id = "icem-blocking-import"
 title = "ICEM CFD blocking import: .blk and the families of its .tin into a block topology (icem.import)"
 requirements = ["BS-37", "BS-06"]
 grade = "partial"
-how = "A made-up blocking in the layout read from the sample files imports to one live block with its interval counts (nodes minus one), the dead block left out, an edge's bunching as a growth law at the end it was listed for, scaled, and one patch per family with its role; faces with a tie go to the family of most surfaces and are counted in the report. A file that is not a blocking and a block that lists too few vertices are refused. On the maintainer's own blocking of a draft tube (not in the repository) the import gives its live blocks with their edge laws and the patches inlet, outlet and wall, and a coarsened copy meshes with min scaled Jacobian 0.64"
+how = "A made-up blocking in the layout read from the sample files imports to one live block with its interval counts (nodes minus one), the dead block left out, an edge's bunching as a growth law at the end it was listed for, scaled, and one patch per family with its role; faces with a tie go to the family of most surfaces and are counted in the report. A file that is not a blocking and a block that lists too few vertices are refused. On the maintainer's own blocking of a draft tube (not in the repository) the import gives its live blocks with their edge laws and the patches inlet, outlet and wall, and a coarsened copy meshes with min scaled Jacobian 0.64. The maintainer's two large blockings (a blade passage of 525 blocks and 5.64 million cells, a distributor of 3,102 blocks and 3.44 million cells; not in the repository) import without a folded block and mesh without a folded or tangled cell"
 tests = [
   "crates/mesh-engine/src/icem.rs::imports_a_made_up_blocking",
+  "crates/mesh-engine/src/icem.rs::a_listed_face_takes_the_family_of_the_file",
+  "crates/mesh-engine/src/icem_repair.rs::the_turn_of_a_block_follows_from_its_neighbours",
+  "crates/mesh-engine/src/icem_repair.rs::a_guessed_vertex_goes_where_its_blocks_are_valid",
+  "crates/mesh-engine/src/icem_repair.rs::a_folded_copy_takes_its_vertex_from_the_good_ones",
+  "crates/mesh-engine/src/icem_repair.rs::an_edge_is_bent_back_only_where_it_folds",
+  "crates/mesh-algorithms/src/block/grid.rs::a_narrow_face_stays_on_its_bend",
+  "crates/mesh-algorithms/src/block/grid.rs::a_bent_block_takes_the_fill_without_folds",
+  "crates/mesh-algorithms/src/block/variational/untangle.rs::only_the_place_around_a_fold_moves",
+  "crates/mesh-algorithms/src/block/variational/untangle.rs::a_tangled_cell_without_a_folded_corner_is_found",
   "crates/mesh-engine/src/icem.rs::refuses_what_it_cannot_read",
   "crates/mesh-engine/src/icem.rs::a_split_vertex_takes_the_layout_of_the_parallel_line",
   "crates/mesh-engine/src/icem.rs::a_split_vertex_near_an_end_keeps_the_distance_from_it",
@@ -2078,7 +2087,7 @@ tests = [
   "crates/mesh-engine/src/icem_curves.rs::a_vertex_goes_onto_a_curve_and_a_surface",
 ]
 commands = ["kofl call icem.import --input import.json"]
-gaps = "Edges follow the .tin curves only where EDGE_CURVES ties them; the places of split vertices are guessed from the files and tested on made-up lattices; surface trims are not applied; collapsed blocks are refused; the ICEM spline law gets even cells; two numbers per edge row are not understood; only ICEM CFD 14 text files were read"
+gaps = "The inside of a wall face is interpolated from its edges, not projected onto the .tin surface; the places of split vertices are guessed from the files and tested on made-up lattices; surface trims are not applied; collapsed blocks are refused; the ICEM spline law gets the spacing of an opposite edge; two numbers per edge row are not understood; only ICEM CFD 14 text files were read; without smoothing the two large meshes keep strongly skewed cells (min scaled Jacobian 0.0007 and 0.004), and smoothing them was not run"
 
 [[feature]]
 id = "mesh-connect"
