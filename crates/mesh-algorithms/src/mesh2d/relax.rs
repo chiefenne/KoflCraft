@@ -274,6 +274,7 @@ fn run(
         max_iterations: iterations,
         inner_iterations: iterations.clamp(1, 100),
         tolerance: 1e-4,
+        unfold: None,
     };
     let outcome = minimise(&mut problem, dofs, &weight, smallest, &limits, &mut |_| {});
     let x = problem.positions(&outcome.u);

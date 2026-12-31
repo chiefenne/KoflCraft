@@ -1000,6 +1000,7 @@ pub fn smooth_variational_with(
         max_iterations: options.max_iterations,
         inner_iterations: options.inner_iterations,
         tolerance: options.tolerance,
+        unfold: None,
     };
     let out = minimise(&mut problem, dofs, &weight, hmin, &limits, progress);
     let (u, energy, eps, d0) = (out.u, out.energy_after, out.epsilon, out.min_det_before);
@@ -1100,6 +1101,7 @@ mod tests {
             .filter(|&v| freedom[v].dofs() > 0 && !only_planes(att, v))
             .collect();
         Problem {
+            names: None,
             x0: grid.points.clone(),
             freedom,
             offset,

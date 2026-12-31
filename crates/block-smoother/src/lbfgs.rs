@@ -44,7 +44,17 @@ pub struct Limits {
     /// Stop when an outer step lowers the energy by less than this
     /// fraction and no corner is folded.
     pub tolerance: f64,
+    /// Only unfold: stop as soon as every corner has at least this det J.
+    /// ε then follows the fold alone, ε² = ε₀² + 0.04 det² with the most
+    /// folded corner's det (the other rule of the same authors), which
+    /// reaches the barrier in far fewer steps than eq. 6.
+    pub unfold: Option<f64>,
 }
+
+/// ε₀ of [`Limits::unfold`].
+const UNFOLD_EPSILON: f64 = 1e-3;
+/// Outer steps without a less folded corner after which unfolding ends.
+const UNFOLD_STALL: usize = 12;
 
 /// Where the minimiser is, after each descent step.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,12 +104,18 @@ pub fn minimise(
     let (_, _, d0) = problem.evaluate(&u, 0.0);
     // A valid start needs no regularisation beyond a thin barrier; a
     // folded start begins with ε = 1 (eq. 6 of the paper).
-    let mut eps = if d0 > 0.0 { BARRIER * d0.min(1.0) } else { 1.0 };
+    let by_fold = |d: f64| UNFOLD_EPSILON.hypot(0.2 * d.min(0.0));
+    let mut eps = match limits.unfold {
+        Some(_) => by_fold(d0),
+        None if d0 > 0.0 => BARRIER * d0.min(1.0),
+        None => 1.0,
+    };
     let (mut energy, mut g, mut dmin) = problem.evaluate(&u, eps);
     let energy_before = energy;
     let mut iterations = 0;
     let mut outer = 0;
     let mut converged = false;
+    let mut opened = (f64::NEG_INFINITY, 0);
     while iterations < limits.max_iterations && dofs > 0 {
         outer += 1;
         let start_energy = energy;
@@ -212,6 +228,18 @@ pub fn minimise(
             }
         }
         // ε update (eq. 6 of the paper)
+        if let Some(least) = limits.unfold {
+            if dmin >= least {
+                converged = true;
+                break;
+            }
+            // what the fixed nodes fold stays folded
+            if opened.0 == f64::NEG_INFINITY || dmin > opened.0 + 0.01 * opened.0.abs() {
+                opened = (dmin, outer);
+            } else if outer >= opened.1 + UNFOLD_STALL {
+                break;
+            }
+        }
         let sigma = (1.0 - energy / start_energy).max(0.1);
         let decrease = (start_energy - energy) / start_energy.abs().max(f64::MIN_POSITIVE);
         let barrier = BARRIER * dmin.min(1.0);
@@ -227,7 +255,9 @@ pub fn minimise(
             (1.0 - sigma) * eps
         };
         // a valid grid keeps a thin barrier
-        eps = if dmin > 0.0 {
+        eps = if limits.unfold.is_some() {
+            by_fold(dmin)
+        } else if dmin > 0.0 {
             new_eps.max(barrier)
         } else {
             new_eps

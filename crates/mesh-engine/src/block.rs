@@ -1078,10 +1078,8 @@ fn unfold(
     if let Some(show) = crate::progress::sink() {
         show("progress: repairing the places with folded cells");
     }
-    let t0 = std::time::Instant::now();
     let u = algo::variational::untangle(grid, options)
         .map_err(|e| EngineError::new(ErrorCode::GenerationFailed, e))?;
-    eprintln!("S6 {u:?} {:?}", t0.elapsed());
     Ok((u.folded_before > 0).then(|| {
         json!({"folded_cells": {"before": u.folded_before, "after": u.folded_after},
                "places": u.patches, "moved_nodes": u.moved, "farthest_move": u.farthest})

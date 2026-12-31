@@ -320,6 +320,7 @@ pub fn smooth_with(
         max_iterations: options.max_iterations,
         inner_iterations: options.inner_iterations,
         tolerance: options.tolerance,
+        unfold: None,
     };
     let out = minimise(&mut problem, dofs, &weight, hmin, &limits, progress);
     if !out.energy_after.is_finite() {

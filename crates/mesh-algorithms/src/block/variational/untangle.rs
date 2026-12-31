@@ -17,19 +17,26 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use block_smoother::lbfgs::{Limits, minimise};
+use mesh_core::block::corner_slot;
 use mesh_core::geometry::Vec3;
 
 use super::super::attach::{AttachOptions, attach, only_planes};
-use super::super::corner_edges;
 use super::super::grid::BlockGrid;
-use super::{Problem, VariationalOptions, corners_of, freedoms, offsets, tie_rings, tie_twins};
+use super::super::{corner_edges, slot_corner};
+use super::{
+    Corner, Problem, VariationalOptions, corners_of, freedoms, offsets, tie_rings, tie_twins,
+};
+use crate::tangle::{Shell, tangled};
 
 /// The rounds: how many cells around a folded one move, and whether nodes
 /// on curved walls slide. The walls stay as they are as long as that is
 /// enough.
-const ROUNDS: [(usize, bool); 5] = [(2, false), (4, false), (4, true), (8, true), (16, true)];
+const ROUNDS: [(usize, bool); 5] = [(2, false), (4, false), (2, true), (4, true), (8, true)];
 /// Descent steps for one patch, all outer steps together.
-const STEPS: usize = 1500;
+const STEPS: usize = 4000;
+/// A patch is done when every corner has this det J against its target. A
+/// cell can still be tangled then: the patch goes on to the next value.
+const OPEN: [f64; 3] = [1e-3, 0.05, 0.2];
 /// Descent steps per value of ε.
 const INNER: usize = 50;
 
@@ -54,25 +61,112 @@ fn folded(p: &[Vec3; 8]) -> bool {
     })
 }
 
-/// The cells with a folded corner.
-fn folded_cells(grid: &BlockGrid) -> Vec<usize> {
+/// The faces of a cell, outward, by its slots.
+fn rings() -> [[usize; 4]; 6] {
+    let at = corner_slot;
+    [
+        [at(0, 0, 0), at(0, 0, 1), at(0, 1, 1), at(0, 1, 0)],
+        [at(1, 0, 0), at(1, 1, 0), at(1, 1, 1), at(1, 0, 1)],
+        [at(0, 0, 0), at(1, 0, 0), at(1, 0, 1), at(0, 0, 1)],
+        [at(0, 1, 0), at(0, 1, 1), at(1, 1, 1), at(1, 1, 0)],
+        [at(0, 0, 0), at(0, 1, 0), at(1, 1, 0), at(1, 0, 0)],
+        [at(0, 0, 1), at(1, 0, 1), at(1, 1, 1), at(0, 1, 1)],
+    ]
+}
+
+/// Whether the cell has a folded corner, or two of its warped faces pass
+/// through each other though no corner is folded ([`tangled`]): the
+/// hand-off refuses both.
+fn broken(p: &[Vec3; 8], rings: &[[usize; 4]; 6], shell: &mut Shell) -> bool {
+    folded(p) || {
+        let centre = p.iter().fold(Vec3::ZERO, |s, &q| s + q) / 8.0;
+        tangled(shell, p, rings.iter().map(<[usize; 4]>::as_slice), centre)
+    }
+}
+
+/// The cells to repair ([`broken`]).
+fn broken_cells(grid: &BlockGrid) -> Vec<usize> {
+    let (rings, mut shell) = (rings(), Shell::default());
     (0..grid.hexes.len())
-        .filter(|&c| folded(&grid.hexes[c].map(|v| grid.points[v])))
+        .filter(|&c| broken(&grid.hexes[c].map(|v| grid.points[v]), &rings, &mut shell))
         .collect()
 }
 
-/// Whether a cell of the grid has a folded corner.
+/// Sweeps of [`even_targets`].
+const EVEN: usize = 20;
+
+/// The energy aims at the edge lengths of the grid it starts from. Those of
+/// folded cells are no aim, so every edge takes the mean (of the logarithms)
+/// of the edges opposite to it in its cells, over a few cells.
+fn even_targets(hexes: &[[usize; 8]], corners: &mut [Corner]) {
+    // the edges of a cell, axis after axis, by the slots of their ends
+    let ends: Vec<[usize; 2]> = (0..3)
+        .flat_map(|axis| {
+            (0..8)
+                .filter(move |&s| slot_corner(s)[axis] == 0)
+                .map(move |s| {
+                    let mut o = slot_corner(s);
+                    o[axis] = 1;
+                    [s, corner_slot(o[0], o[1], o[2])]
+                })
+        })
+        .collect();
+    let mut number: HashMap<(usize, usize), usize> = HashMap::new();
+    let of: Vec<[usize; 12]> = hexes
+        .iter()
+        .map(|h| {
+            std::array::from_fn(|k| {
+                let [a, b] = ends[k].map(|s| h[s]);
+                let next = number.len();
+                *number.entry((a.min(b), a.max(b))).or_insert(next)
+            })
+        })
+        .collect();
+    let edge = |c: &Corner, axis: usize| {
+        let (a, b) = (c.node, c.nb[axis]);
+        number[&(a.min(b), a.max(b))]
+    };
+    let mut length = vec![0.0; number.len()];
+    for c in corners.iter() {
+        for axis in 0..3 {
+            length[edge(c, axis)] = -c.inv_h[axis].ln();
+        }
+    }
+    for _ in 0..EVEN {
+        let mut sum = vec![(0.0, 0.0); length.len()];
+        for e in &of {
+            for axis in e.chunks(4) {
+                let mean = axis.iter().map(|&k| length[k]).sum::<f64>() / 4.0;
+                for &k in axis {
+                    sum[k].0 += mean;
+                    sum[k].1 += 1.0;
+                }
+            }
+        }
+        for (l, (s, n)) in length.iter_mut().zip(sum) {
+            *l = s / n;
+        }
+    }
+    for c in corners.iter_mut() {
+        for axis in 0..3 {
+            c.inv_h[axis] = (-length[edge(c, axis)]).exp();
+        }
+    }
+}
+
+/// Whether a cell of the grid is folded or tangled.
 pub fn has_folds(grid: &BlockGrid) -> bool {
+    let (rings, mut shell) = (rings(), Shell::default());
     grid.hexes
         .iter()
-        .any(|h| folded(&h.map(|v| grid.points[v])))
+        .any(|h| broken(&h.map(|v| grid.points[v]), &rings, &mut shell))
 }
 
 /// Unfold the grid in place where cells are folded. The nodes far from
 /// folded cells keep their bits; a grid without folded cells is left as it
 /// is.
 pub fn untangle(grid: &mut BlockGrid, options: &VariationalOptions) -> Result<Untangled, String> {
-    let mut bad = folded_cells(grid);
+    let mut bad = broken_cells(grid);
     let mut out = Untangled {
         folded_before: bad.len(),
         folded_after: bad.len(),
@@ -82,7 +176,6 @@ pub fn untangle(grid: &mut BlockGrid, options: &VariationalOptions) -> Result<Un
         return Ok(out);
     }
     let start = grid.points.clone();
-    let t0 = std::time::Instant::now();
     let threads = match options.threads {
         0 => std::thread::available_parallelism().map_or(1, usize::from),
         t => t,
@@ -208,12 +301,13 @@ pub fn untangle(grid: &mut BlockGrid, options: &VariationalOptions) -> Result<Un
                 .map(|&c| here.hexes[c].map(|v| place[&v]))
                 .collect();
             let x0: Vec<Vec3> = names.iter().map(|&v| points[v]).collect();
-            let corners = corners_of(&hexes, &x0);
+            let mut corners = corners_of(&hexes, &x0);
+            even_targets(&hexes, &mut corners);
             if corners
                 .iter()
                 .any(|c| c.inv_h.iter().any(|h| !h.is_finite()))
             {
-                return Err("a hexahedron of the grid has an edge of zero length".into());
+                return Ok(Vec::new());
             }
             let mut scale = vec![f64::INFINITY; names.len()];
             let mut hmin = f64::INFINITY;
@@ -223,9 +317,15 @@ pub fn untangle(grid: &mut BlockGrid, options: &VariationalOptions) -> Result<Un
                 hmin = hmin.min(h);
             }
             let curved: Vec<usize> = (0..names.len())
-                .filter(|&k| free[k].dofs() > 0 && !only_planes(&att, names[k]))
+                .filter(|&k| free[k].dofs() > 0 && !only_planes(att, names[k]))
                 .collect();
-            let count = |x: &[Vec3]| hexes.iter().filter(|h| folded(&h.map(|k| x[k]))).count();
+            let count = |x: &[Vec3]| {
+                let (rings, mut shell) = (rings(), Shell::default());
+                hexes
+                    .iter()
+                    .filter(|h| broken(&h.map(|k| x[k]), &rings, &mut shell))
+                    .count()
+            };
             let before = count(&x0);
             let mut problem = Problem {
                 x0,
@@ -237,7 +337,7 @@ pub fn untangle(grid: &mut BlockGrid, options: &VariationalOptions) -> Result<Un
                 tie_of,
                 corners: &corners,
                 walls: Vec::new(),
-                att: &att,
+                att,
                 curved,
                 hints: Vec::new(),
                 scale,
@@ -248,21 +348,35 @@ pub fn untangle(grid: &mut BlockGrid, options: &VariationalOptions) -> Result<Un
                 threads: within.min(corners.len() / super::CORNERS_PER_THREAD + 1),
             };
             problem.take_hints();
-            let limits = Limits {
-                max_iterations: STEPS,
-                inner_iterations: INNER,
-                tolerance: 1e-2,
-            };
-            let done = minimise(
-                &mut problem,
-                dofs,
-                &vec![1.0; dofs],
-                hmin,
-                &limits,
-                &mut |_| {},
-            );
-            let x = problem.positions(&done.u);
-            if !done.energy_after.is_finite() || count(&x) >= before {
+            let mut best = (before, Vec::new());
+            for open in OPEN {
+                let limits = Limits {
+                    max_iterations: STEPS,
+                    inner_iterations: INNER,
+                    tolerance: 1e-2,
+                    unfold: Some(open),
+                };
+                let done = minimise(
+                    &mut problem,
+                    dofs,
+                    &vec![1.0; dofs],
+                    hmin,
+                    &limits,
+                    &mut |_| {},
+                );
+                let x = problem.positions(&done.u);
+                let left = count(&x);
+                let (_, _, det) = problem.evaluate(&done.u, 0.0);
+                if done.energy_after.is_finite() && left < best.0 {
+                    best = (left, x);
+                }
+                // a corner that does not open now will not open further
+                if best.0 == 0 || det < open {
+                    break;
+                }
+            }
+            let (left, x) = best;
+            if left >= before {
                 return Ok(Vec::new());
             }
             Ok(names
@@ -301,77 +415,7 @@ pub fn untangle(grid: &mut BlockGrid, options: &VariationalOptions) -> Result<Un
                 grid.points[v] = p;
             }
         }
-        bad = folded_cells(grid);
-        eprintln!(
-            "S6 reach {reach}: {} patches, sizes {:?}, left {} {:?}",
-            patches.len(),
-            patches
-                .iter()
-                .map(|p| p.len())
-                .collect::<Vec<_>>()
-                .iter()
-                .take(40)
-                .collect::<Vec<_>>(),
-            bad.len(),
-            t0.elapsed()
-        );
-        {
-            let mut per: std::collections::BTreeMap<usize, (usize, [usize; 4], [usize; 6])> =
-                Default::default();
-            for &c in &bad {
-                let b = grid
-                    .blocks
-                    .iter()
-                    .find(|b| {
-                        c >= b.first_cell && c < b.first_cell + b.cells[0] * b.cells[1] * b.cells[2]
-                    })
-                    .unwrap();
-                let k = c - b.first_cell;
-                let n = b.cells;
-                let ijk = [k % n[0], k / n[0] % n[1], k / n[0] / n[1]];
-                let e = per.entry(b.block).or_insert((
-                    0,
-                    [0; 4],
-                    [usize::MAX, 0, usize::MAX, 0, usize::MAX, 0],
-                ));
-                e.0 += 1;
-                for d in 0..3 {
-                    e.2[2 * d] = e.2[2 * d].min(ijk[d]);
-                    e.2[2 * d + 1] = e.2[2 * d + 1].max(ijk[d]);
-                }
-                let p = grid.hexes[c].map(|v| grid.points[v]);
-                for slot in 0..8 {
-                    let x = corner_edges(&p, slot);
-                    if x[0].cross(x[1]).dot(x[2]) > 0.0 {
-                        continue;
-                    }
-                    let o = super::super::slot_corner(slot);
-                    let nodes: Vec<usize> = std::iter::once(slot)
-                        .chain((0..3).map(|d| {
-                            let mut q = o;
-                            q[d] = 1 - q[d];
-                            mesh_core::block::corner_slot(q[0], q[1], q[2])
-                        }))
-                        .collect();
-                    let fixed = nodes
-                        .iter()
-                        .filter(|&&s| freedom[grid.hexes[c][s]].dofs() == 0)
-                        .count();
-                    e.1[fixed.min(4).saturating_sub(1)] += 1;
-                }
-            }
-            let mut v: Vec<_> = per.into_iter().collect();
-            v.sort_by_key(|x| std::cmp::Reverse(x.1.0));
-            for (b, x) in v.iter().take(30) {
-                eprintln!(
-                    "  B{b} {:?} folded cells {} corners by fixed nodes(0-1,2,3,4) {:?} range {:?}",
-                    grid.blocks[*b].cells, x.0, x.1, x.2
-                );
-            }
-        }
-        if std::env::var("S6STOP").is_ok_and(|v| v == format!("{reach}{slide}")) {
-            break;
-        }
+        bad = broken_cells(grid);
         if bad.is_empty() {
             break;
         }
@@ -384,4 +428,99 @@ pub fn untangle(grid: &mut BlockGrid, options: &VariationalOptions) -> Result<Un
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mesh_core::block::{BlockSpec, BlockTopology, PatchSpec};
+
+    /// A unit cube of `n`³ cells in one block.
+    fn cube(n: usize) -> BlockGrid {
+        let p = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let t = BlockTopology {
+            vertices: [0.0, 1.0]
+                .iter()
+                .flat_map(|&z| [p(0., 0., z), p(1., 0., z), p(1., 1., z), p(0., 1., z)])
+                .collect(),
+            blocks: vec![BlockSpec {
+                vertices: [0, 1, 2, 3, 4, 5, 6, 7],
+                cells: [n; 3],
+                domain: "fluid".into(),
+            }],
+            patches: vec![PatchSpec {
+                name: "walls".into(),
+                faces: vec![
+                    [0, 1, 2, 3],
+                    [4, 5, 6, 7],
+                    [0, 1, 5, 4],
+                    [2, 3, 7, 6],
+                    [0, 3, 7, 4],
+                    [1, 2, 6, 5],
+                ],
+            }],
+            ..Default::default()
+        };
+        super::super::super::grid::build(&t).unwrap()
+    }
+
+    // Invariant: a folded place is unfolded, and only the nodes within a
+    // few cells of it move: the others keep their bits (a mesh of millions
+    // of cells is not smoothed for one fold). A grid without a fold is left
+    // as it is.
+    #[test]
+    fn only_the_place_around_a_fold_moves() {
+        let mut grid = cube(12);
+        let good = grid.points.clone();
+        let options = VariationalOptions::default();
+        assert_eq!(untangle(&mut grid, &options).unwrap(), Untangled::default());
+        assert_eq!(grid.points, good);
+
+        let centre = Vec3::new(0.5, 0.5, 0.5);
+        let v = (0..good.len())
+            .find(|&v| (good[v] - centre).length() < 1e-9)
+            .unwrap();
+        grid.points[v].x += 1.7 / 12.0;
+        let start = grid.points.clone();
+        assert!(has_folds(&grid));
+        let done = untangle(&mut grid, &options).unwrap();
+        assert!(
+            done.folded_before >= 4 && done.folded_after == 0,
+            "{done:?}"
+        );
+        assert!(!has_folds(&grid));
+        for (a, b) in start.iter().zip(&grid.points) {
+            let d = *a - centre;
+            if d.x.abs().max(d.y.abs()).max(d.z.abs()) > 5.5 / 12.0 {
+                assert_eq!(a, b);
+            }
+        }
+        assert!(done.moved < good.len() / 4, "{done:?}");
+    }
+
+    // Invariant: a cell whose warped faces pass through each other counts
+    // as broken though each of its corners is right (the hand-off refuses
+    // it), and a warped cell that is only warped does not.
+    #[test]
+    fn a_tangled_cell_without_a_folded_corner_is_found() {
+        let p = |x: f64, y: f64, z: f64| Vec3::new(x, y, z);
+        let (rings, mut shell) = (rings(), Shell::default());
+        let mut cell = [
+            p(-1.0, -0.8, 0.5),
+            p(0.6, -0.3, -0.2),
+            p(0.1, 1.0, 0.2),
+            p(0.2, 0.1, 0.0),
+            p(-0.9, -0.7, 0.55),
+            p(0.4, -0.5, 1.0),
+            p(0.5, 0.9, 0.65),
+            p(-0.2, 1.8, 0.3),
+        ];
+        assert!(!folded(&cell));
+        assert!(broken(&cell, &rings, &mut shell));
+        for (slot, q) in cell.iter_mut().enumerate() {
+            let [i, j, k] = slot_corner(slot).map(|x| x as f64);
+            *q = p(i, j, k + 0.4 * i * j);
+        }
+        assert!(!broken(&cell, &rings, &mut shell));
+    }
 }

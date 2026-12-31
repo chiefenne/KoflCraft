@@ -30,6 +30,10 @@ use crate::icem_curves::{self, Surface, distance};
 
 type P = [f64; 3];
 
+/// A corner of a block beside a vertex that moves: its three edges, and
+/// which of them end in that vertex (from which other one).
+type Touched = ([P; 3], [Option<(usize, usize)>; 3]);
+
 /// The faces of a block, each listed counter-clockwise seen from outside.
 pub const FACES: [[usize; 4]; 6] = [
     [0, 3, 2, 1],
@@ -63,7 +67,7 @@ const PINCHED: f64 = 0.02;
 
 /// How long such an edge should be. Any other edge up to this length does
 /// not get shorter.
-const SHORT: f64 = 0.1;
+const SHORT: f64 = 0.03;
 
 /// What a corner that only bending an edge can open is opened to.
 const FLAT: f64 = 0.02;
@@ -280,7 +284,7 @@ impl<'a, T: Fn(usize, usize) -> Option<&'a [P]>> Layout<'a, '_, T> {
     /// target; `true` when it moved.
     fn improve(&mut self, n: usize, bs: &[usize], way: Freedom, surfaces: &[Surface]) -> bool {
         // the corners a move of `n` changes, and which of their edges end in it
-        let mut touched: Vec<([P; 3], [Option<(usize, usize)>; 3])> = Vec::new();
+        let mut touched: Vec<Touched> = Vec::new();
         let mut ends: Vec<usize> = Vec::new();
         // the shortest the edges to those may be
         let mut least: Vec<(usize, f64)> = Vec::new();
@@ -527,9 +531,7 @@ pub fn shape_edges<'a>(
                     let link = Link {
                         to: key(b, y),
                         same: (a < z) == (b < y),
-                        weight: apart.max(1e-100).powf(
-                            -std::env::var("S6POW").map_or(1.0, |v| v.parse::<f64>().unwrap()),
-                        ),
+                        weight: apart.max(1e-100).powi(-2),
                     };
                     let mut q = [a, z, b, y];
                     q.sort_unstable();
@@ -899,7 +901,7 @@ pub struct Part {
 /// What [`lend`] did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lent {
-    /// Blocks whose inside folds, before and after.
+    /// Blocks whose inside folds or nearly folds, before and after.
     pub folded: [usize; 2],
     /// Vertices that moved, and the farthest.
     pub moved: usize,
@@ -1034,9 +1036,13 @@ pub fn ways_of(at: &HashMap<usize, P>, bends: &BTreeMap<Edge, Bend>) -> BTreeMap
         .collect()
 }
 
-/// Whether the inside of a block folds: a grid of even cells interpolated
-/// from its twelve edges (transfinite interpolation, Gordon & Hall 1973) has
-/// a corner of no positive volume.
+/// A block with a corner of this scaled Jacobian or less inside is as good
+/// as folded (1 is a right angle; two faces in one plane have 0).
+const FLATTENED: f64 = 0.03;
+
+/// Whether the inside of a block folds, or comes close to it: a grid of
+/// even cells interpolated from its twelve edges (transfinite interpolation,
+/// Gordon & Hall 1973) has a corner of [`FLATTENED`] or less.
 fn folds(v: &[usize; 8], at: &HashMap<usize, P>, ways: &BTreeMap<Edge, Vec<P>>) -> bool {
     const N: usize = POINTS + 1;
     // the corner of the block with the ends of the three axes
@@ -1098,7 +1104,7 @@ fn folds(v: &[usize; 8], at: &HashMap<usize, P>, ways: &BTreeMap<Edge, Vec<P>>) 
             sub(node(hi), node(lo))
         });
         let j = scaled(e[0], e[1], e[2]);
-        j.is_nan() || j <= 0.0
+        j.is_nan() || j <= FLATTENED
     })
 }
 
@@ -1181,16 +1187,7 @@ pub fn lend(
     if out.folded[0] == 0 {
         return out;
     }
-    eprintln!(
-        "S6 {:?}",
-        bad.iter()
-            .enumerate()
-            .filter(|x| *x.1)
-            .map(|x| x.0)
-            .collect::<Vec<_>>()
-    );
     let motions = copies(parts, at, &listed);
-    eprintln!("S6 {} motions", motions.len());
     let mut best = (out.folded[0], at.clone(), bends.clone());
     let mut took = std::collections::BTreeSet::new();
     // a block that folds in most copies too has no good one to learn from,
@@ -1259,14 +1256,6 @@ pub fn lend(
         }
         bad = folded(at, bends);
         let now = count(&bad);
-        eprintln!(
-            "S6 {now} {:?}",
-            bad.iter()
-                .enumerate()
-                .filter(|x| *x.1)
-                .map(|x| x.0)
-                .collect::<Vec<_>>()
-        );
         if now < best.0 {
             best = (now, at.clone(), bends.clone());
         }
@@ -1288,4 +1277,134 @@ pub fn lend(
 
 fn dot(a: P, b: P) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two by two by two unit blocks, their 27 vertices numbered from
+    /// `first`; the middle one is number 13.
+    fn lattice(first: usize) -> (Vec<[usize; 8]>, HashMap<usize, P>) {
+        let n = |i: usize, j: usize, k: usize| first + i + 3 * (j + 3 * k);
+        let mut at = HashMap::new();
+        for q in 0..27 {
+            let c = [q % 3, q / 3 % 3, q / 9];
+            at.insert(first + q, c.map(|x| x as f64));
+        }
+        let blocks = (0..8)
+            .map(|b| {
+                let (i, j, k) = (b % 2, b / 2 % 2, b / 4);
+                [
+                    n(i, j, k),
+                    n(i + 1, j, k),
+                    n(i + 1, j + 1, k),
+                    n(i, j + 1, k),
+                    n(i, j, k + 1),
+                    n(i + 1, j, k + 1),
+                    n(i + 1, j + 1, k + 1),
+                    n(i, j + 1, k + 1),
+                ]
+            })
+            .collect();
+        (blocks, at)
+    }
+
+    /// Invariant: a block listed the wrong way round is found from its
+    /// neighbours, and one that only has a folded corner is not turned.
+    /// Breaking change: the sign of one corner decides (as in 1.1).
+    #[test]
+    fn the_turn_of_a_block_follows_from_its_neighbours() {
+        let (mut blocks, mut at) = lattice(0);
+        // the same block with its first two axes swapped
+        let b = blocks[3];
+        blocks[3] = [b[0], b[3], b[2], b[1], b[4], b[7], b[6], b[5]];
+        // folds corner 0 of the first block, the corner that decided
+        at.insert(0, [1.2, 1.2, 0.0]);
+        let turned = left_handed(&blocks, |n| at[&n]);
+        assert_eq!(turned, (0..8).map(|b| b == 3).collect::<Vec<_>>());
+    }
+
+    /// Invariant: a guessed vertex that folds its blocks moves until none is
+    /// folded; one that has slid onto its neighbour gets its width back;
+    /// one that is right stays to the last bit. Listed vertices never move.
+    #[test]
+    fn a_guessed_vertex_goes_where_its_blocks_are_valid() {
+        let (blocks, right) = lattice(0);
+        let free = BTreeMap::from([(13, Freedom::Free)]);
+        for (guess, folded) in [([2.3, 1.1, 1.0], true), ([1.999, 1.0, 1.0], false)] {
+            let mut at = right.clone();
+            at.insert(13, guess);
+            let done = unfold(&blocks, &mut at, &free, &[], |_, _| None);
+            assert_eq!(done.folded[0] > 0, folded, "{done:?}");
+            assert_eq!(done.folded[1], 0);
+            assert_eq!(done.moved, 1);
+            assert!(distance(at[&13], right[&14]) > 0.02, "{:?}", at[&13]);
+            assert!(right.iter().all(|(n, p)| *n == 13 || at[n] == *p));
+        }
+        let mut at = right.clone();
+        at.insert(13, [1.2, 0.9, 1.1]);
+        let before = at.clone();
+        unfold(&blocks, &mut at, &free, &[], |_, _| None);
+        assert_eq!(at, before);
+    }
+
+    /// Invariant: where one of several copies of a part folds, its guessed
+    /// vertex takes the place it has in the others, turned about the axis,
+    /// and the good copies stay. Breaking change: every copy moves to the
+    /// mean, or the motion between the copies is not taken into account.
+    #[test]
+    fn a_folded_copy_takes_its_vertex_from_the_good_ones() {
+        let turn = |p: P, by: f64| {
+            let (s, c) = by.sin_cos();
+            let (x, y) = (p[0] + 5.0, p[1]);
+            [c * x - s * y, s * x + c * y, p[2]]
+        };
+        let (mut blocks, mut at, mut parts) = (Vec::new(), HashMap::new(), Vec::new());
+        for c in 0..4usize {
+            let (own, mut places) = lattice(27 * c);
+            // a guess that is not the middle, the same in every copy
+            places.insert(27 * c + 13, [1.2, 0.9, 1.1]);
+            at.extend(places.iter().map(|(n, p)| (*n, turn(*p, 1.3 * c as f64))));
+            let mut edges = std::collections::BTreeSet::new();
+            for v in &own {
+                edges.extend(EDGES.iter().flatten().map(|&(a, z)| key(v[a], v[z])));
+            }
+            parts.push(Part {
+                list: (27 * c..27 * (c + 1)).collect(),
+                edges: edges.iter().map(|e| (e.0 - 27 * c, e.1 - 27 * c)).collect(),
+                first: blocks.len(),
+                blocks: own.len(),
+                layout: "2 2 2".into(),
+            });
+            blocks.extend(own);
+        }
+        let right = at.clone();
+        let sick = 27 * 2 + 13;
+        at.insert(sick, turn([2.6, 0.9, 1.1], 2.6));
+        let mut bends = BTreeMap::new();
+        let listed = |n: usize| n % 27 != 13;
+        let done = lend(&blocks, &parts, &mut at, &mut bends, listed, |_, _| false);
+        assert!(done.folded[0] > 0 && done.folded[1] == 0, "{done:?}");
+        assert_eq!(done.moved, 1);
+        assert!(distance(at[&sick], right[&sick]) < 1e-9);
+        assert!(right.iter().all(|(n, p)| *n == sick || at[n] == *p));
+    }
+
+    /// Invariant: an edge whose bend folds a corner is bent back towards its
+    /// chord only as far as opens the corner; a bend that folds nothing
+    /// stays as it is.
+    #[test]
+    fn an_edge_is_bent_back_only_where_it_folds() {
+        let (blocks, at) = lattice(0);
+        let gentle: Bend = std::array::from_fn(|_| [0.0, 0.05, 0.0]);
+        // runs back past its own start before it turns round
+        let back: Bend = std::array::from_fn(|k| if k == 0 { [-0.3, 0.0, 0.0] } else { [0.0; 3] });
+        let mut bends = BTreeMap::from([((0, 1), back), ((25, 26), gentle)]);
+        let done = open_corners(&blocks, &at, &mut bends, |_, _| false);
+        assert_eq!((done.straightened, done.folded), (1, 0));
+        assert_eq!(bends[&(25, 26)], gentle);
+        let left = bends.get(&(0, 1)).map_or(0.0, |b| b[0][0]);
+        assert!(left > -0.125, "{left}");
+    }
 }

@@ -705,7 +705,6 @@ pub fn import(
         on_curve,
     );
     let opened = icem_repair::open_corners(&lists, &at, &mut shaped.bends, on_curve);
-    eprintln!("S6 {lent:?}");
     let through = icem_repair::ways_of(&at, &shaped.bends);
     for n in free.keys() {
         if let (Some(node), Some(p)) = (nodes.get_mut(n), at.get(n)) {
@@ -1076,7 +1075,7 @@ pub fn import(
         exact: Vec::new(),
     };
     let mut notes = vec![
-        "block edges are straight lines between their vertices: the geometry of the .tin is not projected onto yet".to_string(),
+        "block edges follow the curves of the .tin they are tied to and the surfaces of their faces; the inside of a wall face is interpolated from its edges, not projected onto the surface".to_string(),
     ];
     if tin.is_none() {
         notes.push("no .tin given: every boundary face is in one patch".into());
@@ -1089,7 +1088,7 @@ pub fn import(
     }
     if !live_spline.is_empty() {
         notes.push(format!(
-            "{} edges use the ICEM spline law, whose table is not understood: they have even cells (maintainer's card: growth for now)",
+            "{} edges use the ICEM spline law, whose table is not understood: they take the spacing of an opposite edge, or even cells when none has one",
             live_spline.len()
         ));
     }
@@ -1109,6 +1108,13 @@ pub fn import(
              each was placed by smoothing between the vertices of its block that have one (a guess)"
         ));
     }
+    if lent.moved > 0 {
+        notes.push(format!(
+            "{} of the guessed vertices took their place from another copy of their part (blocks that repeat around an axis), because a block at them folded; the farthest moved {:e}",
+            lent.moved,
+            lent.farthest * scale
+        ));
+    }
     let report = json!({
         "format": IMPORT_FORMAT,
         "format_version": "1.0",
@@ -1123,6 +1129,7 @@ pub fn import(
         "placed_vertices_on_surfaces": on_surface.len(),
         "folded_blocks": {"before": repaired.folded[0], "after": opened.folded},
         "placed_vertices_moved": {"count": repaired.moved, "farthest": repaired.farthest * scale},
+        "blocks_repaired_from_copies": {"before": lent.folded[0], "after": lent.folded[1], "vertices_moved": lent.moved, "farthest": lent.farthest * scale, "edges": lent.edges},
         "straightened_edges": {"count": opened.straightened, "farthest": opened.off_shape * scale},
         "edges_with_the_spacing_of_an_opposite_edge": taken_over,
         "edges_shorter_than_their_end_cells": too_long,
@@ -1628,8 +1635,20 @@ define_surface height 1 name srf.wall2 family WALLS tetra_size 10\r
         assert_eq!(report["cells"], 24);
         assert_eq!(file.vertices[1], [1.0, 0.0, 0.0]);
         // edge 1 → 0: the cell 0.05 at node 0, scaled, largest 0.6 scaled
-        // an edge with only a largest cell keeps it; the other has a cell
-        assert_eq!(file.edges.len(), 2);
+        // an edge with only a largest cell keeps it; the other has a cell.
+        // The three edges opposite to each take the same spacing
+        assert_eq!(file.edges.len(), 8);
+        assert_eq!(report["edges_with_the_spacing_of_an_opposite_edge"], 6);
+        for ends in [[3, 2], [5, 4], [7, 6]] {
+            let own = file.edges.iter().find(|e| e.vertices == [1, 0]).unwrap();
+            let e = file
+                .edges
+                .iter()
+                .find(|e| e.vertices == ends || e.vertices == [ends[1], ends[0]]);
+            let law = e.unwrap().distribution.clone();
+            let same = law == own.distribution;
+            assert!(same, "{ends:?}: {law:?}");
+        }
         let e = file.edges.iter().find(|e| e.vertices == [1, 0]).unwrap();
         assert_eq!(
             e.distribution,
@@ -1653,6 +1672,25 @@ define_surface height 1 name srf.wall2 family WALLS tetra_size 10\r
         // family of most surfaces, named in the report
         assert_eq!(report["face_families"]["fallback"], 4);
         assert_eq!(report["face_families"]["from_surfaces"], 2);
+    }
+
+    /// Invariant: a face the file lists with a family gets that family,
+    /// before any guess from surfaces: here the floor, which would go to the
+    /// family of most surfaces, is listed as INLET_A (the first family).
+    #[test]
+    fn a_listed_face_takes_the_family_of_the_file() {
+        let blk = BLK.replace(
+            "DEFAULT_BUNCHING_LAW",
+            "SUPERFACES\r\n{\r\n{ 2 2 1 \r\n 0 1 2 3 }\r\n}\r\nDEFAULT_BUNCHING_LAW",
+        );
+        let (file, report) = import(&blk, Some(TIN), 1.0).unwrap();
+        assert_eq!(report["face_families"]["from_file"], 1);
+        let inlet = file.patches.iter().find(|p| p.name == "INLET_A").unwrap();
+        assert!(inlet.faces.iter().any(|f| {
+            let mut f = *f;
+            f.sort_unstable();
+            f == [0, 1, 2, 3]
+        }));
     }
 
     /// Invariant: a file that is not a blocking, and a block that lists
