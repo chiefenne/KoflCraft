@@ -445,7 +445,7 @@ fn written(p: &Prepared2d, laid: Option<BlockLayout>) -> MeshSettings {
     let mut s = p.settings.clone();
     let plan = &p.plan;
     s.format = Some(settings::SETTINGS_FORMAT.to_owned());
-    s.format_version = Some(settings::SETTINGS_VERSION);
+    s.format_version = Some(settings::SETTINGS_VERSION_2D);
     s.dimension = Some(Dimension::Two);
     s.units = (p.section.source.kind != "step").then_some(p.section.units);
     s.size.level = Some(plan.level);
@@ -1109,6 +1109,12 @@ mod tests {
         );
         let file = |plan: &str| std::fs::read(dir.join(plan).join("blocks.json")).unwrap();
         let settings = std::fs::read(dir.join("plan/settings.json")).unwrap();
+        // a MurmelCraft that reads up to version 2 opens these too, and
+        // settings that say 3 are read as well
+        let mut newest: Value = serde_json::from_slice(&settings).unwrap();
+        assert_eq!(newest["format_version"], 2);
+        newest["format_version"] = json!(mesh_engine::settings::SETTINGS_VERSION);
+        change::Edited::open(&file("plan"), newest.to_string().as_bytes()).unwrap();
         let mut open = change::Edited::open(&file("plan"), &settings).unwrap();
         assert_eq!(open.text().unwrap(), file("plan"));
         let mut from = "plan";

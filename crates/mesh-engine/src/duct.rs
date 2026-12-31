@@ -13,7 +13,7 @@ use mesh_algorithms::{remesh, scaffold as scaffold_build, shell_surface};
 use mesh_core::units::Units;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::time::Instant;
 
@@ -56,17 +56,17 @@ pub struct Partition {
 }
 
 /// The layers of the openings' slabs (see [`Partition::opening_layers`]).
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OpeningLayers {
     /// Layers per opening; 0 turns the slabs off.
     pub layers: usize,
-    /// Height of the layer at the opening. Default: the mean edge length
-    /// of the opening's faces on the scaffold (the local cell size).
+    /// Height of the first layer: at the opening, or at the polyhedra with
+    /// `from_core`. Default: the mean edge length of the opening's faces on
+    /// the scaffold (the local cell size).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thickness: Option<f64>,
-    /// Height ratio of each layer to the one before it, from the opening
-    /// into the domain.
+    /// Height ratio of each layer to the one before it.
     #[serde(default = "default_opening_growth")]
     pub growth: f64,
     /// Largest ratio of the thickest to the thinnest part of a slab (the
@@ -74,6 +74,45 @@ pub struct OpeningLayers {
     /// it keeps no slab, and the report says so.
     #[serde(default = "default_slab_thickness_ratio")]
     pub max_thickness_ratio: f64,
+    /// The first layer lies at the polyhedra and the layers grow towards
+    /// the opening (settings of version 3); before, the first one lay at
+    /// the opening and they grew into the domain.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub from_core: bool,
+    /// What was asked for by name: it is built or refused. The rest may
+    /// give way where it does not fit.
+    #[serde(default, skip_serializing_if = "Asked::is_nothing")]
+    pub asked: Asked,
+    /// Openings with layers of their own, by name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub patches: BTreeMap<String, OnePatchLayers>,
+}
+
+/// What of the opening layers was asked for by name.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields, default)]
+pub struct Asked {
+    pub layers: bool,
+    pub thickness: bool,
+    pub growth: bool,
+}
+
+impl Asked {
+    pub fn is_nothing(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// The layers of one opening.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OnePatchLayers {
+    pub layers: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thickness: Option<f64>,
+    pub growth: f64,
+    #[serde(default, skip_serializing_if = "Asked::is_nothing")]
+    pub asked: Asked,
 }
 
 /// Default layers of an opening slab.
@@ -96,7 +135,53 @@ impl OpeningLayers {
             thickness: None,
             growth: default_opening_growth(),
             max_thickness_ratio: default_slab_thickness_ratio(),
+            from_core: false,
+            asked: Asked::default(),
+            patches: BTreeMap::new(),
         }
+    }
+
+    /// The layers of the opening `name`.
+    fn of(&self, name: &str) -> OnePatchLayers {
+        self.patches.get(name).cloned().unwrap_or(OnePatchLayers {
+            layers: self.layers,
+            thickness: self.thickness,
+            growth: self.growth,
+            asked: self.asked,
+        })
+    }
+
+    /// Whether layers that do not fit are refused: something of them was
+    /// asked for by name (before version 3 they gave way in silence).
+    fn refuses(&self, one: &OnePatchLayers) -> bool {
+        self.from_core && !one.asked.is_nothing()
+    }
+
+    /// Whether any opening gets layers.
+    pub fn any(&self) -> bool {
+        self.layers > 0 || self.patches.values().any(|p| p.layers > 0)
+    }
+
+    /// The layer heights from the opening to the polyhedra, with a first
+    /// layer of height `first`.
+    fn steps(&self, one: &OnePatchLayers, first: f64) -> Vec<f64> {
+        let mut steps: Vec<f64> = (0..one.layers)
+            .map(|i| first * one.growth.powi(i as i32))
+            .collect();
+        if self.from_core {
+            steps.reverse();
+        }
+        steps
+    }
+
+    /// The first of the layer heights `steps`.
+    fn first(&self, steps: &[f64]) -> f64 {
+        let first = if self.from_core {
+            steps.last()
+        } else {
+            steps.first()
+        };
+        first.copied().unwrap_or(0.0)
     }
 }
 
@@ -1882,6 +1967,10 @@ fn generate_run(
             scaffold_volume = Some(full.volume());
         }
         if let Some(setup) = slab_setup.as_mut().filter(|s| !s.slabs.is_empty()) {
+            let wall_tolerance = plan
+                .volume_scaffold
+                .as_ref()
+                .map_or(0.0, |s| s.build.tolerance);
             setup.stats = duct::opening_slab::extrude(
                 &mut mesh,
                 &setup.field,
@@ -1889,7 +1978,12 @@ fn generate_run(
                 &setup.projector,
                 names.len(),
             )
-            .map_err(validated)?;
+            .map_err(|e| {
+                setup.too_thin(wall_tolerance).map_or_else(
+                    || validated(e),
+                    |thin| EngineError::new(ErrorCode::InvalidArguments, thin),
+                )
+            })?;
             let volume_error = mesh.measurements.volume / full_aim.volume - 1.;
             if volume_error.abs() > limit {
                 return Err(invalid(&format!(
@@ -2274,6 +2368,8 @@ struct SlabSetup {
     skipped: Vec<(usize, String)>,
     stats: Vec<duct::opening_slab::SlabStats>,
     layers: OpeningLayers,
+    /// The name and the layers of each opening, by patch id.
+    asked: BTreeMap<usize, (String, OnePatchLayers)>,
     seconds: f64,
 }
 
@@ -2289,7 +2385,10 @@ impl SlabSetup {
                 json!({
                     "name": name(id),
                     "layers": s.steps.len(),
-                    "first_height": s.steps[0],
+                    "first_height": self.layers.first(&s.steps),
+                    "last_height": s.steps.first().filter(|_| self.layers.from_core),
+                    "growth": self.asked.get(&id).map(|(_, one)| one.growth),
+                    "as_asked": self.asked.get(&id).is_some_and(|(_, one)| !one.asked.is_nothing()),
                     "opening_edge": s.potential.edge,
                     "cut_potential": s.level.cut,
                     "band_potential": s.level.band,
@@ -2309,6 +2408,7 @@ impl SlabSetup {
         json!({
             "layers": self.layers.layers,
             "growth": self.layers.growth,
+            "first_at": if self.layers.from_core { "polyhedra" } else { "opening" },
             "max_thickness_ratio": self.layers.max_thickness_ratio,
             "field_scaffold_mean_edge": self.field.h(),
             "field_seconds": self.seconds,
@@ -2332,15 +2432,18 @@ fn opening_slabs(
 ) -> Result<Option<SlabSetup>, EngineError> {
     use duct::opening_slab::{FieldScaffold, PatchProjector, Slab};
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
-    let Some(layers) = plan.opening_layers.filter(|o| o.layers > 0) else {
+    let Some(layers) = plan.opening_layers.clone().filter(OpeningLayers::any) else {
         return Ok(None);
     };
-    if !(layers.growth.is_finite() && layers.growth > 0.0)
-        || layers
-            .thickness
-            .is_some_and(|t| !(t.is_finite() && t > 0.0))
-        || !(layers.max_thickness_ratio.is_finite() && layers.max_thickness_ratio >= 1.0)
-        || layers.layers > MAX_OPENING_LAYERS
+    let sound = |one: &OnePatchLayers| {
+        one.growth.is_finite()
+            && one.growth > 0.0
+            && one.thickness.is_none_or(|t| t.is_finite() && t > 0.0)
+            && one.layers <= MAX_OPENING_LAYERS
+    };
+    if !(layers.max_thickness_ratio.is_finite() && layers.max_thickness_ratio >= 1.0)
+        || !sound(&layers.of(""))
+        || !layers.patches.values().all(sound)
     {
         return Err(invalid(&format!(
             "opening_layers needs 1 to {MAX_OPENING_LAYERS} layers, a positive growth and thickness and a thickness ratio of at least 1"
@@ -2381,6 +2484,18 @@ fn opening_slabs(
     }
     let mut skipped = Vec::new();
     if openings.len() < 2 {
+        if let Some(&id) = openings
+            .iter()
+            .find(|&&id| layers.refuses(&layers.of(&names[id - 1].0)))
+        {
+            return Err(EngineError::new(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "layers.openings: the layers at {} follow the flow to a second opening, and the part has only this one; set layers.openings.count to 0",
+                    names[id - 1].0
+                ),
+            ));
+        }
         for &id in &openings {
             skipped.push((
                 id,
@@ -2409,23 +2524,66 @@ fn opening_slabs(
     let field = FieldScaffold::new(scaffold.points, scaffold.tetrahedra, &scaffold.boundary)
         .map_err(|e| invalid(&format!("opening slab field: {e}")))?;
     let mut slabs = Vec::new();
+    let mut asked = BTreeMap::new();
+    let mut too_thick = Vec::new();
     if openings.len() >= 2 {
         for &id in &openings {
+            let one = layers.of(&names[id - 1].0);
+            if one.layers == 0 {
+                continue;
+            }
             let others: Vec<usize> = openings.iter().copied().filter(|&o| o != id).collect();
             let potential = field
                 .potential(&tags, id, &others)
                 .map_err(|e| invalid(&format!("opening slab potential: {e}")))?;
-            let first = layers.thickness.unwrap_or(potential.edge);
+            let first = one.thickness.unwrap_or(potential.edge);
             // a flat opening does without a slab, a curved one cannot
             let thinner = curved_slip_patch(surface, patches, &others) == Some(id);
-            match fit_slab(&field, &projector, &layers, &potential, first, thinner) {
+            match fit_slab(
+                &field, &projector, &layers, &one, &potential, first, thinner,
+            ) {
                 Ok((level, steps)) => slabs.push(Slab {
                     potential,
                     level,
                     steps,
                 }),
+                Err(e) if layers.refuses(&one) => {
+                    too_thick.push((id, one.clone(), potential, first, e));
+                }
                 Err(e) => skipped.push((id, e)),
             }
+            asked.insert(id, (names[id - 1].0.clone(), one));
+        }
+    }
+    // every opening without the room is told at once, each with what fits
+    // beside the slabs of the others
+    let mut no_rooms = Vec::new();
+    let mut beside = slabs.clone();
+    for (id, one, potential, first, why) in too_thick {
+        let slab = |first: f64| slab_of(&field, &projector, &layers, &one, &potential, first);
+        let fits = |first: f64| {
+            slab(first).is_some_and(|slab| {
+                let mut all = beside.clone();
+                all.push(slab);
+                duct::opening_slab::shorten(&wall, &wall_patches, &field, &all, &projector).is_ok()
+            })
+        };
+        let (message, fit) = no_room(&names[id - 1].0, &one, first, &why, &fits);
+        no_rooms.push(message);
+        beside.extend(fit.and_then(slab));
+    }
+    match no_rooms.as_slice() {
+        [] => {}
+        [one] => return Err(EngineError::new(ErrorCode::InvalidArguments, one)),
+        all => {
+            return Err(EngineError::new(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "{} openings have no room for their layers:\n- {}",
+                    all.len(),
+                    all.join("\n- ")
+                ),
+            ));
         }
     }
     Ok(Some(SlabSetup {
@@ -2437,6 +2595,7 @@ fn opening_slabs(
         skipped,
         stats: Vec::new(),
         layers,
+        asked,
         seconds: start.elapsed().as_secs_f64(),
     }))
 }
@@ -2453,11 +2612,12 @@ fn fit_slab(
     field: &duct::opening_slab::FieldScaffold,
     projector: &duct::opening_slab::PatchProjector,
     layers: &OpeningLayers,
+    one: &OnePatchLayers,
     potential: &duct::opening_slab::OpeningPotential,
     first: f64,
     thinner: bool,
 ) -> Result<(duct::opening_slab::SlabLevel, Vec<f64>), String> {
-    let least = if thinner && layers.thickness.is_none() {
+    let least = if thinner && one.thickness.is_none() && !one.asked.thickness {
         THINNEST_OPENING_LAYER * potential.edge
     } else {
         first
@@ -2465,9 +2625,7 @@ fn fit_slab(
     let mut first = first;
     let mut why: Option<String> = None;
     loop {
-        let steps: Vec<f64> = (0..layers.layers)
-            .map(|i| first * layers.growth.powi(i as i32))
-            .collect();
+        let steps = layers.steps(one, first);
         let e = match field.level(potential, steps.iter().sum(), projector) {
             Ok(level) if level.ratio() <= layers.max_thickness_ratio => return Ok((level, steps)),
             Ok(level) => {
@@ -2489,7 +2647,122 @@ fn fit_slab(
     }
 }
 
+/// The slab of an opening with a first layer of height `first`, where its
+/// level exists and is even enough.
+fn slab_of(
+    field: &duct::opening_slab::FieldScaffold,
+    projector: &duct::opening_slab::PatchProjector,
+    layers: &OpeningLayers,
+    one: &OnePatchLayers,
+    potential: &duct::opening_slab::OpeningPotential,
+    first: f64,
+) -> Option<duct::opening_slab::Slab> {
+    let (level, steps) = fit_slab(field, projector, layers, one, potential, first, false).ok()?;
+    Some(duct::opening_slab::Slab {
+        potential: potential.clone(),
+        level,
+        steps,
+    })
+}
+
+/// Why the layers asked for at an opening cannot be built, and the nearest
+/// values that can: fewer layers, or a smaller first height. `fits` tells
+/// whether an opening has room for a slab whose first layer has a height;
+/// only the thickness of the whole slab matters for it. Also returns that
+/// first height.
+fn no_room(
+    name: &str,
+    one: &OnePatchLayers,
+    first: f64,
+    why: &str,
+    fits: &dyn Fn(f64) -> bool,
+) -> (String, Option<f64>) {
+    let together = |n: usize| -> f64 { (0..n).map(|i| one.growth.powi(i as i32)).sum() };
+    // the largest first height of the same layers, between `fit` and `high`
+    let (mut fit, mut high) = (0.0, first);
+    let mut closer = 0;
+    for _ in 0..ROOM_TRIES {
+        let h = if fit > 0.0 {
+            closer += 1;
+            0.5 * (fit + high)
+        } else {
+            0.5 * high
+        };
+        // a try takes seconds
+        if closer > CLOSER_TRIES {
+            break;
+        }
+        if fits(h) {
+            fit = h;
+        } else {
+            high = h;
+        }
+    }
+    let mut ways = Vec::new();
+    if fit > 0.0 {
+        let room = fit * together(one.layers);
+        if let Some(n) = (1..one.layers).rev().find(|&n| first * together(n) <= room) {
+            ways.push(format!("count {n}"));
+        }
+        // two digits, rounded down
+        let digits = 10f64.powf(1.0 - fit.log10().floor());
+        ways.push(format!("first_height {}", (fit * digits).floor() / digits));
+    }
+    let ways = if ways.is_empty() {
+        "much thinner layers do not fit either: set its count to 0".to_string()
+    } else {
+        format!("what fits: {}", ways.join(", or "))
+    };
+    // the plain case needs no number of the engine's own
+    let why = if why.contains("does not fit in front of opening") {
+        "behind the layers the part must go on for twice their height"
+    } else {
+        why
+    };
+    let message = format!(
+        "the opening {name} has no room for {} layers with first_height {} and growth {}, {} together ({why}); {ways}",
+        one.layers,
+        three(first),
+        one.growth,
+        three(first * together(one.layers)),
+    );
+    (message, (fit > 0.0).then_some(fit))
+}
+
+/// A length with three digits.
+fn three(v: f64) -> f64 {
+    let digits = 10f64.powf(2.0 - v.abs().max(f64::MIN_POSITIVE).log10().floor());
+    (v * digits).round() / digits
+}
+
+/// First layer heights at an opening below this many times the tolerance of
+/// the wall can be too thin to build.
+const THIN_OPENING_LAYER: f64 = 5.0;
+
+/// How many thicknesses are tried for the message of a slab that does not
+/// fit, each half of the one before until one fits, and how many between
+/// that and the last one that did not.
+const ROOM_TRIES: usize = 7;
+const CLOSER_TRIES: usize = 2;
+
 impl SlabSetup {
+    /// What to say of layers that could not be filled in and were asked for
+    /// about as thin as the wall is followed: the way to the opening is then
+    /// lost in the deviation of the wall. `None` where they are thicker.
+    fn too_thin(&self, tolerance: f64) -> Option<String> {
+        let (name, first) = self
+            .asked
+            .values()
+            .filter_map(|(name, one)| Some((name, one.thickness?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (first < THIN_OPENING_LAYER * tolerance).then(|| {
+            format!(
+                "the first layer at the opening {name} is too thin with first_height {first}: the wall is followed to {tolerance} (advanced.tolerance), and the layers must stand clear of that; try first_height {} or more",
+                three((THIN_OPENING_LAYER * tolerance).max(1.5 * first))
+            )
+        })
+    }
+
     /// The wall with every slab's opening moved in to its cut and the
     /// vertices moved for each; `None` without a slab. A slab that does not
     /// fit (its band reaches a corner or another slab) is made half as
@@ -2508,11 +2781,51 @@ impl SlabSetup {
                 Ok(done) => return Ok(Some(done)),
                 Err(e) => e,
             };
-            let Some(k) = e.slab.filter(|_| self.layers.thickness.is_none()) else {
+            let Some(k) = e.slab else {
                 return Err(EngineError::new(ErrorCode::InvalidDomain, e.why));
             };
             let slab = &self.slabs[k];
-            let first = slab.steps.first().copied().unwrap_or(0.0) * 0.5;
+            let Some((name, one)) = self.asked.get(&slab.potential.patch).cloned() else {
+                return Err(EngineError::new(ErrorCode::InvalidDomain, e.why));
+            };
+            // the slabs that stay as they are leave this one its room
+            let refuse = |why: &str| {
+                let fits = |first: f64| {
+                    let mut slabs = self.slabs.clone();
+                    slab_of(
+                        &self.field,
+                        &self.projector,
+                        &self.layers,
+                        &one,
+                        &slab.potential,
+                        first,
+                    )
+                    .is_some_and(|slab| {
+                        slabs[k] = slab;
+                        duct::opening_slab::shorten(
+                            &self.wall,
+                            &self.wall_patches,
+                            &self.field,
+                            &slabs,
+                            &self.projector,
+                        )
+                        .is_ok()
+                    })
+                };
+                let first = one.thickness.unwrap_or(slab.potential.edge);
+                EngineError::new(
+                    ErrorCode::InvalidArguments,
+                    no_room(&name, &one, first, why, &fits).0,
+                )
+            };
+            if one.thickness.is_some() || one.asked.thickness {
+                return Err(if self.layers.refuses(&one) {
+                    refuse(&e.why)
+                } else {
+                    EngineError::new(ErrorCode::InvalidDomain, e.why)
+                });
+            }
+            let first = 0.5 * self.layers.first(&slab.steps);
             let thinner = if first < THINNEST_OPENING_LAYER * slab.potential.edge {
                 Err(e.why)
             } else {
@@ -2520,6 +2833,7 @@ impl SlabSetup {
                     &self.field,
                     &self.projector,
                     &self.layers,
+                    &one,
                     &slab.potential,
                     first,
                     true,
@@ -2530,6 +2844,7 @@ impl SlabSetup {
                     self.slabs[k].level = level;
                     self.slabs[k].steps = steps;
                 }
+                Err(why) if self.layers.refuses(&one) => return Err(refuse(&why)),
                 Err(why) => {
                     let slab = self.slabs.remove(k);
                     self.skipped.push((slab.potential.patch, why));
@@ -3036,6 +3351,9 @@ pub fn setup(
                 .opening_growth
                 .unwrap_or_else(default_opening_growth),
             max_thickness_ratio: default_slab_thickness_ratio(),
+            from_core: false,
+            asked: Asked::default(),
+            patches: BTreeMap::new(),
         }),
     };
     Ok((plan, r))

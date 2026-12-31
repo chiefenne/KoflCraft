@@ -97,6 +97,7 @@ pub struct FieldScaffold {
 }
 
 /// The potential of one opening.
+#[derive(Clone)]
 pub struct OpeningPotential {
     /// The opening's patch id (without the [`SLIP`] mark).
     pub patch: usize,
@@ -133,6 +134,7 @@ impl SlabLevel {
 
 /// One opening's slab: its potential, its level and its layer heights
 /// (the first at the opening).
+#[derive(Clone)]
 pub struct Slab {
     pub potential: OpeningPotential,
     pub level: SlabLevel,

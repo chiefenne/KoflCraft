@@ -463,7 +463,7 @@ pub struct Layers {
 
 const SETTINGS_FORMAT: &str = "koflcraft.mesh-settings";
 /// The newest version of the settings file that is read.
-const SETTINGS_VERSION: u64 = 2;
+const SETTINGS_VERSION: u64 = 3;
 
 impl SectionSettings {
     /// The settings a file of 2D blocks is meshed with, from the bytes of

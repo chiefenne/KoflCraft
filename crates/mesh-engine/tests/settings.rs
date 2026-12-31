@@ -91,7 +91,7 @@ fn written_settings_resolve_to_the_same_partition() {
 #[test]
 fn settings_that_cannot_build_are_refused_with_their_key() {
     assert!(refused(json!({"format": "koflcraft.partition"})).contains("koflcraft.mesh-settings"));
-    assert!(refused(json!({"format_version": 3})).contains("format_version"));
+    assert!(refused(json!({"format_version": 4})).contains("format_version"));
     assert!(refused(json!({"size": {"min": 0.5, "max": 0.1}})).contains("size.min"));
     assert!(refused(json!({"size": {"max": -1.0}})).contains("size.max"));
     assert!(refused(json!({"layers": {"count": 0}})).contains("none_on"));
@@ -260,7 +260,7 @@ fn block_settings_keep_the_counts_in_the_topology() {
         assert!(message.contains("block.set_count"), "{message}");
     }
     assert!(block(json!({"mesher": {"default": "auto"}})).contains("mesher.default block"));
-    assert!(block(json!({"format_version": 3})).contains("format_version"));
+    assert!(block(json!({"format_version": 4})).contains("format_version"));
     assert!(refused(json!({"mesher": {"default": "block"}})).contains("block topology"));
     assert!(refused(json!({"mesher": {"block": {"kind": "tfi"}}})).contains("block topology"));
 }
@@ -316,8 +316,10 @@ fn openings_without_wall_layers_take_the_opening_layer_settings() {
             .unwrap()
             .unwrap(),
     );
-    let s = settings(json!({"layers": {"none_on": ["symmetry"],
-        "openings": {"count": 2, "first_height": 0.05, "growth": 1.2}}}));
+    let s = settings(
+        json!({"format_version": 2, "layers": {"none_on": ["symmetry"],
+        "openings": {"count": 2, "first_height": 0.05, "growth": 1.2}}}),
+    );
     let r = settings::resolve(FILE, &map, &s).unwrap();
     let p = serde_json::to_value(&r.partition).unwrap();
     assert_eq!(
@@ -397,4 +399,60 @@ fn every_problem_of_the_settings_is_told_at_once() {
     ] {
         assert!(e.contains(key), "{key}: {e}");
     }
+}
+
+/// Keep rule. Invariant: settings of version 2 keep the partition they had
+/// (first layer at the opening, growth 1) and say so; the same keys in
+/// version 3 start at the polyhedra with growth 1.2, with values of their
+/// own for an opening. Breaks when an old file makes another mesh, or a
+/// name that is no opening is passed over.
+#[test]
+fn opening_layers_follow_the_version_of_the_settings() {
+    const FILE: &[u8] = include_bytes!("../../../test-fixtures/tjunction/tjunction.vtkhdf");
+    let map = DuctPatches::Map(
+        mesh_engine::surface::embedded_patch_map(FILE)
+            .unwrap()
+            .unwrap(),
+    );
+    let resolve = |v: Value| settings::resolve(FILE, &map, &settings(v));
+    let layers = |v: Value| {
+        let r = resolve(v).unwrap();
+        (
+            serde_json::to_value(&r.partition.opening_layers).unwrap(),
+            r.notes,
+            r.settings,
+        )
+    };
+    let (old, notes, written) = layers(json!({"format_version": 2}));
+    assert_eq!(
+        old,
+        json!({"layers": 3, "growth": 1.0, "max_thickness_ratio": 2.0})
+    );
+    assert!(notes[0].contains("format_version 3"), "{notes:?}");
+    assert_eq!(written.format_version, Some(2));
+
+    let (new, notes, written) = layers(json!({}));
+    assert_eq!(
+        new,
+        json!({"layers": 3, "growth": 1.2, "max_thickness_ratio": 2.0, "from_core": true})
+    );
+    assert!(notes.is_empty());
+    assert_eq!(written.format_version, Some(3));
+
+    let (own, _, _) = layers(json!({"layers": {"openings": {
+        "first_height": "cell", "patches": {"outlet": {"count": 5, "first_height": 0.02}}}}}));
+    assert_eq!(own["asked"]["thickness"], true);
+    assert!(own["thickness"].is_null());
+    assert_eq!(
+        own["patches"]["outlet"],
+        json!({"layers": 5, "thickness": 0.02, "growth": 1.2,
+            "asked": {"layers": true, "thickness": true, "growth": false}})
+    );
+
+    let refused = |v: Value| resolve(v).err().unwrap().to_string();
+    let e = refused(json!({"layers": {"openings": {"patches": {"outlat": {}, "walls": {}}}}}));
+    assert!(e.contains("outlat") && e.contains("names walls") && e.contains("branch_inlet"));
+    let e = refused(json!({"format_version": 2,
+        "layers": {"openings": {"patches": {"outlet": {"count": 5}}}}}));
+    assert!(e.contains("format_version"), "{e}");
 }

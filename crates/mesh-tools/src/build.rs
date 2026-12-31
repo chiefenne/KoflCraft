@@ -1022,6 +1022,10 @@ pub(crate) fn proposes(i: &BuildInput, ctx: &Context) -> Result<bool, Diagnostic
 /// A failed mesh of a surface that crosses itself says so, with the
 /// repair: that is the likely reason.
 fn crossed(e: Diagnostic, p: &Prepared, geometry: &str) -> Diagnostic {
+    // layers asked for that the part has no room for
+    if e.name == "invalid_arguments" {
+        return e.with_fix(SETTINGS_FIX);
+    }
     match mesh_engine::heal::crossings(&p.stl) {
         Some(where_) => {
             let message = format!(

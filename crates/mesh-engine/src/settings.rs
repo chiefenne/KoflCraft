@@ -29,9 +29,14 @@ use mesh_core::units::Units;
 use mesh_geometry::resolution::Resolution;
 
 pub const SETTINGS_FORMAT: &str = "koflcraft.mesh-settings";
+/// 3 (2026-12-31): the layers at the openings start at the polyhedra.
 /// 2 (2026-12-26): `units`, millimetres for an STL that does not say them.
 /// A file of version 1 without `units` keeps the numbers of the STL.
-pub const SETTINGS_VERSION: u32 = 2;
+pub const SETTINGS_VERSION: u32 = 3;
+/// The version written for a 2D part. Version 3 changed the layers at the
+/// openings of a 3D mesh only, and a MurmelCraft that reads up to 2 opens
+/// the blocks with these settings.
+pub const SETTINGS_VERSION_2D: u32 = 2;
 
 /// The settings of a mesh build.
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -130,22 +135,175 @@ pub struct LayerSettings {
     pub openings: OpeningLayerSettings,
 }
 
-/// The opening slabs: layers along the flow at each inlet and outlet
-/// without wall layers.
+/// The layers along the flow at the inlets and outlets. The first one lies
+/// at the polyhedra and they grow towards the opening (`format_version` 3;
+/// before, the first one lay at the opening and they grew into the part).
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct OpeningLayerSettings {
     /// Layers per opening (default 3; 0 turns them off).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count: Option<usize>,
-    /// Height of the layer at the opening (default: the opening's cell
-    /// size).
+    /// Height of the first layer: a length, or `"cell"` (default), the
+    /// average length of the polyhedra at the opening.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub first_height: Option<f64>,
-    /// Height ratio of each layer to the one before, into the domain
-    /// (default 1).
+    pub first_height: Option<FirstHeight>,
+    /// Height ratio of each layer to the one before (default 1.2; 1 before
+    /// `format_version` 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub growth: Option<f64>,
+    /// Values of their own for single openings, by patch name; a key left
+    /// out is the one for all openings.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub patches: BTreeMap<String, OneOpeningSettings>,
+}
+
+/// The layers of one opening, where they differ from the others.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct OneOpeningSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_height: Option<FirstHeight>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub growth: Option<f64>,
+}
+
+/// A first layer height: a length or `"cell"`.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+#[serde(untagged, expecting = "expected a length or \"cell\"")]
+pub enum FirstHeight {
+    Length(f64),
+    Cell(CellWord),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
+pub enum CellWord {
+    #[serde(rename = "cell")]
+    Cell,
+}
+
+impl FirstHeight {
+    /// The length, where it is one.
+    fn length(self) -> Option<f64> {
+        match self {
+            Self::Length(v) => Some(v),
+            Self::Cell(_) => None,
+        }
+    }
+}
+
+impl OpeningLayerSettings {
+    /// Whether layers are asked for by name, for all openings or for one.
+    fn asks(&self) -> bool {
+        let one = |count: Option<usize>, more: bool| count.map_or(more, |c| c > 0);
+        one(
+            self.count,
+            self.first_height.is_some() || self.growth.is_some(),
+        ) || self
+            .patches
+            .values()
+            .any(|p| one(p.count, p.first_height.is_some() || p.growth.is_some()))
+    }
+
+    /// The layers of the build, first at the polyhedra: what is asked for
+    /// and `count` layers of the cell size where nothing is.
+    fn layers(&self, count: usize) -> duct::OpeningLayers {
+        let mut all = duct::OpeningLayers::default_on();
+        all.from_core = true;
+        all.asked = duct::Asked {
+            layers: self.count.is_some(),
+            thickness: self.first_height.is_some(),
+            growth: self.growth.is_some(),
+        };
+        all.layers = self.count.unwrap_or(if all.asked.is_nothing() {
+            count
+        } else {
+            duct::DEFAULT_OPENING_LAYERS
+        });
+        all.thickness = self.first_height.and_then(FirstHeight::length);
+        all.growth = self.growth.unwrap_or(OPENING_GROWTH);
+        all.patches = self
+            .patches
+            .iter()
+            .map(|(name, p)| {
+                let height = p.first_height.or(self.first_height);
+                let one = duct::OnePatchLayers {
+                    layers: p
+                        .count
+                        .or(self.count)
+                        .unwrap_or(duct::DEFAULT_OPENING_LAYERS),
+                    thickness: height.and_then(FirstHeight::length),
+                    growth: p.growth.or(self.growth).unwrap_or(OPENING_GROWTH),
+                    asked: duct::Asked {
+                        layers: p.count.or(self.count).is_some(),
+                        thickness: height.is_some(),
+                        growth: p.growth.or(self.growth).is_some(),
+                    },
+                };
+                (name.clone(), one)
+            })
+            .collect();
+        all
+    }
+
+    /// The problems of the values by themselves.
+    fn check(&self, version: u32, problems: &mut Problems) {
+        let mut one = |key: &str, count: Option<usize>, h: Option<FirstHeight>, g: Option<f64>| {
+            problems.positive(
+                &format!("{key}.first_height"),
+                h.and_then(FirstHeight::length),
+            );
+            problems.positive(&format!("{key}.growth"), g);
+            if let Some(n) = count.filter(|&n| n > duct::MAX_OPENING_LAYERS) {
+                problems.add(format!(
+                    "{key}.count ({n}) must be at most {}",
+                    duct::MAX_OPENING_LAYERS
+                ));
+            }
+        };
+        one(
+            "layers.openings",
+            self.count,
+            self.first_height,
+            self.growth,
+        );
+        for (name, p) in &self.patches {
+            one(
+                &format!("layers.openings.patches.{name}"),
+                p.count,
+                p.first_height,
+                p.growth,
+            );
+        }
+        if version < OPENINGS_FROM_CORE {
+            let new = if self.patches.is_empty() {
+                matches!(self.first_height, Some(FirstHeight::Cell(_)))
+                    .then_some("layers.openings.first_height \"cell\"")
+            } else {
+                Some("layers.openings.patches")
+            };
+            if let Some(new) = new {
+                problems.add(format!(
+                    "{new} needs \"format_version\": 3, and the file has {version}; with 3 the layers at the openings start at the polyhedra and grow towards the opening"
+                ));
+            }
+        }
+    }
+}
+
+/// Growth of the layers at the openings (from `format_version` 3).
+const OPENING_GROWTH: f64 = 1.2;
+
+/// The settings version from which the layers at the openings start at the
+/// polyhedra.
+const OPENINGS_FROM_CORE: u32 = 3;
+
+/// The version whose meaning the settings have: the newest one where they
+/// do not say.
+fn version(s: &MeshSettings) -> u32 {
+    s.format_version.unwrap_or(SETTINGS_VERSION)
 }
 
 /// The mesher of the whole domain.
@@ -616,11 +774,7 @@ fn resolve_surface(
     problems.positive("size.max", s.size.max);
     problems.positive("layers.first_height", s.layers.first_height);
     problems.positive("layers.growth", s.layers.growth);
-    problems.positive(
-        "layers.openings.first_height",
-        s.layers.openings.first_height,
-    );
-    problems.positive("layers.openings.growth", s.layers.openings.growth);
+    s.layers.openings.check(version(s), &mut problems);
     let a = &s.advanced;
     problems.positive("advanced.tolerance", a.tolerance);
     problems.positive("advanced.rate", a.rate);
@@ -640,17 +794,6 @@ fn resolve_surface(
         && min >= max
     {
         problems.add(format!("size.min ({min}) must be below size.max ({max})"));
-    }
-    if let Some(n) = s
-        .layers
-        .openings
-        .count
-        .filter(|&n| n > duct::MAX_OPENING_LAYERS)
-    {
-        problems.add(format!(
-            "layers.openings.count ({n}) must be at most {}",
-            duct::MAX_OPENING_LAYERS
-        ));
     }
     if let Some(v) = a.merge_cells_above
         && !(v.is_finite() && v > 0.0 && v < 90.0)
@@ -675,6 +818,30 @@ fn resolve_surface(
             ));
         }
     }
+    let from_core = version(s) >= OPENINGS_FROM_CORE;
+    if from_core && s.layers.openings.asks() && matches!(patch_map, PatchMap::Ports(_)) {
+        problems.add(
+            "layers.openings needs a patch map with a role for each patch; this one is of the older form with a list of ports (kofl call patch.propose writes a new one)",
+        );
+    } else if from_core && !s.layers.openings.patches.is_empty() {
+        let openings = names_with_role(patch_map, |r| {
+            use crate::patches::PatchRole::{Inlet, Outlet};
+            matches!(r, Inlet | Outlet)
+        });
+        for name in s.layers.openings.patches.keys() {
+            if !openings.contains(&name.as_str()) {
+                problems.add(format!(
+                    "layers.openings.patches names {name}, and the part has no such opening; its inlets and outlets are {}",
+                    if openings.is_empty() { "none".to_string() } else { openings.join(", ") }
+                ));
+            }
+        }
+    }
+    if from_core && s.layers.openings.asks() && s.mesher.default == Some(MesherKind::Auto) {
+        problems.add(
+            "layers.openings does not work with mesher.default auto yet; leave layers.openings out, or take mesher.default polyhedral",
+        );
+    }
     problems.done()?;
     let level = s.size.level.unwrap_or_default();
     let (mut partition, length) = duct::setup(
@@ -685,9 +852,11 @@ fn resolve_surface(
             layers: s.layers.count,
             first_thickness: s.layers.first_height,
             growth: s.layers.growth,
-            openings_without_layers: None,
+            // layers at an opening that are asked for need the wall layers
+            // to run into it
+            openings_without_layers: (from_core && s.layers.openings.asks()).then_some(true),
             opening_layers: s.layers.openings.count,
-            opening_thickness: s.layers.openings.first_height,
+            opening_thickness: s.layers.openings.first_height.and_then(FirstHeight::length),
             opening_growth: s.layers.openings.growth,
         },
     )?;
@@ -801,7 +970,13 @@ fn resolve_surface(
     // the layers at the openings are a default: what is asked for by name
     // goes first. Asked for themselves, they are built or refused.
     let o = &s.layers.openings;
-    if partition.opening_layers.is_some_and(|o| o.layers > 0)
+    if from_core {
+        partition.opening_layers = partition.opening_layers.map(|b| o.layers(b.layers));
+    }
+    if partition
+        .opening_layers
+        .as_ref()
+        .is_some_and(duct::OpeningLayers::any)
         && let Some(other) = opening_layers_stop(s)
     {
         if *o == OpeningLayerSettings::default() {
@@ -841,7 +1016,7 @@ fn resolve_surface(
         d.surfaces()?;
         // opening layers are not built with several regions yet: off
         // unless asked for, and then refused
-        if s.layers.openings.count.is_some_and(|c| c > 0) {
+        if s.layers.openings.asks() {
             return Err(invalid(
                 "layers.openings with domains in one build is not supported yet; leave layers.openings.count out",
             ));
@@ -861,7 +1036,7 @@ fn resolve_surface(
         if s.zones.is_some() || !s.shells.is_empty() {
             return no("zones or shells");
         }
-        if s.layers.openings.count.is_some_and(|c| c > 0) {
+        if s.layers.openings.asks() {
             return no("layers.openings");
         }
         if !s.layers.yield_on.is_empty() {
@@ -871,6 +1046,17 @@ fn resolve_surface(
             return no("mesher.default auto");
         }
         partition.opening_layers = None;
+    }
+    if !from_core
+        && partition
+            .opening_layers
+            .as_ref()
+            .is_some_and(duct::OpeningLayers::any)
+    {
+        notes.push(format!(
+            "the settings have format_version {}, so the layers at the openings are built as before: the first one at the opening, growing into the part. With format_version 3 the first one lies at the polyhedra and they grow towards the opening",
+            version(s)
+        ));
     }
     let fill = sweep_fill(&partition, level, s)?;
     let handoff = s.output.handoff.unwrap_or_default();
@@ -1314,9 +1500,10 @@ fn written_out(
         .as_ref()
         .map(|g| (g.frames.clone(), g.sources.clone()))
         .unwrap_or_default();
+    let old = version(s) < OPENINGS_FROM_CORE;
     Ok(MeshSettings {
         format: Some(SETTINGS_FORMAT.into()),
-        format_version: Some(SETTINGS_VERSION),
+        format_version: Some(if old { 2 } else { SETTINGS_VERSION }),
         units: s.units,
         resolution: s.resolution,
         size: SizeSettings {
@@ -1332,14 +1519,21 @@ fn written_out(
             growth: Some(p.growth),
             none_on: p.no_layers.clone(),
             yield_on: p.layers_yield.clone(),
-            openings: p
-                .opening_layers
-                .map(|o| OpeningLayerSettings {
-                    count: Some(o.layers),
-                    first_height: o.thickness,
-                    growth: Some(o.growth),
-                })
-                .unwrap_or_default(),
+            // version 3 keeps what was asked for: a default stays free to
+            // give way when another value is changed
+            openings: if old {
+                p.opening_layers
+                    .as_ref()
+                    .map(|o| OpeningLayerSettings {
+                        count: Some(o.layers),
+                        first_height: o.thickness.map(FirstHeight::Length),
+                        growth: Some(o.growth),
+                        patches: BTreeMap::new(),
+                    })
+                    .unwrap_or_default()
+            } else {
+                s.layers.openings.clone()
+            },
         },
         mesher: MesherSettings {
             default: Some(s.mesher.default.unwrap_or_default()),
