@@ -345,6 +345,8 @@ pub struct Resolved {
     pub units_from: &'static str,
     /// `{length, from}`: the length every derived size is a fraction of.
     pub size_basis: Value,
+    /// Defaults that gave way to a setting, in a sentence each.
+    pub notes: Vec<String>,
 }
 
 fn invalid(message: impl Into<String>) -> EngineError {
@@ -355,6 +357,67 @@ fn positive(name: &str, v: Option<f64>) -> Result<(), EngineError> {
     match v {
         Some(x) if !(x.is_finite() && x > 0.0) => Err(invalid(format!("{name} must be positive"))),
         _ => Ok(()),
+    }
+}
+
+/// Everything wrong with the settings, told at once instead of one problem
+/// a run.
+#[derive(Default)]
+struct Problems(Vec<String>);
+
+impl Problems {
+    fn add(&mut self, problem: impl Into<String>) {
+        self.0.push(problem.into());
+    }
+
+    fn positive(&mut self, name: &str, v: Option<f64>) {
+        if let Some(x) = v.filter(|x| !(x.is_finite() && *x > 0.0)) {
+            self.add(format!("{name} must be positive, not {x}"));
+        }
+    }
+
+    fn done(&self) -> Result<(), EngineError> {
+        match self.0.as_slice() {
+            [] => Ok(()),
+            [one] => Err(invalid(one)),
+            all => Err(invalid(format!(
+                "{} settings do not fit:\n- {}",
+                all.len(),
+                all.join("\n- ")
+            ))),
+        }
+    }
+}
+
+/// The setting that the layers at the openings cannot be built with yet.
+fn opening_layers_stop(s: &MeshSettings) -> Option<&'static str> {
+    match s.mesher.core.unwrap_or_default() {
+        CoreKind::MedianDual => {}
+        CoreKind::HexCore => return Some("mesher.core hex_core"),
+        CoreKind::Voronoi => return Some("mesher.core voronoi"),
+    }
+    if !s.layers.yield_on.is_empty() {
+        Some("layers.yield_on")
+    } else if !s.shells.is_empty() {
+        Some("shells")
+    } else if s.zones.is_some() {
+        Some("zones")
+    } else {
+        None
+    }
+}
+
+/// The names of the patches of a map with a role that `of` accepts (none
+/// of a port file).
+fn names_with_role(map: &PatchMap, of: impl Fn(&crate::patches::PatchRole) -> bool) -> Vec<&str> {
+    match map {
+        PatchMap::Ports(_) => Vec::new(),
+        PatchMap::Map(m) => m
+            .patches
+            .iter()
+            .filter(|p| of(&p.role))
+            .map(|p| p.name.as_str())
+            .collect(),
     }
 }
 
@@ -548,30 +611,71 @@ fn resolve_surface(
     settings: &MeshSettings,
 ) -> Result<Resolved, EngineError> {
     let s = settings;
-    positive("size.min", s.size.min)?;
-    positive("size.max", s.size.max)?;
-    positive("layers.first_height", s.layers.first_height)?;
-    positive("layers.growth", s.layers.growth)?;
-    positive(
+    let mut problems = Problems::default();
+    problems.positive("size.min", s.size.min);
+    problems.positive("size.max", s.size.max);
+    problems.positive("layers.first_height", s.layers.first_height);
+    problems.positive("layers.growth", s.layers.growth);
+    problems.positive(
         "layers.openings.first_height",
         s.layers.openings.first_height,
-    )?;
-    positive("layers.openings.growth", s.layers.openings.growth)?;
+    );
+    problems.positive("layers.openings.growth", s.layers.openings.growth);
     let a = &s.advanced;
-    positive("advanced.tolerance", a.tolerance)?;
-    positive("advanced.rate", a.rate)?;
-    positive("advanced.rim_size", a.rim_size)?;
-    positive("advanced.feature_angle", a.feature_angle)?;
-    positive(
+    problems.positive("advanced.tolerance", a.tolerance);
+    problems.positive("advanced.rate", a.rate);
+    problems.positive("advanced.rim_size", a.rim_size);
+    problems.positive("advanced.feature_angle", a.feature_angle);
+    problems.positive(
         "advanced.max_relative_geometry_error",
         a.max_relative_geometry_error,
-    )?;
-    positive("advanced.max_wall_deviation", a.max_wall_deviation)?;
+    );
+    problems.positive("advanced.max_wall_deviation", a.max_wall_deviation);
     if s.layers.count == Some(0) {
-        return Err(invalid(
+        problems.add(
             "layers.count must be at least 1; list a patch in layers.none_on to grow no layers there",
+        );
+    }
+    if let (Some(min), Some(max)) = (s.size.min, s.size.max)
+        && min >= max
+    {
+        problems.add(format!("size.min ({min}) must be below size.max ({max})"));
+    }
+    if let Some(n) = s
+        .layers
+        .openings
+        .count
+        .filter(|&n| n > duct::MAX_OPENING_LAYERS)
+    {
+        problems.add(format!(
+            "layers.openings.count ({n}) must be at most {}",
+            duct::MAX_OPENING_LAYERS
         ));
     }
+    if let Some(v) = a.merge_cells_above
+        && !(v.is_finite() && v > 0.0 && v < 90.0)
+    {
+        problems.add(format!(
+            "advanced.merge_cells_above ({v}) must lie between 0 and 90 degrees"
+        ));
+    }
+    for (name, &v) in a.tolerance_of.iter().flatten() {
+        problems.positive(&format!("advanced.tolerance_of.{name}"), Some(v));
+    }
+    for name in &s.layers.yield_on {
+        if names_with_role(patch_map, |r| *r == crate::patches::PatchRole::Symmetry)
+            .contains(&name.as_str())
+        {
+            problems.add(format!(
+                "layers.yield_on names {name}, a symmetry plane: it takes no wall layers, so none can yield; take it out of the list"
+            ));
+        } else if s.layers.none_on.contains(name) {
+            problems.add(format!(
+                "{name} is in both layers.none_on and layers.yield_on; keep it in one"
+            ));
+        }
+    }
+    problems.done()?;
     let level = s.size.level.unwrap_or_default();
     let (mut partition, length) = duct::setup(
         data,
@@ -651,22 +755,15 @@ fn resolve_surface(
     if let Some(v) = a.max_wall_deviation {
         scaffold.max_wall_deviation = Some(v);
     }
-    scaffold.core = s.mesher.core.unwrap_or_default();
+    let scaffold_core = s.mesher.core.unwrap_or_default();
+    scaffold.core = scaffold_core;
     scaffold.lloyd_iterations = a.lloyd_iterations;
     scaffold.wall_join = a.wall_join.unwrap_or_default();
     scaffold.hex_core = a.hex_core;
-    if let Some(v) = a.merge_cells_above
-        && !(v.is_finite() && v > 0.0 && v < 90.0)
-    {
-        return Err(invalid(format!(
-            "advanced.merge_cells_above ({v}) must lie between 0 and 90 degrees"
-        )));
-    }
     scaffold.merge_cells_above = a.merge_cells_above;
     scaffold.plain_layer_growth = a.plain_layer_growth.unwrap_or(false);
     scaffold.flat_wall_faces = a.flat_wall_faces.unwrap_or(false);
     for (name, &v) in a.tolerance_of.iter().flatten() {
-        positive(&format!("advanced.tolerance_of.{name}"), Some(v))?;
         if v > build.tolerance {
             return Err(invalid(format!(
                 "advanced.tolerance_of.{name} ({v}) is above the tolerance of the whole surface ({}): a zone or patch can only be meshed finer than the rest",
@@ -683,6 +780,42 @@ fn resolve_surface(
         }
     }
     partition.layers_yield = s.layers.yield_on.clone();
+    let mut notes = Vec::new();
+    for name in &s.layers.yield_on {
+        if partition.no_layers.contains(name) {
+            problems.add(format!(
+                "layers.yield_on names the opening {name}: the openings of this part take no wall layers, so none can yield; take it out of the list"
+            ));
+        }
+    }
+    if scaffold_core == CoreKind::Voronoi {
+        let mut plain = names_with_role(patch_map, |r| *r == crate::patches::PatchRole::Symmetry);
+        plain.extend(partition.no_layers.iter().map(String::as_str));
+        if !plain.is_empty() {
+            problems.add(format!(
+                "mesher.core voronoi needs wall layers on every patch, and here some take none ({}); use median_dual or hex_core",
+                plain.join(", ")
+            ));
+        }
+    }
+    // the layers at the openings are a default: what is asked for by name
+    // goes first. Asked for themselves, they are built or refused.
+    let o = &s.layers.openings;
+    if partition.opening_layers.is_some_and(|o| o.layers > 0)
+        && let Some(other) = opening_layers_stop(s)
+    {
+        if *o == OpeningLayerSettings::default() {
+            partition.opening_layers = None;
+            notes.push(format!(
+                "the openings get no layers along the flow: {other} does not work with them yet"
+            ));
+        } else {
+            problems.add(format!(
+                "layers.openings does not work with {other} yet; leave layers.openings out (or set its count to 0), or take {other} out"
+            ));
+        }
+    }
+    problems.done()?;
     for shell in &s.shells {
         partition.add_shell(shell.clone())?;
     }
@@ -760,6 +893,7 @@ fn resolve_surface(
         units,
         units_from,
         size_basis: json!({"length": length, "from": from, "level": level, "factor": level.factor()}),
+        notes,
     })
 }
 

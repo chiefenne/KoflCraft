@@ -845,6 +845,8 @@ pub static TOOLS: &[Tool] = &[
                 "size_basis": {"type": "object"},
                 "settings": schemas::object_schema(json!({"path": {"type": "string"}, "blake3": {"type": "string"}})),
                 "report": {"type": ["object", "null"]}, "next": {"type": "string"},
+                // defaults that gave way to a setting
+                "notes": {"type": "array", "items": {"type": "string"}},
                 // of a 2D part: its boundaries, its section file and its picture
                 "names": {"type": "array", "items": {"type": "object"}},
                 "section": {"type": "string"},

@@ -977,6 +977,7 @@ Action `start-build`, version 1.
 | `mesher` | yes | object |
 | `names` | no | array |
 | `next` | yes | string |
+| `notes` | no | array |
 | `output` | yes | string |
 | `patches` | yes | string |
 | `picture` | no | string |

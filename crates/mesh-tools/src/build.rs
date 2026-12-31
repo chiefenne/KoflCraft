@@ -235,6 +235,11 @@ pub(crate) fn block_cells(i: &BuildInput, file: &TopologyFile) -> Result<usize, 
 }
 
 /// The folder of a file as it is named to the person (`.` for none).
+/// The way out of settings that do not fit: the message says what is
+/// wrong with which key.
+const SETTINGS_FIX: &str =
+    "Change these keys in the settings file. docs/mesh.md explains each of them.";
+
 fn folder_of(path: &str) -> String {
     match Path::new(path).parent() {
         Some(p) if !p.as_os_str().is_empty() => p.to_string_lossy().into_owned(),
@@ -645,7 +650,14 @@ pub(crate) fn prepare(i: &BuildInput, ctx: &Context) -> Result<Prepared, Diagnos
     if i.units.is_some() {
         s.units = i.units;
     }
-    let resolved = settings::resolve(&stl, &map, &s)?;
+    let resolved = settings::resolve(&stl, &map, &s).map_err(|e| {
+        let d = Diagnostic::from(e);
+        if d.name == "invalid_arguments" {
+            d.with_fix(SETTINGS_FIX)
+        } else {
+            d
+        }
+    })?;
     ctx.limit("layers", resolved.partition.layers, |l| l.max_duct_layers)?;
     Ok(Prepared {
         stl,
@@ -1128,6 +1140,9 @@ fn build_into(i: BuildInput, ctx: &Context) -> Run {
         "report": built.report,
         "next": next,
     });
+    if !p.resolved.notes.is_empty() {
+        result["notes"] = json!(p.resolved.notes);
+    }
     if let Some(where_) = mesh_engine::heal::crossings(&p.stl) {
         result["surface_note"] = json!(format!(
             "{where_}. The mesh was made and passed its checks; kofl heal {} lists the places, and with NEW.vtkhdf --all cuts them.",
