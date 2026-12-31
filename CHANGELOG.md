@@ -8,6 +8,7 @@ Nothing yet.
 
 | Version | Milestone | Highlights |
 |---|---|---|
+| 1.1.2 (2026-12-31) | Fixes to 1.1.1 | Large ICEM CFD blockings (millions of cells) are meshed without a bad block; bent blocks whose edges ask for different spacings, and narrow walls round a bend, no longer fold; places with folded cells are repaired and the rest of the grid stays |
 | 1.1.1 (2026-12-29) | Fixes to 1.1.0 | The quick start's pipe junction meshes without a settings file; opening layers and layers beside a symmetry plane no longer stop the mesh (`MESH006`) or keep it running without end; the same input gives the same file; OpenFOAM's own `checkMesh` reads the OpenFOAM export; the Gmsh file of a mesh from an STL is in metres throughout; repaired links in the docs. |
 | 1.1.0 (2026-12-27) | M5b, B4 and KE3 in work | Released with MurmelCraft 1.1.0 and FoehnCraft 2.4.0. `kofl heal` finds and repairs broken STLs; an STL is in millimetres and its mesh in metres; the heat exchanger meshes at default sizes with half the memory and a hand-off five times as fast; every zone of a STEP assembly held to its CAD volume, contacts on spheres; far fewer steep cells at swept tubes and plates; ducts with sharp edges of any angle; automatic blocks for round T-junctions and swept-back wheel passages with wall layers; closing valves in motion bundles (format 0.4); a quick start. |
 | 1.0.0 (2026-12-24) | M5b first stages, B4 in work | STEP assemblies as one mesh of fluids and solids with shared contacts on the exact CAD faces, thin plates and tube walls as swept prisms, a table of regions; the flow space of metal parts found from their openings (`kofl flow`); automatic rough blocking of pipes, parts of revolution, sectors and vaned wheel passages with your confirm; several materials in block meshes and a finned pipe solved by FoehnCraft; periodic pairs; porous structures in housings; Fluent part meshes connected, ICEM CFD blockings imported; feature lines, heal checks and repairs; a bill of materials with every download. **From 1.0 on, every 1.x version reads the files that 1.0.0 reads.** |
@@ -19,6 +20,31 @@ Nothing yet.
 | 0.3.0 (2026-11-28) | Block-dominant meshing, first steps | Region proposal (`regions.propose`: heat-method wall distance, flow potential, skeleton, regions) and sweep fill (`regions.fill`: swept O-grids of hexahedra joined conformally to polyhedra, MD-25; H-grid for rectangular ducts), with the elbow and the joined Manifold read back by FoehnCraft in the acceptance run; block T-junctions with a count solve, triangle and tet splits in 3D and a measured 3D trigger; ready-to-run programs for macOS, Linux and Windows on each release; README hero pictures. |
 | 0.2.0 (2026-11-27) | Galleries and install guide | Example gallery (eight block-mesher and eleven polyhedral entries), recipes and an application gallery (heat exchanger shell side, seven-tube furnace, three-element airfoil), every entry with its exact commands, checked numbers and a MurmelCraft picture; install guide for macOS, Linux and Windows. No change to the mesher, its file formats or its tools. |
 | 0.1.0 (2026-11-26) | M1 done, M2 to M5 and MB1 as prototypes | First release. Clipped Voronoi polyhedra in a box (M1, verified), convex STL meshing with size fields, geometry-derived sizes and boundary patch tools (M2), nonconvex ducts on a Rust scaffold with prism layers to the ports, named wall patches, flush openings, zero-thickness shells, polygon-prism layers and the solver rules of production codes (M3 to M5 prototypes), a block-structured mesher with templates (pipe, elbow, airfoil C-grid, multi-element airfoil), edit tools, elliptic smoothing and a layout optimiser (MB1), the blocked VTKHDF hand-off read by FoehnCraft and MurmelCraft, and one tool registry behind the CLI and the MCP server. **Every mesh checked before it is written; FoehnCraft reads every acceptance mesh back in CI; the seven-tube furnace (1.9 million cells) passes the solver rules.** |
+
+## 1.1.2 (2026-12-31) – large ICEM CFD blockings, and bent blocks without folds
+
+**In one paragraph.** KoflCraft 1.1.2 is 1.1.1 with one thing repaired: large
+ICEM CFD blockings, which came over with bad blocks and were refused, can be
+meshed. On the way two faults of the block mesher were found and repaired
+that could fold the cells of any bent block. It reads and writes the same
+files as 1.1.1. Meshes from STL files are those of 1.1.1.
+
+### Known limits
+
+- The known limits of 1.1.1 stand, but for large ICEM CFD blockings.
+- A large blocking meshed without the smoother (`kind` `tfi`) keeps some
+  strongly skewed cells: smallest scaled Jacobian 0.0007 and 0.004 in the two
+  large samples. No flow was computed on these two meshes, and smoothing
+  them was not run.
+- Vertices that a blocking does not list are guessed. The import says how
+  many it moved and how far; look at the farthest before you trust the flow
+  there.
+
+### Blocks
+
+- **Large ICEM CFD blockings can be meshed.** The two large sample blockings (525 blocks with 5.64 million cells, 3,102 blocks with 3.44 million cells) came over with 36 and 12 bad blocks and were refused. Now every block is valid, and `kofl mesh` with `"mesher": {"block": {"kind": "tfi"}}` makes both meshes in 2 minutes and 40 seconds on 4 cores, without a folded cell. The import moves a guessed vertex where a block would fold, in parts that repeat around an axis it takes a wrong guess from the good copies, lets the edges follow curved walls, and takes the patch names from the file's own list of faces (recipe 232). Without smoothing some cells stay strongly skewed: read `min_scaled_jacobian` in the report.
+- **Bent blocks with spacing laws no longer fold.** A bent block whose edges ask for different spacings, and a narrow wall face round a bend, could be filled with folded cells. Both are now filled along the bend.
+- **Folded places are repaired in place.** Where cells of a block grid still fold, the nodes in a few cells around them move and the rest of the grid stays as it is, also with `kind` `tfi` (`smoothing.unfolded` in the report).
 
 ## 1.1.1 (2026-12-29) – pipe junctions with size sources, and an export OpenFOAM has read
 
