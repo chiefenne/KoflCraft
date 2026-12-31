@@ -87,8 +87,7 @@ written out: edit it and run again with `--settings`). `--paraview` and
 
 The output folder must be new; `--overwrite` replaces the mesh of an
 earlier run once the new one is finished. The terminal shows a short
-summary, `--json` prints the whole result
-([in the terminal](mesh.md)).
+summary, `--json` prints the whole result ([mesh.md](mesh.md)).
 
 ## Which mesher for my geometry?
 

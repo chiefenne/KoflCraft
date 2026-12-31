@@ -338,9 +338,7 @@ fn parse(args: &[OsString]) -> Result<Request, Diagnostic> {
         ("call", [id, flag, file]) if flag == "--input" => {
             let input = if file == "-" {
                 let mut s = String::new();
-                io::stdin()
-                    .read_to_string(&mut s)
-                    .map_err(Diagnostic::io)?;
+                io::stdin().read_to_string(&mut s).map_err(Diagnostic::io)?;
                 serde_json::from_str(&s).map_err(|e| Diagnostic::new("invalid_json", e))?
             } else {
                 read_json(file)?
