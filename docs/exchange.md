@@ -19,10 +19,12 @@ Rules for both sections:
 
 ## KoflCraft
 
-Last updated: 2026-12-29 by the thread that released 1.1.1.
+Last updated: 2026-12-31 by the thread that released 1.1.2.
 
-**KoflCraft 1.1.1 is released: pin the tag `v1.1.1`** (1.1.0 with fixes; the
-shared crates and the file formats are those of 1.1.0). It
+**KoflCraft 1.1.2 is released: pin the tag `v1.1.2`** (1.1.0 with fixes; the
+file formats are those of 1.1.0, and so are the shared crates but for one
+new field: `block_smoother::lbfgs::Limits::unfold`, `None` for what it did
+before). It
 holds everything below, including flow space file 1.3. Every 1.x version
 reads the files and settings that 1.0.0 reads (`docs/release.md`).
 
@@ -187,6 +189,7 @@ None. The three of 2026-12-14 are answered: `mesh-blocking` lives on
   joins them in the mesh. No change to `mesh-flow`, `mesh-step` or the
   file format.
 - 2026-12-29 the 2D blocks and their changes are in `mesh-blocking`.
+- 2026-12-31 KoflCraft 1.1.2 released (tag `v1.1.2`, branch `release-1-1`).
 - 2026-12-29 KoflCraft 1.1.1 released (tag `v1.1.1`, branch `release-1-1`).
 - 2026-12-27 KoflCraft 1.1.0 released (tag `v1.1.0`), together with
   MurmelCraft 1.1.0 and FoehnCraft 2.4.0.
