@@ -401,13 +401,13 @@ complete settings file, and so is `{"size": {"level": "medium"}}`.
 ```json
 {
   "format": "koflcraft.mesh-settings",
-  "format_version": 2,
+  "format_version": 3,
   "units": "mm",
   "resolution": { "preset": "normal" },
   "size":     { "level": "coarse", "min": 0.03, "max": 0.27, "sources": [] },
   "layers":   { "count": 3, "first_height": 0.0036, "growth": 1.4,
                 "none_on": [], "yield_on": [],
-                "openings": { "count": 3, "growth": 1.0 } },
+                "openings": { "count": 3, "first_height": "cell", "growth": 1.2 } },
   "mesher":   { "default": "polyhedral", "core": "median_dual",
                 "sweep": { "cells_around": 16, "core_fraction": 0.5 } },
   "shells":   [],
@@ -430,7 +430,8 @@ used as it is or refused, never changed.
 | `layers.count`, `layers.first_height`, `layers.growth` | the wall layers: how many, the height of the first cell at the wall, the growth from layer to layer |
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
 | `layers.yield_on` | planar patches whose layers yield to the walls that cross them |
-| `layers.openings.count`, `.first_height`, `.growth` | layers along the flow at each opening without wall layers (a model with a symmetry plane or several inlets or outlets): how many (default 3, 0 turns them off), the height at the opening (default: the opening's cell size), the growth into the domain (default 1) |
+| `layers.openings.count`, `.first_height`, `.growth` | layers along the flow at the inlets and outlets: how many (default 3, 0 turns them off), the height of the first one, at the polyhedra (a length, or `"cell"`, the default: the average length of the cells there), the growth from there to the opening (default 1.2) ([below](#layers-at-the-openings)) |
+| `layers.openings.patches.NAME` | the same three keys for one inlet or outlet; a key left out is the one for all |
 | `mesher.default` | `polyhedral` (default): a polyhedral core with wall layers everywhere; `auto`: hexahedra where a sweep fits, polyhedra in the rest ([below](#mesher-auto)); `block` for a block topology, the only mesher it takes ([below](#block-topologies)), and with `--plan` for a surface whose blocks are to be proposed ([below](#proposed-blocks---mesher-block---plan-then---confirm)) (`--mesher`) |
 | `mesher.core` | `median_dual` (default), `hex_core` (cubes in the bulk) or `voronoi` |
 | `mesher.sweep.cells_around` | `auto`: cells around a swept section, a multiple of 4; by level 16, 24, 32. A sweep raises it (at the same axial spacing) until the chord sag of its sections against the wall is within `advanced.max_wall_deviation`, as the polyhedral wall is; the report gives `cells_around`, `cells_around_requested` and `max_wall_sag` per sweep |
@@ -449,6 +450,82 @@ used as it is or refused, never changed.
 | `advanced.*` | scaffold keys for experts: `tolerance`, `rate`, `rim_size`, `feature_angle`, `feature_lines`, `iterations`, `thickness`, `max_relative_geometry_error`, `max_wall_deviation`, `lloyd_iterations`, `wall_join`, `hex_core`, `merge_cells_above`, `plain_layer_growth` (wall layers along the wall normals only, [details](nonconvex-duct.md#layers-in-corners)), `flat_wall_faces` (STEP files: the wall corners of the cells stay on the triangles of the surface mesh, [above](#step-files)), `tolerance_of` (STEP assemblies: a tolerance of their own for single zones and patches, by name, [below](#every-zone-against-its-cad-volume)) |
 
 Unknown keys are refused, so a typo never passes silently.
+
+### Layers at the openings
+
+An inlet or outlet without wall layers gets layers along the flow, so that
+the solver sees even cells there. That is the case by itself in a part with
+a symmetry plane or several inlets or outlets, and in any part whose
+settings have `layers.openings`. The first layer lies at the polyhedra and
+the layers grow towards the opening:
+
+```
+  polyhedra | first | second |  third   | opening
+```
+
+By default each opening gets 3 layers. The first is as high as the
+polyhedra are long (`"cell"`), so the cells go on evenly, and each next one
+is 1.2 times as high.
+
+The same for all openings, five layers with a first one of 2 mm:
+
+```json
+{"units": "mm", "layers": {"openings": {"count": 5, "first_height": 2}}}
+```
+
+A long run-out at one outlet, none at one inlet, the default at the rest:
+
+```json
+{"units": "mm",
+ "layers": {"openings": {"patches": {
+   "outlet":    {"count": 5, "growth": 1.3},
+   "inlet_hot": {"count": 0}}}}}
+```
+
+Another default for all, and one opening that differs in its height only
+(it keeps the count and the growth of all):
+
+```json
+{"units": "mm",
+ "layers": {"openings": {
+   "count": 4, "growth": 1.1,
+   "patches": {"inlet_cold": {"first_height": "cell"},
+               "inlet_hot":  {"first_height": 1.5}}}}}
+```
+
+The summary of the run shows what each opening got:
+
+```
+  Layers at the openings, from the polyhedra outwards
+    inlet_cold  3 layers, 4.461 to 6.424 mm, together 16.24 mm
+    outlet      5 layers, 4.466 to 12.76 mm, together 40.39 mm, as set
+    inlet_hot   2 layers, 2 to 2.4 mm, together 4.4 mm, as set
+```
+
+**When they do not fit.** Behind the layers the part must go on for about
+twice their height, without a branch or another opening. What you set is
+built as you set it or refused before the mesh is made, with values that
+fit:
+
+> the opening inlet_cold has no room for 15 layers with first_height 4.46
+> and growth 1.2, 321 together (behind the layers the part must go on for
+> twice their height); what fits: count 6, or first_height 0.69
+
+Finding these values takes up to about a minute. Where you set nothing, the
+default gives way: the layers get thinner, or the opening gets none, and
+the summary says why. A first layer about as thin as `advanced.tolerance`
+is refused too, with a height to try.
+
+They do not work with `layers.yield_on`, shells, zones, several regions,
+`mesher.core` `hex_core` and `voronoi`, `mesher.default` `auto` where a
+sweep fills the part, and a patch map of the older form with `ports`.
+
+**Older settings files.** With `"format_version": 2` or 1 the layers are
+built as they were: the first one lies at the opening, they grow into the
+part (growth 1 by default), and layers that do not fit are thinned or left
+out. The mesh stays the same and the run says so. To get the new layers,
+write `"format_version": 3`. A file without the line, and a run without a
+file, get the new ones.
 
 ### Units
 

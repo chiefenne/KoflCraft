@@ -1967,6 +1967,10 @@ fn generate_run(
             scaffold_volume = Some(full.volume());
         }
         if let Some(setup) = slab_setup.as_mut().filter(|s| !s.slabs.is_empty()) {
+            let wall_tolerance = plan
+                .volume_scaffold
+                .as_ref()
+                .map_or(0.0, |s| s.build.tolerance);
             setup.stats = duct::opening_slab::extrude(
                 &mut mesh,
                 &setup.field,
@@ -1974,7 +1978,12 @@ fn generate_run(
                 &setup.projector,
                 names.len(),
             )
-            .map_err(validated)?;
+            .map_err(|e| {
+                setup.too_thin(wall_tolerance).map_or_else(
+                    || validated(e),
+                    |thin| EngineError::new(ErrorCode::InvalidArguments, thin),
+                )
+            })?;
             let volume_error = mesh.measurements.volume / full_aim.volume - 1.;
             if volume_error.abs() > limit {
                 return Err(invalid(&format!(
@@ -2516,6 +2525,7 @@ fn opening_slabs(
         .map_err(|e| invalid(&format!("opening slab field: {e}")))?;
     let mut slabs = Vec::new();
     let mut asked = BTreeMap::new();
+    let mut too_thick = Vec::new();
     if openings.len() >= 2 {
         for &id in &openings {
             let one = layers.of(&names[id - 1].0);
@@ -2538,29 +2548,42 @@ fn opening_slabs(
                     steps,
                 }),
                 Err(e) if layers.refuses(&one) => {
-                    let fits = |first: f64| {
-                        let slab = slab_of(&field, &projector, &layers, &one, &potential, first);
-
-                        slab.is_some_and(|slab| {
-                            duct::opening_slab::shorten(
-                                &wall,
-                                &wall_patches,
-                                &field,
-                                &[slab],
-                                &projector,
-                            )
-                            .is_ok()
-                        })
-                    };
-                    let name = &names[id - 1].0;
-                    return Err(EngineError::new(
-                        ErrorCode::InvalidArguments,
-                        no_room(name, &one, first, &e, &fits),
-                    ));
+                    too_thick.push((id, one.clone(), potential, first, e));
                 }
                 Err(e) => skipped.push((id, e)),
             }
             asked.insert(id, (names[id - 1].0.clone(), one));
+        }
+    }
+    // every opening without the room is told at once, each with what fits
+    // beside the slabs of the others
+    let mut no_rooms = Vec::new();
+    let mut beside = slabs.clone();
+    for (id, one, potential, first, why) in too_thick {
+        let slab = |first: f64| slab_of(&field, &projector, &layers, &one, &potential, first);
+        let fits = |first: f64| {
+            slab(first).is_some_and(|slab| {
+                let mut all = beside.clone();
+                all.push(slab);
+                duct::opening_slab::shorten(&wall, &wall_patches, &field, &all, &projector).is_ok()
+            })
+        };
+        let (message, fit) = no_room(&names[id - 1].0, &one, first, &why, &fits);
+        no_rooms.push(message);
+        beside.extend(fit.and_then(slab));
+    }
+    match no_rooms.as_slice() {
+        [] => {}
+        [one] => return Err(EngineError::new(ErrorCode::InvalidArguments, one)),
+        all => {
+            return Err(EngineError::new(
+                ErrorCode::InvalidArguments,
+                format!(
+                    "{} openings have no room for their layers:\n- {}",
+                    all.len(),
+                    all.join("\n- ")
+                ),
+            ));
         }
     }
     Ok(Some(SlabSetup {
@@ -2645,14 +2668,15 @@ fn slab_of(
 /// Why the layers asked for at an opening cannot be built, and the nearest
 /// values that can: fewer layers, or a smaller first height. `fits` tells
 /// whether an opening has room for a slab whose first layer has a height;
-/// only the thickness of the whole slab matters for it.
+/// only the thickness of the whole slab matters for it. Also returns that
+/// first height.
 fn no_room(
     name: &str,
     one: &OnePatchLayers,
     first: f64,
     why: &str,
     fits: &dyn Fn(f64) -> bool,
-) -> String {
+) -> (String, Option<f64>) {
     let together = |n: usize| -> f64 { (0..n).map(|i| one.growth.powi(i as i32)).sum() };
     // the largest first height of the same layers, between `fit` and `high`
     let (mut fit, mut high) = (0.0, first);
@@ -2695,13 +2719,14 @@ fn no_room(
     } else {
         why
     };
-    format!(
+    let message = format!(
         "the opening {name} has no room for {} layers with first_height {} and growth {}, {} together ({why}); {ways}",
         one.layers,
         three(first),
         one.growth,
         three(first * together(one.layers)),
-    )
+    );
+    (message, (fit > 0.0).then_some(fit))
 }
 
 /// A length with three digits.
@@ -2710,6 +2735,10 @@ fn three(v: f64) -> f64 {
     (v * digits).round() / digits
 }
 
+/// First layer heights at an opening below this many times the tolerance of
+/// the wall can be too thin to build.
+const THIN_OPENING_LAYER: f64 = 5.0;
+
 /// How many thicknesses are tried for the message of a slab that does not
 /// fit, each half of the one before until one fits, and how many between
 /// that and the last one that did not.
@@ -2717,6 +2746,23 @@ const ROOM_TRIES: usize = 7;
 const CLOSER_TRIES: usize = 2;
 
 impl SlabSetup {
+    /// What to say of layers that could not be filled in and were asked for
+    /// about as thin as the wall is followed: the way to the opening is then
+    /// lost in the deviation of the wall. `None` where they are thicker.
+    fn too_thin(&self, tolerance: f64) -> Option<String> {
+        let (name, first) = self
+            .asked
+            .values()
+            .filter_map(|(name, one)| Some((name, one.thickness?)))
+            .min_by(|a, b| a.1.total_cmp(&b.1))?;
+        (first < THIN_OPENING_LAYER * tolerance).then(|| {
+            format!(
+                "the first layer at the opening {name} is too thin with first_height {first}: the wall is followed to {tolerance} (advanced.tolerance), and the layers must stand clear of that; try first_height {} or more",
+                three((THIN_OPENING_LAYER * tolerance).max(1.5 * first))
+            )
+        })
+    }
+
     /// The wall with every slab's opening moved in to its cut and the
     /// vertices moved for each; `None` without a slab. A slab that does not
     /// fit (its band reaches a corner or another slab) is made half as
@@ -2769,7 +2815,7 @@ impl SlabSetup {
                 let first = one.thickness.unwrap_or(slab.potential.edge);
                 EngineError::new(
                     ErrorCode::InvalidArguments,
-                    no_room(&name, &one, first, why, &fits),
+                    no_room(&name, &one, first, why, &fits).0,
                 )
             };
             if one.thickness.is_some() || one.asked.thickness {

@@ -27,6 +27,7 @@ the old one, or add `--overwrite`).
 | 256 | [Mesh the air side and the water side of an assembly](#flow-assembly) |
 | 290 | [Keep the wall layers when you refine the inside](#same-layers) |
 | 352 | [Check that the wall layers kept their height](#layer-heights) |
+| 362 | [Set the layers at each inlet and outlet](#opening-layers) |
 | STEP | [Mesh a STEP part on its exact faces](#step) |
 
 ---
@@ -573,7 +574,7 @@ unless `units` says another one, [mesh.md](../mesh.md#units)):
 ```json
 {
   "format": "koflcraft.mesh-settings",
-  "format_version": 2,
+  "format_version": 3,
   "size": { "min": 1.2, "max": 2.5 },
   "layers": { "count": 2, "first_height": 1.2, "growth": 1.2 }
 }
@@ -587,6 +588,33 @@ kofl mesh part.stl mesh_fine --settings mesh_fine.json
 `--level medium` and `--level fine` instead refine everything that the
 settings leave open. The [quick start](../quickstart.md) does this for a pipe
 junction and solves both meshes ([gallery 290](../gallery/polyhedral.md#quickstart-t-junction)).
+
+<a id="opening-layers"></a>
+## 362. Set the layers at each inlet and outlet
+
+The T-junction of the quick start, with a longer run-out at the outlet and
+two thin layers at the hot inlet:
+
+```
+cat > openings.json <<'EOF'
+{"format": "koflcraft.mesh-settings", "format_version": 3, "units": "mm",
+ "size": {"min": 2.0, "max": 5.0},
+ "layers": {"count": 2, "first_height": 1.2, "growth": 1.2,
+            "openings": {"patches": {
+              "outlet":    {"count": 5, "growth": 1.3},
+              "inlet_hot": {"count": 2, "first_height": 2}}}},
+ "advanced": {"tolerance": 0.1, "max_wall_deviation": 0.15,
+              "max_relative_geometry_error": 0.006}}
+EOF
+J=test-fixtures/quickstart-junction
+kofl mesh $J/t_junction.stl junction --patches $J/patches_ready.json --settings openings.json
+```
+
+About 20 seconds, 27,766 cells. Read "Layers at the openings" in the
+summary: `inlet_cold` has the default (3 layers from 4.5 to 6.4 mm), the
+other two what is set. Too many layers are refused with a count and a first
+height that fit; try `"count": 15`. All keys:
+[Layers at the openings](../mesh.md#layers-at-the-openings).
 
 <a id="layer-heights"></a>
 ## 352. Check that the wall layers kept their height

@@ -814,7 +814,11 @@ fn resolve_surface(
         }
     }
     let from_core = version(s) >= OPENINGS_FROM_CORE;
-    if from_core && !s.layers.openings.patches.is_empty() {
+    if from_core && s.layers.openings.asks() && matches!(patch_map, PatchMap::Ports(_)) {
+        problems.add(
+            "layers.openings needs a patch map with a role for each patch; this one is of the older form with a list of ports (kofl call patch.propose writes a new one)",
+        );
+    } else if from_core && !s.layers.openings.patches.is_empty() {
         let openings = names_with_role(patch_map, |r| {
             use crate::patches::PatchRole::{Inlet, Outlet};
             matches!(r, Inlet | Outlet)
@@ -827,6 +831,11 @@ fn resolve_surface(
                 ));
             }
         }
+    }
+    if from_core && s.layers.openings.asks() && s.mesher.default == Some(MesherKind::Auto) {
+        problems.add(
+            "layers.openings does not work with mesher.default auto yet; leave layers.openings out, or take mesher.default polyhedral",
+        );
     }
     problems.done()?;
     let level = s.size.level.unwrap_or_default();

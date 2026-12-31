@@ -184,6 +184,20 @@ commands = ["cargo xtask ladder --set pr"]
 gaps = "Planar openings only (a curved far-field dome fails at its corner with a wall); opening layers do not combine with layers.yield_on, shells, zones or the hex core (left off with a note, refused when asked for); the T-junction test with opening layers takes about 47 s; inlet and outlet are a guess to confirm; setup sizes are fixed fractions of the port radius, not of the wall gaps"
 
 [[feature]]
+id = "opening-layers-per-patch"
+title = "Layers along the flow set for each inlet and outlet (`layers.openings.patches`)"
+requirements = ["AG-22"]
+grade = "partial"
+how = "From settings version 3 the first layer lies at the polyhedra, by default as high as they are long, and the layers grow by 1.2 towards the opening; count, first height and growth can be set for all openings and for each one, also in a part with one inlet and one outlet. What is set is built or refused before the mesh is made, with a count and a first height that fit (on a bar and on the quick-start T-junction both were built); defaults give way. Settings of version 2 make the mesh they made before: two T-junction meshes are equal to the byte"
+tests = [
+  "crates/mesh-cli/tests/openings.rs::each_opening_gets_the_layers_set_for_it",
+  "crates/mesh-cli/tests/openings.rs::layers_without_room_are_refused_with_values_that_fit",
+  "crates/mesh-engine/tests/settings.rs::opening_layers_follow_the_version_of_the_settings",
+]
+commands = []
+gaps = "Finding the values that fit takes up to about a minute on the T-junction; a first height about as thin as the wall tolerance is refused only after the core is meshed; several thin layer cells stand on each polyhedron; not with yield_on, shells, zones, several regions, the hex and Voronoi cores and mesher auto"
+
+[[feature]]
 id = "flush-openings"
 title = "Named wall patches and flush openings in the polyhedral duct (BC-01, BC-02)"
 requirements = ["BC-01", "BC-02"]
