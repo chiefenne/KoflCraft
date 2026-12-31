@@ -46,15 +46,14 @@ airfoil. The earlier Manifold slideshow is on the
 
 ---
 
-> **Status: release 1.1.2 (tag `v1.1.2`).** 1.1.2 meshes large ICEM CFD
-> blockings and no longer folds bent blocks. 1.1.1 repaired 1.1.0: pipe
-> junctions with size sources, opening layers or a symmetry plane mesh
-> where they stopped, the Gmsh file of a mesh from an STL is in metres
-> throughout, and the OpenFOAM export is read by OpenFOAM's own `checkMesh`. New in 1.1.0: broken STLs
-> healed (`kofl heal`), STL files in millimetres, large STEP assemblies with
-> half the memory and every zone held to its CAD volume, contacts on
-> spheres, blocks proposed for round T-junctions and wheel passages with
-> swept-back vanes, and valves that close in a motion bundle.
+> **Status: release 1.2.0 (tag `v1.2.0`).** New in 1.2.0: the layers at the
+> inlets and outlets go on from the polyhedra with one cell each and can be
+> set for each opening, wall layers keep their height in corners, `kofl`
+> prints short text and clear messages, and a first 2D mesher for thin
+> parts (partial). New in 1.1: broken STLs healed (`kofl heal`), STL files in
+> millimetres, large STEP assemblies with half the memory, blocks proposed
+> for round T-junctions and wheel passages, valves that close in a motion
+> bundle, and large ICEM CFD blockings.
 > From 1.0 on, every 1.x version reads the files that 1.0.0 reads; meshes
 > may still change from one version to the next. Box meshing (M1) is
 > verified; most other features are graded *partial* on the

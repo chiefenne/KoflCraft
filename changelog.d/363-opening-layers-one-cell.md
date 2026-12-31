@@ -1,1 +1,0 @@
-- **One layer cell per polyhedron at the openings.** Each polyhedron goes on as one column of layer cells with the same outline, in place of about eleven thin cells: 990 opening layer cells instead of 6,246 on the quick-start T-junction, with fewer skewed faces. Settings files with `format_version` 2 keep their mesh.

@@ -23,7 +23,7 @@ with an AI assistant. If a step does not work, look at
 
 Install KoflCraft with the installer
 [Kraxn](https://github.com/chiefenne/MurmelCraft/blob/main/docs/kraxn.md), or
-as described in the [README](../README.md#install). You need KoflCraft 1.1.0
+as described in the [README](../README.md#install). You need KoflCraft 1.2.0
 or newer (`kofl info` shows the version). Then get the input files:
 
 ```sh
@@ -49,7 +49,7 @@ the unit of the solver.
 ```json
 {
   "format": "koflcraft.mesh-settings",
-  "format_version": 2,
+  "format_version": 3,
   "units": "mm",
   "size": { "min": 2.0, "max": 5.0 },
   "layers": { "count": 2, "first_height": 1.2, "growth": 1.2 },
@@ -66,7 +66,7 @@ the unit of the solver.
 **Why 1.2 mm?** The solver uses wall functions here: a formula bridges the
 thin layer at the wall, where the speed drops to zero. The formula wants the
 first cell to be thick enough, y⁺ of about 30 or more. With 1.2 mm the
-average in this pipe is 33. A thinner first layer would not be better, but
+average in this pipe is 31. A thinner first layer would not be better, but
 worse: between about 5 and 30 the formula is least accurate.
 
 ## 2. Make the mesh
@@ -106,7 +106,7 @@ Look at three places in `mesh-evidence.json`:
 
 | Entry | Coarse mesh | What it should be |
 |---|---|---|
-| `cells` | 27 198 | what your computer can handle |
+| `cells` | 21 966 | what your computer can handle |
 | `inverted_faces`, `tangled_cells` | 0 and 0 | always 0 |
 | `patches` | five, with their roles | every opening is there and has the right role |
 
@@ -116,11 +116,13 @@ click **Right** on the view cube:
 ![The mesh in MurmelCraft, seen on the mirror plane](figures/quickstart/mesh-window.png)
 
 You see polyhedral cells inside and flat layers along the wall. At the inlets
-and the outlet a few layers lie across the pipe. They help the solver at the
-openings.
+and the outlet every polyhedron goes on as three layer cells across the pipe.
+The first is as long as the polyhedra, and they grow by 1.2 towards the
+opening. The settings file does not mention them: they are the default, and
+[mesh.md](mesh.md#layers-at-the-openings) shows how to change them.
 
-The solver reports a few more things about the mesh. This one has 18 skewed
-faces among 145 589, where the branch meets the pipe. FoehnCraft finds them
+The solver reports a few more things about the mesh. This one has 2 skewed
+faces among 137 847, where the branch meets the pipe. FoehnCraft finds them
 and uses a more robust scheme.
 
 **The mesh is ready.** Go on with the
@@ -138,7 +140,7 @@ kofl mesh t_junction.vtkhdf mesh_fine --settings mesh_fine.json
 |---|---|---|
 | `size` | 2 to 5 mm | 1.2 to 2.5 mm |
 | `layers` | 2, first 1.2 mm | the same |
-| Cells | 27 198 | 87 644 |
+| Cells | 21 966 | 70 838 |
 | Time | 25 s | about 1 min |
 
 The cells inside are half as large. The layers at the wall stay as they are,
@@ -153,7 +155,7 @@ kofl --check mesh t_junction.vtkhdf my_mesh --settings my_mesh.json
 ```
 
 It says about how many cells you get, without making the mesh. The count is
-rough: for the coarse mesh it says 21 202 instead of 27 198.
+rough: for the coarse mesh it says 21 202, and the mesh has 21 966.
 
 All settings are in [mesh.md](mesh.md), and the
 [meshing guide](meshing-guide.md) says which mesher suits which geometry.
@@ -192,14 +194,15 @@ Start the assistant in `~/t-junction` and write:
 patches in patches_ready.json …"*)
 
 These are the calls of the recorded chat
-([journal](../examples/agent/quickstart/journal.jsonl)):
+([journal](../examples/agent/quickstart/journal.jsonl)), with the numbers of
+KoflCraft 1.2.0:
 
 | # | Call | What came back |
 |---|---|---|
-| 1 | `mesh.estimate` | about 20 440 cells, 84 MB of memory, 42 MB of files |
+| 1 | `mesh.estimate` | about 21 200 cells, 87 MB of memory, 43 MB of files |
 | 2 | `mesh.build` | the mesh in 25 s, and its report |
 
-A good answer from the report: *"The mesh has 27 198 cells. No face is
+A good answer from the report: *"The mesh has 21 966 cells. No face is
 inverted. The two wall layers have the thickness you asked for (1.2 and
 1.44 mm). The mesh is ready for FoehnCraft."*
 
@@ -226,6 +229,7 @@ which values it changed. The wall layers must be the same as before.
 | `PATCH001` … has no role | Give it one in MurmelCraft and save again, or use `patches_ready.json`. |
 | Your own patch names are not in the mesh | A file `t_junction.patches.json` or `patches.json` beside the geometry is used first. Move it away. |
 | `IO005` The output folder … exists already | Choose another name, or add `--overwrite` to replace the old mesh. KoflCraft 1.1 and older say `IO003` … File exists, and only after the whole mesh is computed: delete the folder first. |
+| `IN001` … settings format_version 3: this build reads 1 to 2 | Your KoflCraft is older than 1.2.0. Update it as in the next row. |
 | Not enough memory, or it takes very long | The cells are too small. Halving `size` gives up to eight times the cells. Ask `kofl --check mesh …` first. |
 | `IN002` … unknown field `units` | Your KoflCraft is older than 1.1.0. Update it (with Kraxn, or `git pull` and `cargo install --locked --path crates/mesh-cli`) and check with `kofl info`. Do not delete the line: the mesh would be 1 000 times too large for the case. |
 | The mesh is 1000 times too small or too large | The unit is wrong. These settings files say `"units": "mm"`, so the mesh is in metres and the case file needs no `scale`. A `t_junction.toml` with `scale = 0.001` is an older copy: download the input files again. See [units](mesh.md#units). |

@@ -1,3 +1,0 @@
-- **Text in the terminal instead of JSON.** `kofl` prints a short summary (cells, checks, patches, layers at the openings, what to do next) and names the file with the numbers. Errors are sentences: what is wrong, where, and what to do. `--json` prints the JSON; programs and files that take the output get it anyway. The JSON error object now has the way out in `fix`.
-- **An output folder that exists is refused at once** (`IO005`), with its name. Before, the whole mesh was computed and then lost with "File exists (os error 17)".
-- **`kofl mesh … --overwrite`** replaces an earlier mesh once the new one is finished. A failed build leaves the old mesh; a folder with files of others is never replaced.
