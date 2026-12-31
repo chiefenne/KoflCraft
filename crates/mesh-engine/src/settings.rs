@@ -29,6 +29,7 @@ use mesh_core::units::Units;
 use mesh_geometry::resolution::Resolution;
 
 pub const SETTINGS_FORMAT: &str = "koflcraft.mesh-settings";
+/// 3 (2026-12-31): the layers at the openings start at the polyhedra.
 /// 2 (2026-12-26): `units`, millimetres for an STL that does not say them.
 /// A file of version 1 without `units` keeps the numbers of the STL.
 pub const SETTINGS_VERSION: u32 = 3;
