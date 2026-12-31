@@ -125,3 +125,25 @@ fn layers_without_room_are_refused_with_values_that_fit() {
     assert_eq!(slab(&r, "inlet")["layers"], 12);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// Keep rule. Invariant: each cell at an opening continues as one column of
+/// layer cells, not one per triangle of its cut. Breaks when the faces of a
+/// cell are extruded one by one again (then 77 columns per square edge
+/// length here, not 15; the bar's end is 1 x 1).
+#[test]
+fn each_cell_at_an_opening_continues_as_one_column() {
+    let dir = work("columns");
+    let r = mesh(
+        &dir,
+        "out",
+        json!({"layers": {"openings": {"count": 2, "first_height": 0.1}}}),
+    )
+    .unwrap();
+    for name in ["inlet", "outlet"] {
+        let s = slab(&r, name);
+        let of = |key: &str| s[key].as_f64().unwrap();
+        assert_eq!(of("cells"), 2.0 * of("columns"));
+        assert!(of("columns") * of("opening_edge").powi(2) < 25.0, "{s}");
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

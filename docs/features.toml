@@ -188,14 +188,15 @@ id = "opening-layers-per-patch"
 title = "Layers along the flow set for each inlet and outlet (`layers.openings.patches`)"
 requirements = ["AG-22"]
 grade = "partial"
-how = "From settings version 3 the first layer lies at the polyhedra, by default as high as they are long, and the layers grow by 1.2 towards the opening; count, first height and growth can be set for all openings and for each one, also in a part with one inlet and one outlet. What is set is built or refused before the mesh is made, with a count and a first height that fit (on a bar and on the quick-start T-junction both were built); defaults give way. Settings of version 2 make the mesh they made before: two T-junction meshes are equal to the byte"
+how = "From settings version 3 the first layer lies at the polyhedra, by default as high as they are long, and the layers grow by 1.2 towards the opening; count, first height and growth can be set for all openings and for each one, also in a part with one inlet and one outlet. What is set is built or refused before the mesh is made, with a count and a first height that fit (on a bar and on the quick-start T-junction both were built); defaults give way. Each polyhedron goes on as one column of layer cells, halved where a cell would fail the solver rules: on the quick-start T-junction 990 opening layer cells in place of 6,246, one column of 329 halved, and FoehnCraft counts 2 faces of skewness above 0.9 in place of 20. Settings of version 2 make the mesh they made before: two T-junction meshes are equal to the byte"
 tests = [
   "crates/mesh-cli/tests/openings.rs::each_opening_gets_the_layers_set_for_it",
   "crates/mesh-cli/tests/openings.rs::layers_without_room_are_refused_with_values_that_fit",
+  "crates/mesh-cli/tests/openings.rs::each_cell_at_an_opening_continues_as_one_column",
   "crates/mesh-engine/tests/settings.rs::opening_layers_follow_the_version_of_the_settings",
 ]
 commands = []
-gaps = "Finding the values that fit takes up to about a minute on the T-junction; a first height about as thin as the wall tolerance is refused only after the core is meshed; several thin layer cells stand on each polyhedron; not with yield_on, shells, zones, several regions, the hex and Voronoi cores and mesher auto"
+gaps = "Finding the values that fit takes up to about a minute on the T-junction; a first height about as thin as the wall tolerance is refused only after the core is meshed; not with yield_on, shells, zones, several regions, the hex and Voronoi cores and mesher auto"
 
 [[feature]]
 id = "flush-openings"

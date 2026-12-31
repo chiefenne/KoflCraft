@@ -1977,6 +1977,7 @@ fn generate_run(
                 &setup.slabs,
                 &setup.projector,
                 names.len(),
+                setup.layers.from_core,
             )
             .map_err(|e| {
                 setup.too_thin(wall_tolerance).map_or_else(
@@ -2396,6 +2397,8 @@ impl SlabSetup {
                     "thickness_ratio": s.level.ratio(),
                     "traced_thickness": st.map(|t| json!({"minimum": t.thickness[0], "maximum": t.thickness[1]})),
                     "cells": st.map_or(0, |t| t.cells),
+                    "columns": st.map_or(0, |t| t.columns),
+                    "columns_split": st.map_or(0, |t| t.split),
                     "potential_converged": s.potential.converged,
                 })
             })

@@ -465,7 +465,8 @@ the layers grow towards the opening:
 
 By default each opening gets 3 layers. The first is as high as the
 polyhedra are long (`"cell"`), so the cells go on evenly, and each next one
-is 1.2 times as high.
+is 1.2 times as high. Each polyhedron at the layers goes on as one column of
+layer cells with the same outline (a polyhedron with a notch as two).
 
 The same for all openings, five layers with a first one of 2 mm:
 
@@ -522,8 +523,8 @@ sweep fills the part, and a patch map of the older form with `ports`.
 
 **Older settings files.** With `"format_version": 2` or 1 the layers are
 built as they were: the first one lies at the opening, they grow into the
-part (growth 1 by default), and layers that do not fit are thinned or left
-out. The mesh stays the same and the run says so. To get the new layers,
+part (growth 1 by default), about eleven thin cells stand on each polyhedron,
+and layers that do not fit are thinned or left out. The mesh stays the same and the run says so. To get the new layers,
 write `"format_version": 3`. A file without the line, and a run without a
 file, get the new ones.
 
