@@ -125,6 +125,33 @@ The solver reports a few more things about the mesh. This one has 2 skewed
 faces among 137 847, where the branch meets the pipe. FoehnCraft finds them
 and uses a more robust scheme.
 
+**Layers for each opening.** Without any setting, every inlet and outlet gets
+three layers. You can change that for one opening. Copy `mesh_coarse.json` to
+`my_openings.json` and replace its `"layers"` line with this one, which gives the
+outlet five layers that grow faster and the hot inlet none:
+
+```json
+ "layers": {"count": 2, "first_height": 1.2, "growth": 1.2,
+   "openings": {"patches": {"outlet": {"count": 5, "growth": 1.3}, "inlet_hot": {"count": 0}}}},
+```
+
+```sh
+kofl mesh t_junction.stl my_openings --patches patches_ready.json --settings my_openings.json
+```
+
+The summary shows what each opening got:
+
+```
+  Layers at the openings, from the polyhedra outwards
+    inlet_cold  3 layers, 4.461 to 6.424 mm, together 16.24 mm
+    outlet      5 layers, 4.466 to 12.76 mm, together 40.39 mm, as set
+```
+
+`count`, `growth` and `first_height` can be set for one opening under
+`patches`, or for all of them directly under `openings`. `"count": 0` turns
+the layers off.
+[All about the layers at the openings](mesh.md#layers-at-the-openings).
+
 **The mesh is ready.** Go on with the
 [FoehnCraft quick start](https://github.com/chiefenne/Foehncraft/blob/main/docs/quickstart.md).
 

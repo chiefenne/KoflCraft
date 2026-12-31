@@ -1,0 +1,1 @@
+- **The quick start shows how to set the layers for each opening** ([quick start](docs/quickstart.md#3-is-the-mesh-good)).
