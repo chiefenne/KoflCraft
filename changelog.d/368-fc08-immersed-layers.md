@@ -1,0 +1,1 @@
+- **Requirement FC-08 says what FoehnCraft built** for the layers of its immersed bodies (a cut of the background mesh, no layer mesh handed over), names the published sources of a cut at the layer top, and the list of patents seen has an application on harmonic layer fields ([requirements](docs/requirements.md)).
