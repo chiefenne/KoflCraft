@@ -152,6 +152,34 @@ four layers, together 0.32 or 0.43 of one) cuts off sharp outer edges of a
 body: 2 to 9 % of a side on the turned box with 14 and 16 cubes. The octree has to be fine enough
 at such edges.
 
+### Inner edges of the walls
+
+Two faults found while the crate was put into `kofl mesh`:
+
+- **Rows of small cells.** Along an inner edge a small cut cell joined the next
+  small cell before a whole cube, and the row became one long cell. Other small
+  cells now come last.
+- **Bent faces between two layers.** Where a column goes round an inner edge,
+  the face between two of its layers was one bent face, a fan that cuts through
+  a thin cell beside it. It now stays in pieces where it lies off a plane by
+  more than half the height of the cell above it. The wall keeps one face.
+
+Measured on a room (the fluid inside a box) turned by 0 to 40 degrees, 10 to
+18 cubes across, five layers from 0.01, 0.03 and 0.1 of a cube, 36 cases:
+
+| | Cases with tangled cells | Tangled cells | Faces > 70° | Skewness > 0.9 |
+|---|---:|---:|---:|---:|
+| One bent face | 20 | 742 | 1,289 | 8,595 |
+| In pieces | 11 | 198 | 887 | 12,202 |
+
+Each piece counts as a skewed face of its own, which is where the higher last
+number comes from. On the 175 round shapes the tangled cells stay as they were
+(3 shapes), with skewed faces up from 4,190 to 5,161.
+
+**Open:** 11 cases still have tangled cells; their cause is not known. And where a
+sharp edge that stands into the fluid runs into a wall, columns fail once the
+cubes are about as small as the stack.
+
 ## Patents (LIC-16)
 
 Searched 2027-01-01 on Google Patents. A search, not a legal assessment.
