@@ -76,7 +76,5 @@ thinner, 20 and 80 faces above 70 degrees.
   rules.
 - FoehnCraft does not call the crate yet.
 - The gap rule, the rule for the opposite wall and the limit along the wall
-  still differ between the two programs (30 % of the gap against a core of
-  two cells; a 45 degree cone against facing normals; 0.3 against 0.5 per
-  length). They are to be measured against each other and then move into
-  the same crate.
+  are the subject of [shared-gap-rules.md](shared-gap-rules.md). The numbers
+  above were measured before that change.

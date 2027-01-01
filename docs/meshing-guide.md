@@ -187,6 +187,7 @@ kofl mesh model.stl out-2 --settings out/settings.json
 | yielding walls | crossing walls' layers run through this wall's layers down to it | `layers.yield_on` |
 | symmetry planes, several openings | automatic: layers run straight into every symmetry plane and opening | patch role `symmetry` |
 | layers in corners | automatic: beside a concave edge the layers turn towards the corner and keep their height ([details](nonconvex-duct.md#layers-in-corners)) | `advanced.plain_layer_growth` (`true` off) |
+| layers in narrow gaps | automatic: each wall's stack gets 30 % of the gap, or half the gap less one cell where that is more; every layer stays ([details](nonconvex-duct.md#layers-in-corners)) | none |
 | first cell in narrow gaps | optional: the first layers keep their height where a stack is squeezed, the outer ones take the loss; costs some tilted faces between layer cells ([details](nonconvex-duct.md#layers-in-corners)) | `layers.keep_first` (default 0: off) |
 | opening layers | layers along the flow at each opening, from the polyhedra outwards, one cell per polyhedron and layer (default 3, growth 1.2), with values of its own for each opening ([examples](mesh.md#layers-at-the-openings)) | `layers.openings`, `layers.openings.patches.NAME` (`count: 0` off) |
 
