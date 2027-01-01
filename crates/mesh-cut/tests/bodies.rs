@@ -363,6 +363,27 @@ fn patches_end_at_the_edge_between_them() {
     assert!(off.iter().all(|&o| o < 1e-9), "{off:?}");
 }
 
+/// Keep rule (SW-18). Invariant: a cell that passes through itself costs no
+/// further round and no stack unless [`LayerOptions::untangle`] asks for it.
+/// Failure: every such cell was built another way, so a program that takes
+/// these cells waited 3 to 15 times as long and lost full stacks. Other
+/// guard: the fin on a plate in FoehnCraft's tests.
+#[test]
+fn a_tangled_cell_costs_a_round_only_where_asked() {
+    let n = 14;
+    let even = stack(0.1 * 2.0 / n as f64, 4);
+    let asked = LayerOptions {
+        untangle: true,
+        ..even
+    };
+    let names: Vec<String> = (0..6).map(|i| format!("side{i}")).collect();
+    let build = |opt| cut_layered(&cubes(n, false), &Sides, &names, opt).unwrap();
+    let (a, b) = (build(&even).report, build(&asked).report);
+    assert_eq!((a.rounds, a.bad_faces, a.bad_cells), (1, 0, 0), "{a:#?}");
+    assert!(a.full > 0.95, "{a:#?}");
+    assert!(b.rounds > 1, "the shape has such cells: {b:#?}");
+}
+
 /// The inside of a straight channel with a square section, along x.
 struct Channel {
     half: f64,

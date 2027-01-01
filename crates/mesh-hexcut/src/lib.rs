@@ -192,7 +192,12 @@ pub fn build(input: &Input<'_>, o: &Options<'_>) -> Result<HexCut, String> {
     let names: Vec<String> = (part.layered.iter())
         .map(|&p| input.names[p].clone())
         .collect();
-    let mut l = cut_layered(&mesh, &part, &names, &o.layers)?;
+    // (a mesh with a tangled cell is refused)
+    let layers = LayerOptions {
+        untangle: true,
+        ..o.layers
+    };
+    let mut l = cut_layered(&mesh, &part, &names, &layers)?;
     lap(2, &mut report);
     if l.report.bad_faces + l.report.bad_cells > 0 {
         return Err(format!(

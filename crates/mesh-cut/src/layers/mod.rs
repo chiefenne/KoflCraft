@@ -136,6 +136,12 @@ pub struct LayerOptions {
     pub solid_count: usize,
     /// Height of the first layer inside (m).
     pub solid_first_height: f64,
+    /// Spikes of wall faces close, and columns with a cell that passes
+    /// through itself are built another way, with thinner stacks if nothing
+    /// else helps, for a program that refuses such a cell. It takes up to seven times as long and can cost layers
+    /// and some quality of other cells. Without it only the faces of such a
+    /// cell are taken apart, where that is enough.
+    pub untangle: bool,
 }
 
 impl Default for LayerOptions {
@@ -155,6 +161,7 @@ impl Default for LayerOptions {
             rounds: 20,
             solid_count: 0,
             solid_first_height: 0.0,
+            untangle: false,
         }
     }
 }
@@ -458,9 +465,13 @@ pub fn cut_layered_both(
     let mut calm = columns::Calm::new(opt.rounds);
     let mut round = 0;
     let mut search = Search::default();
-    loop {
+    let (c, g, bad_faces, bad_cells) = loop {
+        if search.done
+            && let Some((_, (c, g))) = search.best.take()
+        {
+            break (c, g, 0, 0);
+        }
         round += 1;
-        let state = (th.clone(), depth.clone(), calm.clone());
         let outer = OffsetBody {
             body,
             thickness: &th,
@@ -505,13 +516,12 @@ pub fn cut_layered_both(
             &size,
         ) {
             Ok(g) => g,
-            Err(f) if f.places.is_empty() || round >= opt.rounds || search.over() => {
-                if let Some(s) = search.best() {
-                    (th, depth, calm) = s;
-                    continue;
-                }
-                return Err(f.what);
+            // (the best mesh is there already)
+            Err(_) if search.best.is_some() => {
+                search.done = true;
+                continue;
             }
+            Err(f) if f.places.is_empty() || round >= opt.rounds => return Err(f.what),
             Err(mut f) => {
                 calm.tangled = false;
                 let mut new = Vec::new();
@@ -550,8 +560,9 @@ pub fn cut_layered_both(
         let n_background = g.origin.len();
         // (a little more than the whole input cell: a merged one is longer
         // than the place that fails)
+        let origin = g.origin.clone();
         let around = |i: usize| {
-            let k = c.parent[g.origin[i] as usize] as usize;
+            let k = c.parent[origin[i] as usize] as usize;
             let x: Vec<[f64; 3]> = mesh
                 .cell_face_iter(k)
                 .flat_map(|(f, _)| mesh.face(f))
@@ -560,29 +571,22 @@ pub fn cut_layered_both(
             scale(thickness::longest(&x), 2.4)
         };
         let mut faults = check(&g, &g.geo, n_background, &around);
-        // faces of cells that pass through themselves are taken apart, where
-        // the discretisation takes the pieces
-        let mut left = crate::untangle::tangled(&g.mesh, &g.geo);
-        if !left.is_empty() {
-            let (m, rest) = crate::untangle::untangle(&g.mesh, &g.geo, &left)?;
-            if let Some(m) = m {
-                let old = (std::mem::replace(&mut g.mesh, m), g.geo.clone());
-                g.geo = Geometry::compute(&g.mesh);
-                let now = check(&g, &g.geo, n_background, &around);
-                if now.faces <= faults.faces && now.cells <= faults.cells {
-                    (faults, left) = (now, rest);
-                } else {
-                    (g.mesh, g.geo) = old;
-                }
+        calm.tangled = faults.none();
+        if faults.none() {
+            // only tangled cells are left
+            let left = take_apart(&mut g, &|g| check(g, &g.geo, n_background, &around))?;
+            if !opt.untangle || left.is_empty() {
+                break (c, g, 0, 0);
+            }
+            faults.add(&g, n_background, &around, &left);
+            if search.best.as_ref().is_none_or(|b| left.len() < b.0) {
+                search.best = Some((left.len(), (c.clone(), g.clone())));
             }
         }
-        let geo = &g.geo;
-        calm.tangled = faults.none();
-        match search.next(state, faults.none(), left.len()) {
-            Next::Take => {}
-            Next::Retry => faults.add(&g, geo, n_background, &around, &left),
-            Next::Back(s) => {
-                (th, depth, calm) = *s;
+        if search.best.is_some() {
+            search.rounds += 1;
+            if search.rounds > TANGLED {
+                search.done = true;
                 continue;
             }
         }
@@ -592,6 +596,7 @@ pub fn cut_layered_both(
             cols,
             mut bare,
             stacks,
+            ..
         } = faults;
         if (round < opt.rounds || search.best.is_some())
             && !(cols.is_empty() && bare.is_empty() && stacks.is_empty())
@@ -647,74 +652,81 @@ pub fn cut_layered_both(
                 continue;
             }
         }
-        let mut parent: Vec<u32> = g.origin.iter().map(|&i| c.parent[i as usize]).collect();
-        let mut covers: Vec<Vec<u32>> = g
-            .origin
-            .iter()
-            .map(|&i| c.covers[i as usize].clone())
-            .collect();
-        for (i, others) in g.merged.iter().flatten() {
-            let v = &mut covers[*i as usize];
-            v.extend(others.iter().flat_map(|&o| &c.covers[o as usize]));
-            v.sort_unstable();
-            v.dedup();
+        if search.best.is_some() {
+            search.done = true;
+            continue;
         }
-        for i in n_background..g.mesh.n_cells {
-            parent.push(parent[g.above[i] as usize]);
-        }
-        // (the cells of a solid body are in the zone with its name)
-        let mut inside: Vec<Option<u32>> = vec![None; g.mesh.n_cells];
-        let in_body = |i: usize| match g.origin.get(i) {
-            Some(&o) => o as usize >= c.n_fluid,
-            None => i >= g.inner_start,
-        };
-        for i in (0..g.mesh.n_cells).filter(|&i| in_body(i)) {
-            let z = &g.mesh.zones[g.mesh.cell_zone[i] as usize];
-            inside[i] = names.iter().position(|n| n == z).map(|k| k as u32);
-        }
-        let mut volume = vec![0.0; names.len()];
-        let mut fluid = 0.0;
-        for (i, s) in inside.iter().enumerate() {
-            match s {
-                Some(k) => volume[*k as usize] += geo.cell_volume[i],
-                None => fluid += geo.cell_volume[i],
-            }
-        }
-        let mut report = LayerReport {
-            columns: g.report.columns,
-            cells: g.inner_start - n_background,
-            solid_layer_cells: g.mesh.n_cells - g.inner_start,
-            wedges: g.report.wedges,
-            split: g.report.split,
-            cleft: g.report.cleft,
-            joined: g.report.joined,
-            inner_corners: g.report.inner_corners,
-            chamfered: g.report.chamfered,
-            bare: g.report.flat_tops,
-            limited,
-            rounds: round,
-            fluid_volume: fluid,
-            solid_cells: inside[..n_background].iter().flatten().count(),
-            solid_merged: g.report.solid_merged,
-            solid_merge_failed: g.report.solid_failed,
-            solid_volume: volume,
-            bad_faces,
-            bad_cells,
-            cut: c.report,
-            ..LayerReport::default()
-        };
-        let depths = (full, iopt.thickness());
-        measure(&g, geo, names, &inside, depths, &mut report);
-        return Ok(LayeredMesh {
-            n_background,
-            mesh: g.mesh,
-            parent,
-            covers,
-            layer: g.layer,
-            solid: inside,
-            report,
-        });
+        break (c, g, bad_faces, bad_cells);
+    };
+    let n_background = g.origin.len();
+    let geo = &g.geo;
+    let mut parent: Vec<u32> = g.origin.iter().map(|&i| c.parent[i as usize]).collect();
+    let mut covers: Vec<Vec<u32>> = g
+        .origin
+        .iter()
+        .map(|&i| c.covers[i as usize].clone())
+        .collect();
+    for (i, others) in g.merged.iter().flatten() {
+        let v = &mut covers[*i as usize];
+        v.extend(others.iter().flat_map(|&o| &c.covers[o as usize]));
+        v.sort_unstable();
+        v.dedup();
     }
+    for i in n_background..g.mesh.n_cells {
+        parent.push(parent[g.above[i] as usize]);
+    }
+    // (the cells of a solid body are in the zone with its name)
+    let mut inside: Vec<Option<u32>> = vec![None; g.mesh.n_cells];
+    let in_body = |i: usize| match g.origin.get(i) {
+        Some(&o) => o as usize >= c.n_fluid,
+        None => i >= g.inner_start,
+    };
+    for i in (0..g.mesh.n_cells).filter(|&i| in_body(i)) {
+        let z = &g.mesh.zones[g.mesh.cell_zone[i] as usize];
+        inside[i] = names.iter().position(|n| n == z).map(|k| k as u32);
+    }
+    let mut volume = vec![0.0; names.len()];
+    let mut fluid = 0.0;
+    for (i, s) in inside.iter().enumerate() {
+        match s {
+            Some(k) => volume[*k as usize] += geo.cell_volume[i],
+            None => fluid += geo.cell_volume[i],
+        }
+    }
+    let mut report = LayerReport {
+        columns: g.report.columns,
+        cells: g.inner_start - n_background,
+        solid_layer_cells: g.mesh.n_cells - g.inner_start,
+        wedges: g.report.wedges,
+        split: g.report.split,
+        cleft: g.report.cleft,
+        joined: g.report.joined,
+        inner_corners: g.report.inner_corners,
+        chamfered: g.report.chamfered,
+        bare: g.report.flat_tops,
+        limited,
+        rounds: round,
+        fluid_volume: fluid,
+        solid_cells: inside[..n_background].iter().flatten().count(),
+        solid_merged: g.report.solid_merged,
+        solid_merge_failed: g.report.solid_failed,
+        solid_volume: volume,
+        bad_faces,
+        bad_cells,
+        cut: c.report,
+        ..LayerReport::default()
+    };
+    let depths = (full, iopt.thickness());
+    measure(&g, geo, names, &inside, depths, &mut report);
+    Ok(LayeredMesh {
+        n_background,
+        mesh: g.mesh,
+        parent,
+        covers,
+        layer: g.layer,
+        solid: inside,
+        report,
+    })
 }
 
 /// The cut both ways opened at the outer surface: every face between a
@@ -771,68 +783,58 @@ fn open(mesh: &Mesh, n_fluid: usize, names: &[String], solid: &[bool]) -> Result
     b.finish()
 }
 
-/// Rounds in which columns with a tangled cell are built another way.
+/// Most rounds in which columns with a tangled cell are built another way.
 const TANGLED: usize = 6;
 
-/// The stacks outside and inside and the places left as they come.
-type State = (thickness::Thickness, thickness::Thickness, columns::Calm);
-
-/// The search for a mesh without tangled cells among those without a fault:
-/// some rounds with other columns, then back to the best one. A tangled cell
-/// is no reason to lose a mesh or a stack.
+/// The search for a mesh without tangled cells among those without a fault
+/// ([`LayerOptions::untangle`]).
 #[derive(Default)]
 struct Search {
-    best: Option<(usize, State)>,
+    /// The fewest tangled cells so far, with the cut and its columns.
+    best: Option<(usize, (crate::cut::CutMesh, columns::Grown))>,
     rounds: usize,
+    /// The best mesh is taken.
     done: bool,
 }
 
-/// What follows on a round.
-enum Next {
-    /// The mesh is taken, or its faults are worked on.
-    Take,
-    /// Other columns at the tangled cells.
-    Retry,
-    /// The best mesh so far is built again.
-    Back(Box<State>),
-}
+/// Times the faces of tangled cells are taken apart, each time without those
+/// whose pieces had a fault.
+const APART: usize = 4;
 
-impl Search {
-    fn over(&self) -> bool {
-        !self.done && self.best.is_some() && self.rounds >= TANGLED
-    }
-
-    /// The state to go back to, once.
-    fn best(&mut self) -> Option<State> {
-        if self.done {
-            return None;
+/// Takes the faces of the tangled cells of `g` apart, where the pieces make
+/// no fault in `check`, and returns the cells that stay tangled.
+fn take_apart(
+    g: &mut columns::Grown,
+    check: &dyn Fn(&columns::Grown) -> Faults,
+) -> Result<Vec<usize>, String> {
+    let bad = crate::untangle::tangled(&g.mesh, &g.geo);
+    let mut whole = std::collections::HashSet::new();
+    for _ in 0..APART {
+        if bad.is_empty() {
+            break;
         }
-        let b = self.best.take()?;
-        self.done = true;
-        Some(b.1)
-    }
-
-    /// After a round from `state` that is `clean` but for `tangled` cells.
-    fn next(&mut self, state: State, clean: bool, tangled: usize) -> Next {
-        if self.done || (clean && tangled == 0) || (!clean && self.best.is_none()) {
-            return Next::Take;
+        let u = crate::untangle::untangle(&g.mesh, &g.geo, &bad, &whole)?;
+        let Some(m) = u.mesh else { break };
+        let geo = Geometry::compute(&m);
+        let old = (
+            std::mem::replace(&mut g.mesh, m),
+            std::mem::replace(&mut g.geo, geo),
+        );
+        let now = check(g);
+        if now.none() {
+            return Ok(u.left);
         }
-        let better = clean && self.best.as_ref().is_none_or(|b| tangled < b.0);
-        let over = self.rounds >= TANGLED;
-        self.rounds += 1;
-        if better {
-            self.best = Some((tangled, state));
+        // (the faces of the cells with a fault stay whole)
+        let n = whole.len();
+        for c in now.at {
+            whole.extend(old.0.cell_face_iter(c).map(|(f, _)| f));
         }
-        match (over, clean) {
-            (false, true) => Next::Retry,
-            (false, false) => Next::Take,
-            (true, _) => match self.best() {
-                Some(_) if better => Next::Take,
-                Some(s) => Next::Back(Box::new(s)),
-                None => Next::Take,
-            },
+        (g.mesh, g.geo) = old;
+        if whole.len() == n {
+            break;
         }
     }
+    Ok(bad)
 }
 
 /// Background cells of a solid body to keep between the layers of two of its
@@ -945,6 +947,8 @@ const WIDER: f64 = 2.0;
 
 /// What the discretisation refuses.
 struct Faults {
+    /// The cells they are at.
+    at: Vec<usize>,
     /// Number of faces and of cells.
     faces: usize,
     cells: usize,
@@ -966,18 +970,17 @@ impl Faults {
     fn add(
         &mut self,
         g: &columns::Grown,
-        geo: &Geometry,
         n_background: usize,
         around: &dyn Fn(usize) -> [f64; 3],
         more: &[usize],
     ) {
+        let count = (g.mesh.n_cells - g.inner_start) / g.inner_feet.len().max(1);
         for &c in more {
             if c >= g.inner_start {
-                let count = (g.mesh.n_cells - g.inner_start) / g.inner_feet.len().max(1);
                 self.stacks
                     .push(((c - g.inner_start) / count.max(1)) as u32);
             } else if c < n_background {
-                self.bare.push((geo.cell_centroid[c], around(c)));
+                self.bare.push((g.geo.cell_centroid[c], around(c)));
             } else if g.column[c] != u32::MAX {
                 self.cols.push(g.column[c]);
             }
@@ -1110,7 +1113,14 @@ fn check(
     cols.dedup();
     stacks.sort_unstable();
     stacks.dedup();
+    let at = (bad.iter())
+        .flat_map(|&f| [Some(&m.owner[f]), m.neighbour.get(f).filter(|_| f < ni)])
+        .flatten()
+        .map(|&c| c as usize)
+        .chain(cells.iter().copied())
+        .collect();
     Faults {
+        at,
         faces: bad.len(),
         cells: cells.len(),
         cols,
