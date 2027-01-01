@@ -36,6 +36,9 @@ The output directory holds what a solver needs:
 stay hexahedra, polyhedra are written as pyramids and tetrahedra from their
 centroid). MurmelCraft opens `foehncraft.vtkhdf` directly.
 
+`kofl mesh --help` lists every option in the terminal, `kofl --help` the other
+commands.
+
 **In the terminal** you read a short summary: the cells, the checks, the
 patches, the layers at the openings and what to do next. The numbers are in
 `report.json`. `--json` prints the whole result as JSON instead; a program

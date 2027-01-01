@@ -92,7 +92,7 @@ on your `PATH`:
 
 ```
 cargo install --locked --path crates/mesh-cli
-kofl commands
+kofl --version
 ```
 
 To build a release instead of `main`, check out its tag first (`git tag`
