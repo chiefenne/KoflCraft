@@ -119,7 +119,7 @@ with the test of CORE-09, each face as it is stored:
 | | Shapes | Shapes with tangled cells | Tangled cells in the worst shape |
 |---|---:|---:|---:|
 | As it came from FoehnCraft | 48 | 46 | 32 |
-| Side faces joined only where the feet run straight (1 degree) | 48 | 16 | 9 |
+| Side faces joined only where the feet run straight (1 degree) | 48 | 15 | 9 |
 | And no L-shaped columns on a bent wall | 48 | 1 | 5 |
 | The same on more sizes and angles | 175 | 3 | 5 |
 
