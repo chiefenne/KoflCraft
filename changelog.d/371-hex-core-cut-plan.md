@@ -1,0 +1,1 @@
+- **Plan for the hex core cut at the layer top**: the design note with the furnace trial ([note](research/hex-core-cut.md)), and the requirements ALG-08, MD-27, CORE-09 and FC-14 (several faces between two cells in files that say so). Nothing is built yet.

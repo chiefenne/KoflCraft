@@ -124,6 +124,9 @@ otherwise the export fails. The area vector of the merged face is the sum of
 the pieces, so volumes and fluxes are unchanged. `merged_faces` in the
 summary counts the pieces merged away.
 
+Planned (FC-14, decided 2027-01-01, not built): a file that says so may keep
+the pieces apart where the joined face would tangle a cell.
+
 ## Patch names and roles (FC-04)
 
 FoehnCraft names boundaries in case files as `[boundary.<name>]`, so a

@@ -1,0 +1,126 @@
+# Cutting the hex core at the layer top
+
+Design note for ALG-08 and MD-27 (rule ALG-16), 2027-01-01. Nothing of it is
+built in KoflCraft yet. It replaces the polyhedral transition of
+[hex-core.md](hex-core.md) once the cut core passes the limits below as a core
+of `kofl mesh`.
+
+## Decisions (maintainer, cards of 2027-01-01)
+
+1. **Cut first, then grow the layers**, the same way in KoflCraft and
+   FoehnCraft. The background cubes are cut at a smooth surface at the height
+   of the layer stack; every cut face is the top of a layer column, and the
+   columns grow from there to the wall.
+2. **One shared crate** in this repository holds the cut and the columns.
+3. **A cut cell below 30 % of its cube joins a neighbour**, the one with the
+   largest common face first. More is measured later.
+4. **Two cells may share several faces**, in the mesh files of both programs,
+   where one joined face would make a tangled cell (FC-14, CORE-09).
+
+## Candidates
+
+| Candidate | Outcome |
+|---|---|
+| Cut at a smooth distance from the wall, layers from the cut faces to the wall (FoehnCraft's L13 stage 3; STAR-CCM+ takes the same order: core on an offset surface, its faces extruded back to the wall) | **chosen**: the faces of core and layers match by construction |
+| Finished layers first, cubes cut by their outer faces (Karman 1995) | not taken: the patterns do not match. Karman reports about 20 face pieces and more per surface triangle on complex shapes. In a simple model (flat wall, last layer a quarter of a cube high) the line between two cell centres is tilted by 43 degrees on average and up to 79 |
+| Front pulled from the cubes to the wall, no cut (Wang et al. 1999) | not taken: it cuts nothing, the cells at the front take any shape the wall gives them |
+| Dual contouring of the octree (graphics lead of ALG-08) | not measured: a dual mesh moves the core's own points to the surface and still needs a layer construction over it. Stays a lead |
+| Polyhedral transition (today's hex core) | the baseline: 16 % more cells than the median dual on the furnace |
+
+The distance and the inside test are the graphics part: signed distance with
+fast winding numbers (Barill et al. 2018), already in `mesh-query`.
+
+## Trial
+
+Throwaway code, no part of either program: the furnace fixture (one tube,
+burner, outlet, side walls without layers), `max_size` 0.0625, three layers
+from 4 mm, through FoehnCraft's cut (main 5341099). Cubes of 0.068 m, halved
+once at the tube. KoflCraft at fd7b59c.
+
+| | Cells | Steepest face | Faces > 70° | Skewness > 0.9 | Tangled | Outlet area |
+|---|---:|---:|---:|---:|---:|---:|
+| Median dual (default) | 105,205 | 84.0° | 163 | not counted | 0 | exact |
+| Hex core today | 122,468 | 89.0° | 327 | not counted | 0 | not compared |
+| Cut, as FoehnCraft builds it | 92,276 | 59.7° | 0 | 0 | 286 | +4.4 % |
+| **Cut, rims split, bent side faces kept apart** | **92,327** | **71.5°** | **3** | **47** | **0** | **exact** |
+| Cut, rims split, columns split where the wall bends | 94,067 | 89.5° | 269 | 75 | 2 | exact |
+
+Tangled cells are counted with the test of CORE-09, each face as it is stored.
+With the faces between two cells taken as one, the chosen variant has 286
+again: it needs FC-14. Every cell is closed, and the volume is within 0.003 %
+of the STL. The tube's area is 0.75 % small (chords of the circle; the median
+dual 1.3 %). No flow was solved on these meshes.
+
+**Two faults of the columns, both in FoehnCraft's code today:**
+
+- **Patch rims.** A column takes one patch for all its wall faces and is not
+  split at a rim inside a flat wall, so the rim follows the cubes in steps.
+  Remedy: split the tops along the rim, move points of the cut nearer than
+  0.35 of an edge length onto it, and name every wall face by its own place.
+- **Bent side faces.** The side faces between two columns are joined into one
+  where the top edge runs straight. Round a tube the feet bend below a
+  straight top edge, and the joined face passes through its neighbours.
+  Remedy: join only where the feet run straight too.
+
+**Left open by the trial.** With the chamber turned against the cubes by 17
+degrees no cell is tangled, 293 faces have a skewness above 0.9; at 30 degrees
+5 cells are tangled (3 of them by points moved onto a rim) and 1,097 faces are
+skewed. A moved point needs a check that it tangles no cell. Layers that run
+out to nothing at an opening are worse (70 faces above 70 degrees), so they
+run on across burner and outlet.
+
+## Limits the built core must pass
+
+On the furnace: fewer cells than the median dual, fewer than 20 faces above
+70 degrees, closed cells of positive volume, no tangled cell, volume and patch
+areas as in the geometry. The comparison is made again before the cut joins a
+menu or replaces today's hex core.
+
+## Order of work
+
+1. This note and the requirements.
+2. The shared crate: FoehnCraft's `cut.rs` and `layers/` move here with their
+   tests, same results. It starts after FoehnCraft's pull request 673 (gap
+   rule of `mesh-layers`) is merged and uses `mesh-layers`.
+3. FoehnCraft uses the crate; its meshes stay the same to the last bit.
+4. Both faults above fixed in the crate, each with a failing test first;
+   several faces between two cells in the files of both programs (FC-14).
+5. The cut as a core of `kofl mesh`: octree to the wall, a first cut exactly
+   on openings, symmetry planes and walls without layers. Compare again, stop
+   for the maintainer.
+6. Wall points on exact STEP faces and kept edges.
+7. Fewer skewed faces: joining across skewed faces (CORE-11), cut moved a
+   little where it leaves slivers.
+8. Guide, recipe, picture; today's transition goes if the cut wins.
+
+One fluid region, as the hex core today. The median dual stays the default.
+
+## Patents (LIC-16)
+
+Searched 2027-01-01 on Google Patents. A search, not a legal assessment.
+
+- [US 8,059,122 B1](https://patents.google.com/patent/US8059122B1/en) (US Air
+  Force, listed active to September 2030): Cartesian mesh from an STL by rays
+  from cell faces with a rule for hits on edges. Not used here: inside or
+  outside comes from the signed distance. Today's hex core has a ray test
+  (`hexcore.rs`) that is similar in part, without that rule; the cut makes it
+  unnecessary.
+- [US 6,445,390 B1](https://patents.google.com/patent/US6445390) (NASA, listed
+  expired): Cartesian cells cut with triangles.
+
+Nothing found seems to cover the cut at a smooth distance with columns grown
+from the cut faces. FoehnCraft's own search of 2026-12-30 covers its layers.
+
+## Sources
+
+- Karman (1995), *Unstructured Cartesian/prismatic grid generation for complex
+  geometries*, NASA CP-3291, [record](https://ntrs.nasa.gov/citations/19950022320).
+- Wang, Chen, Hariharan, Przekwas & Grove (1999), AIAA paper 99-3300,
+  [PDF](https://cfd.ku.edu/papers/aiaa-99-3300.pdf).
+- STAR-CCM+ user guide, prism layer mesher (a copy read online, no source code).
+- Barill, Dickson, Schmidt, Levin & Jacobson (2018), *Fast winding numbers for
+  soups and clouds*.
+- FoehnCraft's [L13 plan](https://github.com/chiefenne/Foehncraft/blob/main/docs/requirements/l13-immersed-boundary-plan.md).
+
+Both papers were read through a reader that answers questions on the text, not
+page by page.
