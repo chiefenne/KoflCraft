@@ -10,6 +10,69 @@
 //!
 //! - [`Stack`]: the heights of the layers, and the distance of every layer
 //!   edge from the wall in a stack that keeps only a share of its height.
+//! - [`GapRule`]: how much height a stack gets in front of an opposite
+//!   wall, which wall counts as opposite, and how fast the height may
+//!   change along the wall.
+
+/// What a stack does where two walls come close.
+///
+/// A gap is measured as the diameter of the largest ball that touches the
+/// wall point and fits between the walls. Each of the two walls has layers,
+/// so a stack never gets more than half of it.
+///
+/// The height is the larger of two bounds ([`GapRule::room`]):
+///
+/// - a share of the gap. It does not depend on the cell size, so even a gap
+///   narrower than a few cells keeps layers on both walls;
+/// - half the gap less half of the cells kept in its middle. In a wide gap
+///   the cells need no more room than that, and the layers may be higher.
+///
+/// Both programs had one of the two; the numbers that decided for the
+/// larger of both, for the angle and for the slope are in
+/// `research/shared-gap-rules.md`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GapRule {
+    /// Share of the gap a stack gets at least.
+    pub share: f64,
+    /// Cells kept in the middle of a gap where the share would leave more.
+    pub core_cells: f64,
+    /// A wall is opposite when its normal is within this angle (radians) of
+    /// the reversed normal of the wall point. A flatter one is a corner.
+    pub opposite: f64,
+    /// Largest change of the height per length along the wall.
+    pub slope: f64,
+}
+
+impl Default for GapRule {
+    fn default() -> Self {
+        Self {
+            share: 0.3,
+            core_cells: 2.0,
+            opposite: std::f64::consts::FRAC_PI_4,
+            slope: 0.3,
+        }
+    }
+}
+
+impl GapRule {
+    /// The height a stack may have in a gap of the width `gap` between cells
+    /// of the width `cell` across it.
+    pub fn room(&self, gap: f64, cell: f64) -> f64 {
+        (self.share * gap).max(0.5 * (gap - self.core_cells * cell))
+    }
+
+    /// The width of the gap from which on a stack of the height `height`
+    /// has all of it: [`GapRule::room`] is `height` there.
+    pub fn reach(&self, height: f64, cell: f64) -> f64 {
+        (height / self.share).min(2.0 * height + self.core_cells * cell)
+    }
+
+    /// Whether two walls whose unit normals, both into the gap, have the
+    /// dot product `cos` are opposite.
+    pub fn faces(&self, cos: f64) -> bool {
+        cos < -self.opposite.cos()
+    }
+}
 
 /// The layers of a wall, from the wall outwards.
 ///
@@ -133,6 +196,46 @@ mod tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() <= 1e-12 * a.abs().max(b.abs()).max(1.0)
+    }
+
+    // Gap rule. Invariant: the height grows with the gap, two stacks always
+    // leave a middle, a narrow gap takes the share and a wide one the cells.
+    #[test]
+    fn a_gap_gives_the_share_or_half_less_its_cells() {
+        let g = GapRule::default();
+        let cell = 0.05;
+        assert!(close(g.room(0.1, cell), 0.03));
+        assert!(close(g.room(0.4, cell), 0.15));
+        // both bounds meet where 0.2 gap = one cell
+        assert!(close(g.room(0.25, cell), 0.075));
+        let mut before = 0.0;
+        for i in 1..1000 {
+            let gap = i as f64 * 1e-3;
+            let t = g.room(gap, cell);
+            assert!(t > before && 2.0 * t < gap);
+            before = t;
+        }
+    }
+
+    // Gap rule. Invariant: reach is the inverse of room, on both branches.
+    #[test]
+    fn from_the_reach_on_the_whole_stack_fits() {
+        let g = GapRule::default();
+        for cell in [0.0, 0.01, 0.05, 0.5] {
+            for height in [0.01, 0.1, 1.0] {
+                assert!(close(g.room(g.reach(height, cell), cell), height));
+            }
+        }
+    }
+
+    // Gap rule. Invariant: parallel walls are opposite, walls that open by
+    // 40 degrees too, by 50 degrees not.
+    #[test]
+    fn walls_that_open_wide_are_a_corner() {
+        let g = GapRule::default();
+        for (degrees, opposite) in [(0.0_f64, true), (40.0, true), (50.0, false), (90.0, false)] {
+            assert_eq!(g.faces(-degrees.to_radians().cos()), opposite);
+        }
     }
 
     // Even squeeze. Invariant: every edge at its share, the rule both

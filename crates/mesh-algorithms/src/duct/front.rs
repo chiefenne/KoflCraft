@@ -1342,10 +1342,6 @@ const SPREAD_SWEEPS: usize = 20_000;
 const SPREAD_RELAXATION: f64 = 1.9;
 const SPREAD_TOLERANCE: f64 = 1e-9;
 
-/// Share of the local gap that the layers of one wall may fill.
-const GAP_SHARE: f64 = 0.3;
-/// Largest change of the layer height per unit length along the wall.
-const HEIGHT_RATE: f64 = 0.3;
 /// Factor on the height of the vertices of colliding front facets.
 /// Along an edge with a cap vertex the height changes by at most this
 /// share of the edge's length, over the length of the longer of the two
@@ -1369,19 +1365,19 @@ const TIP_GAP: f64 = 0.05;
 ///
 /// Layers are squeezed where they do not fit, with the same number of
 /// layers everywhere (the height scaling of Garimella & Shephard 2000 and
-/// Dyedov et al. 2009): first each wall vertex is limited to `GAP_SHARE`
-/// of the gap in front of it (the medial-ball thickness of
-/// `sizing::thickness`), then the vertices of front facets that still
+/// Dyedov et al. 2009): first each wall vertex is limited to the
+/// room [`mesh_layers::GapRule`] gives it in the gap in front of it (the
+/// medial-ball thickness of `sizing::thickness`), then the vertices of front facets that still
 /// intersect are scaled by `COLLISION_FACTOR` until every front is
-/// embedded. The height changes by at most `HEIGHT_RATE` per unit length
-/// along the wall.
+/// embedded. The height changes by at most the slope of that rule
+/// per unit length along the wall.
 ///
 /// The rim of a cap gives way with the wall beside it, unless
 /// `fixed_rims`. A cap shrinks about its centre, so a vertex on its rim
 /// also slides along the wall, by nearly three heights per height beside
 /// a corner of 40°, and the wall vertices beside the rim slide with it
 /// (`slide`, see [`fade_cap_shift`]). For these vertices the whole of the
-/// way is held to the share of the gap, the height changes along an edge
+/// way is held to the room in the gap, the height changes along an edge
 /// by no more than `CAP_RATE` of its length over that way, and a vertex
 /// inside a cap takes no more than the mean of the shares around it: the
 /// cap stays similar to itself where its rim keeps the height, and
@@ -1474,8 +1470,8 @@ fn squeeze(
             .collect();
         OrientedSet::new(&SurfaceGeometry::from_triangles(original.to_vec(), moving))
     };
-    let wedge = 45f64.to_radians();
-    let reach = 1.01 * total / GAP_SHARE;
+    let rule = mesh_layers::GapRule::default();
+    let reach = 1.01 * rule.reach(total, f64::INFINITY);
     // the neighbours along the wall, and those over every facet
     let mut neighbours = vec![Vec::new(); original.len()];
     let mut around = vec![Vec::new(); original.len()];
@@ -1500,7 +1496,8 @@ fn squeeze(
             if !free(v) && !(on_wall[v] && cap(v)) {
                 continue;
             }
-            if let Some(g) = set.thickness(original[v], n, n * -1.0, wedge, reach * way(v)) {
+            if let Some(g) = set.thickness(original[v], n, n * -1.0, rule.opposite, reach * way(v))
+            {
                 gap[v] = gap[v].min(g);
             }
         }
@@ -1516,7 +1513,12 @@ fn squeeze(
         .collect();
     for v in 0..original.len() {
         if gap[v].is_finite() && !tip[v] {
-            scale[v] = scale[v].min(GAP_SHARE * gap[v] / (total * way(v)));
+            // cells in the gap are about as wide as the wall edges are long
+            let along = (neighbours[v].iter())
+                .map(|&u| (original[u] - original[v]).length())
+                .sum::<f64>();
+            let cell = along / neighbours[v].len().max(1) as f64;
+            scale[v] = scale[v].min(rule.room(gap[v], cell) / (total * way(v)));
         }
     }
     let beside: Vec<f64> = (0..original.len())
@@ -1535,7 +1537,7 @@ fn squeeze(
             beside[v].max(MIN_SCALE)
         } else {
             // walls that nearly touch over a whole patch: a gap after all
-            GAP_SHARE * gap[v] / total
+            rule.share * gap[v] / total
         });
     }
     // the vertices inside the caps that give way
@@ -1577,9 +1579,9 @@ fn squeeze(
                 // let one pass the other
                 let rate = if slides(u) || slides(v) {
                     let longest = length[u].max(length[v]);
-                    HEIGHT_RATE.min(CAP_RATE / longest.max(1.0))
+                    rule.slope.min(CAP_RATE / longest.max(1.0))
                 } else {
-                    HEIGHT_RATE
+                    rule.slope
                 };
                 let bound = scale[v] + rate * (original[u] - original[v]).length() / total;
                 if scale[u] > bound {
