@@ -493,7 +493,7 @@ pub fn cut_layered_both(
         let size =
             |cell: usize, n: [f64; 3]| columns::shadow(mesh, &geo0, c.parent[cell] as usize, n);
         let outside = std::mem::take(&mut c.mesh);
-        let g = match columns::grow(
+        let mut g = match columns::grow(
             outside,
             body,
             first_wall,
@@ -539,6 +539,18 @@ pub fn cut_layered_both(
             }
         };
         let n_background = g.origin.len();
+        // faces of cells that pass through themselves are taken apart
+        let bad = crate::untangle::tangled(&g.mesh, &g.geo);
+        let mut left = Vec::new();
+        if !bad.is_empty() {
+            let (m, rest) = crate::untangle::untangle(&g.mesh, &g.geo, &bad)?;
+            if let Some(m) = m {
+                g.geo = Geometry::compute(&m);
+                g.mesh = m;
+            }
+            left = rest;
+        }
+        if std::env::var("UNT").is_ok() { eprintln!("round {round} tangled {} left {}", bad.len(), left.len()); }
         let geo = &g.geo;
         // (a little more than the whole input cell: a merged one is longer
         // than the place that fails)
@@ -551,7 +563,9 @@ pub fn cut_layered_both(
                 .collect();
             scale(thickness::longest(&x), 2.4)
         };
-        let faults = check(&g, geo, n_background, &around);
+        // (a tangled cell is no reason to give a stack up)
+        let left = if round <= TANGLED { left } else { Vec::new() };
+        let faults = check(&g, geo, n_background, &around, &left);
         let Faults {
             faces: bad_faces,
             cells: bad_cells,
@@ -735,6 +749,9 @@ fn open(mesh: &Mesh, n_fluid: usize, names: &[String], solid: &[bool]) -> Result
     b.finish()
 }
 
+/// Rounds in which columns with a tangled cell are built another way.
+const TANGLED: usize = 6;
+
 /// Background cells of a solid body to keep between the layers of two of its
 /// sides.
 const CORE: f64 = 1.0;
@@ -858,12 +875,13 @@ struct Faults {
 }
 
 /// What the discretisation would refuse. `around` gives the extent of the
-/// place at a background cell.
+/// place at a background cell. The cells `tangled` get other columns too.
 fn check(
     g: &columns::Grown,
     geo: &Geometry,
     n_background: usize,
     around: &dyn Fn(usize) -> [f64; 3],
+    tangled: &[usize],
 ) -> Faults {
     let m = &g.mesh;
     let ni = m.n_interior_faces();
@@ -964,7 +982,7 @@ fn check(
     }));
     cells.sort_unstable();
     cells.dedup();
-    for &c in &cells {
+    for &c in cells.iter().chain(tangled) {
         if let Some(k) = stack(c) {
             stacks.push(k);
         } else if c < n_background {

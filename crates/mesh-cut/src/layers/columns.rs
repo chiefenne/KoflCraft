@@ -51,6 +51,8 @@ const FLAT: f64 = 0.05;
 /// A face between two layers that lies off one plane by more than this part
 /// of the height of the cell above it stays in pieces.
 const BENT: f64 = 0.5;
+/// A spike of a wall face narrower than this part of the first cell closes.
+const SPIKE: f64 = 0.1;
 /// The wall between two feet may leave their chord by this fraction of its
 /// length (an arc of about 18°) before a point is put in between.
 const BEND: f64 = 0.04;
@@ -908,6 +910,16 @@ impl Builder<'_> {
         // (the side of a square of the same girth)
         let size = 0.25 * size;
         let tol = (1e-4 * size).max(self.wall.eps);
+        // whether the wall `w` really ends at `q` on the wall `v`: over a
+        // round wall its plane also meets `v` beside the edge
+        let ends = |q: P3, v: P3, w: P3| {
+            let step = 1e-2 * size;
+            unit(cross(cross(v, w), w)).is_none_or(|d| {
+                [step, -step]
+                    .iter()
+                    .any(|&s| self.wall.distance(add(q, scale(d, s))) <= 0.1 * step)
+            })
+        };
         let mut out = Vec::new();
         for &i in ring {
             let c = &self.corners[i as usize];
@@ -930,7 +942,11 @@ impl Builder<'_> {
                 let q = meet(&pl, c.p);
                 let d = norm(sub(q, c.p));
                 let there = pl.iter().all(|(p, n)| dot(*n, sub(q, *p)).abs() <= tol);
-                if d <= far && there && best.is_none_or(|b| d < b.0) && self.wall.distance(q) <= tol
+                if d <= far
+                    && there
+                    && best.is_none_or(|b| d < b.0)
+                    && self.wall.distance(q) <= tol
+                    && on.iter().all(|v| ends(q, v.1, w.1))
                 {
                     best = Some((d, q));
                 }
@@ -2234,7 +2250,10 @@ impl Builder<'_> {
         let at = |i: u32| pid[i as usize * (nl + 1)];
         let x = |i: u32| points[i as usize];
         let mut z = Zip::default();
-        for (_, r) in rings.iter().enumerate().filter(|(c, _)| line[*c]) {
+        // the points round a slanted edge of the body can have feet that run
+        // along it there and back: that spike of the wall face closes too
+        let thin = SPIKE * self.opt.fractions()[1] * self.full;
+        for (j, r) in rings.iter().enumerate() {
             let feet: Vec<u32> = r.iter().map(|&i| at(i)).collect();
             loop {
                 let mut q: Vec<u32> = Vec::new();
@@ -2253,6 +2272,10 @@ impl Builder<'_> {
                     let (p, n) = (q[(i + k - 1) % k], q[(i + 1) % k]);
                     let (a, b) = (sub(x(p), x(q[i])), sub(x(n), x(q[i])));
                     let (la, lb) = (norm(a), norm(b));
+                    let off = norm(cross(a, b)) / la.max(lb).max(f64::MIN_POSITIVE);
+                    if !line[j] && (off > thin || dot(a, b) < 0.9 * la * lb) {
+                        continue;
+                    }
                     let c = dot(a, b) / (la * lb).max(f64::MIN_POSITIVE);
                     let v = (1.0 - c).min(2.0) + 1e-3 * la.min(lb) / self.full;
                     if best.is_none_or(|b| v < b.0) {

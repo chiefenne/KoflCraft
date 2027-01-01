@@ -313,6 +313,8 @@ pub(crate) fn line_check(
 /// Quality of the interior faces: non-orthogonality (degrees) and
 /// skewness (distance of the face centre from where the line between the
 /// cell centres crosses the face plane, over the length of that line).
+/// Several faces between the same two cells are one face to the solver
+/// (FC-14): they are judged by the sum of their area vectors and count once.
 pub(crate) struct FaceQuality {
     pub non_orthogonality: Vec<f64>,
     pub skewness: Vec<f64>,
@@ -337,7 +339,17 @@ impl FaceQuality {
             centre,
             size,
         };
-        for f in 0..n {
+        let mut rest: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut follows = vec![false; n];
+        for faces in mesh.shared_by_several() {
+            for &f in &faces[1..] {
+                follows[f] = true;
+            }
+            rest.insert(faces[0], faces);
+        }
+        // area-weighted centre and normal of a face (fan from the mean of
+        // its corners), the normal out of its owner
+        let measure = |f: usize| {
             let ring: Vec<P> = mesh
                 .face(f)
                 .iter()
@@ -346,8 +358,6 @@ impl FaceQuality {
                     [p.x, p.y, p.z]
                 })
                 .collect();
-            // area-weighted centre and normal of the polygon (fan from the
-            // mean of its corners)
             let mut mean = [0.0; 3];
             for p in &ring {
                 for k in 0..3 {
@@ -370,6 +380,29 @@ impl FaceQuality {
             } else {
                 mean
             };
+            (normal, centre)
+        };
+        for f in (0..n).filter(|&f| !follows[f]) {
+            let (mut normal, mut centre) = measure(f);
+            if let Some(faces) = rest.get(&f) {
+                let parts: Vec<(P, P)> = (faces.iter())
+                    .map(|&g| {
+                        let (s, c) = measure(g);
+                        let turn = if mesh.owner[g] == mesh.owner[f] { 1.0 } else { -1.0 };
+                        (s.map(|x| turn * x), c)
+                    })
+                    .collect();
+                normal = [0, 1, 2].map(|k| parts.iter().map(|p| p.0[k]).sum());
+                let (mut sum, mut all) = ([0.0; 3], 0.0);
+                for (s, c) in &parts {
+                    let w = dot(*s, normal).max(0.0);
+                    sum = [0, 1, 2].map(|k| sum[k] + w * c[k]);
+                    all += w;
+                }
+                if all > 0.0 {
+                    centre = sum.map(|x| x / all);
+                }
+            }
             let (o, m) = (mesh.owner[f], mesh.neighbour[f]);
             let d = sub(q.centre[m], q.centre[o]);
             let (ln, ld) = (norm(normal), norm(d));
@@ -596,7 +629,7 @@ pub(crate) fn success(
         marks,
         mesh: Totals {
             cells,
-            interior_faces: q.owner.len(),
+            interior_faces: mesh.neighbour.len(),
             worst_non_orthogonality_deg: worst(&q.non_orthogonality),
             worst_skewness: worst(&q.skewness),
             faces_over_70_deg: q.non_orthogonality.iter().filter(|&&a| a > 70.0).count(),
