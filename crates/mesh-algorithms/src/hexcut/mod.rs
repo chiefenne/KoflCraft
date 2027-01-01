@@ -17,6 +17,7 @@ use crate::sizing::surface::{
 use crate::sizing::thickness::{ThicknessOptions, thickness_primitives};
 use mesh_core::geometry::Vec3;
 use mesh_cut::cut::{CutOptions, cut};
+pub use mesh_cut::layers::LayerOptions as Layers;
 use mesh_cut::layers::{LayerOptions, LayerReport, cut_layered};
 use mesh_cut::{Boundary, Mesh};
 pub use part::Input;

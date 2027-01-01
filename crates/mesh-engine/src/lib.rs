@@ -14,6 +14,7 @@ pub mod fill;
 pub mod flow_space;
 pub mod handoff;
 pub mod heal;
+mod hex_cut;
 pub mod icem;
 mod icem_curves;
 mod icem_repair;

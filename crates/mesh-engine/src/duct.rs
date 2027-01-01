@@ -995,6 +995,10 @@ pub enum CoreKind {
     /// layers ("hex core with layers", prototype; research/hex-core.md).
     /// Needs a built scaffold.
     HexCore,
+    /// Octree cubes down to the wall, cut at the top of the layers, which
+    /// grow from the cut faces (ALG-08, research/hex-core-cut.md). Needs no
+    /// scaffold: [`crate::hex_cut`] builds it.
+    HexCut,
 }
 
 /// Settings of the hex core (`"core": "hex_core"`).
@@ -1028,6 +1032,11 @@ const VORONOI_RETRIES: usize = 2;
 pub const MAX_LLOYD_ITERATIONS: usize = 200;
 
 impl Partition {
+    /// Whether the cubes are cut at the top of the layers.
+    fn hex_cut(&self) -> bool {
+        (self.volume_scaffold.as_ref()).is_some_and(|s| s.core == CoreKind::HexCut)
+    }
+
     /// Whether a build has wall columns under a Voronoi core, whose layer
     /// cell count only the built core decides.
     pub fn wall_columns(&self) -> bool {
@@ -1256,6 +1265,20 @@ fn generate_run(
         stage = Instant::now();
     };
     let (mut surface, mut patches, mut names) = prepare(data, patch_map, plan)?;
+    if plan.hex_cut() {
+        return crate::hex_cut::generate(
+            data,
+            patch_map,
+            (&surface, &patches, &names),
+            plan,
+            dir,
+            name,
+            handoff_format,
+            extra,
+            start,
+            &mut lap,
+        );
+    }
     // STP-05: a STEP file's wall is remeshed onto its exact faces
     let step = crate::step_input::read(data, patch_map.resolution())?;
     // MD-06: the bodies of a STEP assembly are the regions of the mesh
@@ -1800,6 +1823,8 @@ fn generate_run(
         }
         let retry_input = input.clone();
         let (mesh, shell) = match spec.core {
+            // (the cut left right after the input was read)
+            CoreKind::HexCut => return Err(invalid("mesher.core hex_cut has no scaffold")),
             CoreKind::MedianDual => duct::build_volume_dual(input, &steps).map_err(validated)?,
             CoreKind::HexCore => {
                 let core = hex
@@ -3647,7 +3672,10 @@ pub fn cell_count(
     plan: &Partition,
 ) -> Result<usize, EngineError> {
     let invalid = |s: &str| EngineError::new(ErrorCode::InvalidDomain, s);
-    let (surface, patches, _) = prepare(data, patch_map, plan)?;
+    let (surface, patches, names) = prepare(data, patch_map, plan)?;
+    if plan.hex_cut() {
+        return crate::hex_cut::cell_count(data, (&surface, &patches, &names), plan);
+    }
     let layers = plan.layers;
     if layers == 0 {
         return Err(invalid(
@@ -3688,6 +3716,7 @@ pub fn cell_count(
     // the built core: two per wall triangle and layer bound the
     // fixtures from above (elbow 0.8, Manifold 2.1).
     let (per_wall, core) = match config.core {
+        CoreKind::HexCut => return Err(invalid("mesher.core hex_cut has no scaffold")),
         CoreKind::MedianDual | CoreKind::HexCore => {
             let (triangles, patches): (Vec<[usize; 3]>, Vec<Option<usize>>) = scaffold
                 .boundary
