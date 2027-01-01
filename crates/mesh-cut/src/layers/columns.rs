@@ -42,6 +42,15 @@ type P3 = [f64; 3];
 /// Two wall normals that open more than this (25°) are the two sides of an
 /// edge.
 pub(super) const EDGE_COS: f64 = 0.906_307_787_036_65;
+/// Side faces of a column stay apart where the line of their feet turns by
+/// more than this (1°).
+const FOOT_COS: f64 = 0.999_847_695_156_391;
+/// Feet that lie off one plane by less than this part of the height of the
+/// first cell are flat.
+const FLAT: f64 = 0.05;
+/// A face between two layers that lies off one plane by more than this part
+/// of the height of the cell above it stays in pieces.
+const BENT: f64 = 0.5;
 /// The wall between two feet may leave their chord by this fraction of its
 /// length (an arc of about 18°) before a point is put in between.
 const BEND: f64 = 0.04;
@@ -483,7 +492,7 @@ pub(super) fn grow(
         b.hug();
         b.bends();
         b.snap();
-        let pieces = b.split(&|c, n| cell_size(origin[c] as usize, n))?;
+        let pieces = b.split(below.is_none(), &|c, n| cell_size(origin[c] as usize, n))?;
         if pass < CLEAVE {
             let cut = b.wrapped(first_wall, &pieces);
             if !cut.is_empty() {
@@ -1089,6 +1098,7 @@ impl Builder<'_> {
     /// Cuts the tops along the edges of the body.
     fn split(
         &mut self,
+        by_place: bool,
         cell_size: &(dyn Fn(usize, P3) -> f64 + Sync),
     ) -> Result<Vec<Piece>, Fault> {
         let mut out = Vec::new();
@@ -1137,7 +1147,7 @@ impl Builder<'_> {
             let (f, body) = self.tops[t];
             let owner = self.mesh.owner[f];
             for r in parts {
-                let (sb, _) = self.area(&r, 0.0);
+                let (sb, foot) = self.area(&r, 0.0);
                 let (st, _) = self.area(&r, 1.0);
                 let (ab, at) = (norm(sb), norm(st));
                 let flat = r.iter().all(|&i| self.corners[i as usize].flat);
@@ -1151,6 +1161,13 @@ impl Builder<'_> {
                 } else {
                     scale(sb, -1.0 / ab)
                 };
+                // a patch may end at an edge below the top: each part takes
+                // the one it lies on
+                let own = || {
+                    let w = self.wall.body.closest(foot)?;
+                    (dot(w.normal, normal) > EDGE_COS).then(|| self.wall.body.patch(w.point))
+                };
+                let body = (by_place && !line).then(own).flatten().unwrap_or(body);
                 out.push(Piece {
                     size: cell_size(owner as usize, normal),
                     ring: r,
@@ -1412,6 +1429,59 @@ impl Builder<'_> {
         let r = outline(&rings)?;
         // feet on a line: once there and once back
         (un.iter().any(|&m| !p(m).line) || self.turns(&r) <= 2).then_some(r)
+    }
+
+    /// Whether the faces over `ring` fold over, at the wall or at the top:
+    /// each is a fan about the mean of its points, which lies outside an L
+    /// or U shape. In a flat wall that does no harm; where the points lie
+    /// off one plane by a part of the height of the first cell, the fan cuts
+    /// through the faces beside it.
+    fn folded(&self, ring: &[u32]) -> bool {
+        let at = |i: u32| &self.corners[i as usize];
+        let first = self.opt.fractions()[1]
+            * ring
+                .iter()
+                .map(|&i| norm(sub(at(i).x, at(i).p)))
+                .fold(f64::INFINITY, f64::min);
+        // the fan of a face: its middle, its parts and their sum
+        let fan = |p: &[P3]| {
+            let k = p.len();
+            let mid = scale(p.iter().fold([0.0; 3], |m, &x| add(m, x)), 1.0 / k as f64);
+            let parts: Vec<P3> = (0..k)
+                .map(|i| cross(sub(p[i], mid), sub(p[(i + 1) % k], mid)))
+                .collect();
+            let whole = parts.iter().fold([0.0; 3], |s, &a| add(s, a));
+            (mid, parts, whole)
+        };
+        let bent = |p: &[P3]| {
+            let (mid, _, whole) = fan(p);
+            unit(whole).is_some_and(|n| p.iter().any(|&x| dot(sub(x, mid), n).abs() > FLAT * first))
+        };
+        let folds = |p: &[P3]| {
+            let (_, parts, whole) = fan(p);
+            unit(whole).is_some_and(|n| parts.iter().any(|&a| dot(a, n) < -1e-6 * norm(whole)))
+        };
+        // (feet in one plane: nothing bends over them)
+        let feet: Vec<P3> = ring.iter().map(|&i| at(i).p).collect();
+        let tops: Vec<P3> = ring.iter().map(|&i| at(i).x).collect();
+        bent(&feet) && (folds(&feet) || folds(&tops))
+    }
+
+    /// Whether the face over a ring at the height `lo` of the stack lies off
+    /// one plane by more than a part ([`BENT`]) of the height of the cell
+    /// above it, which ends at `hi`.
+    fn bent_at(&self, ring: &[u32], lo: f64, hi: f64) -> bool {
+        let at = |i: u32| {
+            let c = &self.corners[i as usize];
+            (add(c.p, scale(sub(c.x, c.p), lo)), norm(sub(c.x, c.p)))
+        };
+        let Some(n) = unit(self.area(ring, lo).0) else {
+            return false;
+        };
+        let w = 1.0 / ring.len() as f64;
+        let mid = (ring.iter()).fold([0.0; 3], |a, &i| add(a, scale(at(i).0, w)));
+        let high = ring.iter().map(|&i| at(i).1).fold(f64::INFINITY, f64::min);
+        (ring.iter()).any(|&i| dot(sub(at(i).0, mid), n).abs() > BENT * (hi - lo) * high)
     }
 
     /// How often the feet of a ring turn round along the line through the
@@ -1860,24 +1930,33 @@ impl Builder<'_> {
             if first[c] == u32::MAX {
                 continue;
             }
+            let body = pieces[members[c][0] as usize].body;
+            let own: Vec<&[u32]> = (members[c].iter())
+                .map(|&i| pieces[i as usize].ring.as_slice())
+                .collect();
+            let whole = [rings[c].as_slice()];
             for k in 0..nl {
-                let mut r: Vec<u32> = Vec::new();
-                let q = &rings[c];
-                for i in 0..q.len() {
-                    r.push(at(q[i], k));
-                    if k == 0 {
-                        zip.between(at(q[i], 0), at(q[(i + 1) % q.len()], 0), &mut r);
-                    }
+                if k == 0 && (line[c] || kept(body)) {
+                    continue;
                 }
-                dedupe(&mut r);
-                if k > 0 {
-                    b.add_interior(&r, first[c] + k as u32, first[c] + k as u32 - 1);
-                } else if !line[c] && r.len() >= 3 {
-                    let body = pieces[members[c][0] as usize].body;
-                    if kept(body) {
-                        continue;
+                // One face over pieces that meet at an angle is a fan that
+                // cuts through the thin cells beside it: between two layers
+                // the pieces stay apart. The wall keeps one face: a piece
+                // at the edge of a wide first cell can lie behind its
+                // centre.
+                let split = k > 0 && own.len() > 1 && self.bent_at(&rings[c], s[k], s[k + 1]);
+                for &q in if split { own.as_slice() } else { &whole } {
+                    let mut r: Vec<u32> = if k == 0 {
+                        foot_ring(q, false)
+                    } else {
+                        q.iter().map(|&i| at(i, k)).collect()
+                    };
+                    dedupe(&mut r);
+                    if k > 0 {
+                        b.add_interior(&r, first[c] + k as u32, first[c] + k as u32 - 1);
+                    } else if r.len() >= 3 {
+                        b.add_boundary(&r, first[c], &m.boundaries[first_wall + body].name);
                     }
-                    b.add_boundary(&r, first[c], &m.boundaries[first_wall + body].name);
                 }
             }
         }
@@ -1940,12 +2019,18 @@ impl Builder<'_> {
                     }
                 });
             }
+            // side faces with one neighbour are one face only where the tops
+            // and the feet run straight on: over a round wall the feet bend
+            // where a top edge does not, and one face over both pieces would
+            // cross the faces beside it
             let straight = |i: usize| {
-                let x = |j: usize| self.corners[r[j % k] as usize].x;
-                match (unit(sub(x(i), x(i + k - 1))), unit(sub(x(i + 1), x(i)))) {
-                    (Some(a), Some(b)) => dot(a, b) > EDGE_COS,
-                    _ => true,
-                }
+                let turn = |x: &dyn Fn(usize) -> P3| {
+                    unit(sub(x(i), x(i + k - 1)))
+                        .zip(unit(sub(x(i + 1), x(i))))
+                        .map_or(1.0, |(a, b)| dot(a, b))
+                };
+                let c = |j: usize| &self.corners[r[j % k] as usize];
+                turn(&|j| c(j).x) > EDGE_COS && turn(&|j| c(j).p) > FOOT_COS
             };
             // the chain starts where the neighbour changes or the ring bends
             let breaks: Vec<bool> = (0..k)
@@ -2540,7 +2625,7 @@ impl<'a> Joiner<'a> {
     /// those of the cells by many heights (a skewness far above 1).
     fn bent(&self, g: u32, h: u32, ring: &[u32]) -> bool {
         let (off, first) = self.bend(ring);
-        off > 0.05 * first
+        off > FLAT * first
             && [g, h].into_iter().all(|c| {
                 self.outline(&self.members[c as usize])
                     .is_none_or(|r| off > 1.5 * self.bend(&r).0)
@@ -2616,7 +2701,7 @@ impl<'a> Joiner<'a> {
                 continue;
             };
             // a small column is better than a bent one; a poor one is not
-            let bent = self.bent(g, h, &r);
+            let bent = self.bent(g, h, &r) || self.b.folded(&r);
             if bent && !better {
                 continue;
             }
@@ -2673,6 +2758,9 @@ impl<'a> Joiner<'a> {
                 let Some(r1) = self.b.joinable(self.pieces, &all) else {
                     continue;
                 };
+                if all.len() > 1 && self.b.folded(&r1) {
+                    continue;
+                }
                 let mid1 = self.middles(&r1);
                 // both columns as they would be
                 let h = if all.len() == 1 {

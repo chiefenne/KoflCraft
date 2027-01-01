@@ -1,9 +1,11 @@
 //! The cut and its layers on bodies given by a formula: volume, area and
 //! layer heights against the exact values, on a box of cubes.
 
-use mesh_cut::cut::{CutOptions, ImplicitBody, Sphere, cut, cut_both};
-use mesh_cut::layers::{Foot, LayerOptions, LayeredMesh, WallBody, cut_layered, cut_layered_both};
-use mesh_cut::{Geometry, Mesh, MeshBuilder};
+use mesh_cut::cut::{CutOptions, ImplicitBody, Sphere, chord_point, cut, cut_both, feature_point};
+use mesh_cut::layers::{
+    Foot, LayerOptions, LayeredMesh, Rim, WallBody, cut_layered, cut_layered_both,
+};
+use mesh_cut::{Geometry, Mesh};
 use std::f64::consts::PI;
 
 type P = [f64; 3];
@@ -13,61 +15,7 @@ type P = [f64; 3];
 fn cubes(n: usize, flat: bool) -> Mesh {
     let h = 2.0 / n as f64;
     let (nz, z0) = if flat { (1, 0.0) } else { (n, -1.0) };
-    let at = |i: usize| -1.0 + 2.0 * i as f64 / n as f64;
-    let mut points = Vec::new();
-    for k in 0..=nz {
-        for j in 0..=n {
-            for i in 0..=n {
-                let z = if flat {
-                    k as f64 * h
-                } else {
-                    z0 + k as f64 * h
-                };
-                points.push([at(i), at(j), z]);
-            }
-        }
-    }
-    let p = |i: usize, j: usize, k: usize| (i + (n + 1) * (j + (n + 1) * k)) as u32;
-    let c = |i: usize, j: usize, k: usize| (i + n * (j + n * k)) as u32;
-    let mut b = MeshBuilder::new(points, n * n * nz);
-    // the face at the lower end of cell (i, j, k) in a direction, its normal
-    // towards that cell
-    let size = [n, n, nz];
-    for k in 0..=nz {
-        for j in 0..=n {
-            for i in 0..=n {
-                let x = [i, j, k];
-                for d in 0..3 {
-                    let (u, v) = ((d + 1) % 3, (d + 2) % 3);
-                    if x[u] == size[u] || x[v] == size[v] {
-                        continue;
-                    }
-                    let q = |a: usize, e: usize| {
-                        let mut y = x;
-                        y[u] += a;
-                        y[v] += e;
-                        p(y[0], y[1], y[2])
-                    };
-                    let mut ring = [q(0, 0), q(1, 0), q(1, 1), q(0, 1)];
-                    let below = || {
-                        let mut y = x;
-                        y[d] -= 1;
-                        c(y[0], y[1], y[2])
-                    };
-                    let name = ["x", "y", "z"][d];
-                    if x[d] == 0 {
-                        ring.reverse();
-                        b.add_boundary(&ring, c(i, j, k), &format!("{name}min"));
-                    } else if x[d] == size[d] {
-                        b.add_boundary(&ring, below(), &format!("{name}max"));
-                    } else {
-                        b.add_interior(&ring, below(), c(i, j, k));
-                    }
-                }
-            }
-        }
-    }
-    let m = b.finish().unwrap();
+    let m = mesh_cut::builder::cubes([n, n, nz], [-1.0, -1.0, z0], h);
     m.validate().unwrap();
     m
 }
@@ -255,4 +203,198 @@ fn threads_do_not_change_the_mesh() {
         (l.mesh, l.layer, l.parent)
     };
     assert!(run(1) == run(4));
+}
+
+/// A floor with an opening in it: the solid below z = −0.37 with the patch 1
+/// inside `rim`.
+struct Floor {
+    rim: Vec<[f64; 2]>,
+}
+
+const FLOOR: f64 = -0.37;
+
+impl ImplicitBody for Floor {
+    fn value(&self, x: P) -> f64 {
+        x[2] - FLOOR
+    }
+    fn patch(&self, x: P) -> usize {
+        let k = self.rim.len();
+        let odd = (0..k).filter(|&i| {
+            let (a, b) = (self.rim[i], self.rim[(i + 1) % k]);
+            (a[1] > x[1]) != (b[1] > x[1])
+                && x[0] < a[0] + (x[1] - a[1]) / (b[1] - a[1]) * (b[0] - a[0])
+        });
+        odd.count() % 2
+    }
+}
+
+impl WallBody for Floor {
+    fn closest(&self, x: P) -> Option<Foot> {
+        Some(Foot {
+            point: [x[0], x[1], FLOOR],
+            normal: [0.0, 0.0, 1.0],
+        })
+    }
+    fn rims(&self) -> Vec<Rim> {
+        vec![Rim {
+            points: self.rim.iter().map(|p| [p[0], p[1], FLOOR]).collect(),
+            normal: [0.0, 0.0, 1.0],
+        }]
+    }
+}
+
+/// Invariant: an opening in a flat wall has its area to 1e-5 (slivers of the
+/// rim thinner than 1e-4 of a face are left out), whatever the cubes, and
+/// the wall has the rest. Breaks if a column over the rim gives
+/// its whole wall to one of the two patches.
+#[test]
+fn an_opening_in_a_flat_wall_keeps_its_area() {
+    let round = |k: usize, r: f64, a: f64| -> Vec<[f64; 2]> {
+        (0..k)
+            .map(|i| {
+                let t = a + 2.0 * PI * i as f64 / k as f64;
+                [0.07 + r * t.cos(), -0.04 + r * t.sin()]
+            })
+            .collect()
+    };
+    for (what, rim) in [
+        ("circle", round(48, 0.52, 0.01)),
+        ("small circle", round(32, 0.21, 0.0)),
+        ("square", round(4, 0.6, PI / 4.0)),
+        ("turned square", round(4, 0.6, 0.3)),
+    ] {
+        let k = rim.len();
+        let area: f64 = (0..k)
+            .map(|i| rim[i][0] * rim[(i + 1) % k][1] - rim[i][1] * rim[(i + 1) % k][0])
+            .sum::<f64>()
+            / 2.0;
+        for n in [9, 14, 20] {
+            let h = 2.0 / n as f64;
+            let names = ["wall".to_string(), "opening".to_string()];
+            let b = Floor { rim: rim.clone() };
+            let l = cut_layered(&cubes(n, false), &b, &names, &stack(0.1 * h, 4)).unwrap();
+            l.mesh.validate().unwrap();
+            let r = &l.report;
+            assert_eq!((r.bad_faces, r.bad_cells), (0, 0), "{what} {n}: {r:#?}");
+            assert!(r.covered > 0.999, "{what} {n}: {r:#?}");
+            assert!(
+                relative(r.wall_area[1], area) < 1e-5
+                    && relative(r.wall_area[0], 4.0 - area) < 1e-5,
+                "{what} {n}: {:?}, not {area}",
+                r.wall_area
+            );
+        }
+    }
+}
+
+/// A box turned about z, every side a patch of its own.
+struct Sides;
+
+const HALF: P = [0.52, 0.43, 0.47];
+
+impl Sides {
+    fn turned(x: P, s: f64) -> P {
+        let (s, c) = (s * 0.4f64.sin(), 0.4f64.cos());
+        [c * x[0] + s * x[1], -s * x[0] + c * x[1], x[2]]
+    }
+    /// The nearest point, its normal and its side.
+    fn near(x: P) -> (P, P, usize) {
+        let y = Self::turned(x, 1.0);
+        let over: P = [0, 1, 2].map(|i| y[i].abs() - HALF[i]);
+        let d = (0..3).max_by(|&a, &b| over[a].total_cmp(&over[b])).unwrap();
+        let side = 2 * d + usize::from(y[d] > 0.0);
+        let (mut p, mut n) = ([0, 1, 2].map(|i| y[i].clamp(-HALF[i], HALF[i])), [0.0; 3]);
+        if over[d] <= 0.0 {
+            p[d] = HALF[d].copysign(y[d]);
+        }
+        n[d] = 1f64.copysign(y[d]);
+        (Self::turned(p, -1.0), Self::turned(n, -1.0), side)
+    }
+}
+
+impl ImplicitBody for Sides {
+    fn value(&self, x: P) -> f64 {
+        let y = Self::turned(x, 1.0);
+        let over: P = [0, 1, 2].map(|i| y[i].abs() - HALF[i]);
+        let out = over.map(|v| v.max(0.0));
+        (out[0] * out[0] + out[1] * out[1] + out[2] * out[2]).sqrt()
+            + over[0].max(over[1]).max(over[2]).min(0.0)
+    }
+    fn patch(&self, x: P) -> usize {
+        Self::near(x).2
+    }
+    fn project(&self, x: P) -> Option<P> {
+        Some(Self::near(x).0)
+    }
+    fn wall_point(&self, ring: &[P], centre: P) -> Option<P> {
+        let n: Vec<P> = ring.iter().map(|&p| Self::near(p).1).collect();
+        feature_point(ring, &n, centre)
+            .filter(|&x| self.value(x).abs() < 1e-9)
+            .or_else(|| self.project(centre))
+    }
+    fn face_point(&self, p: P, q: P, n: P) -> Option<P> {
+        chord_point(|x| self.value(x), |x| Some(Self::near(x).1), p, q, n)
+    }
+}
+
+impl WallBody for Sides {
+    fn closest(&self, x: P) -> Option<Foot> {
+        let (point, normal, _) = Self::near(x);
+        Some(Foot { point, normal })
+    }
+}
+
+/// Invariant: where two patches meet at an edge of the body, each has its
+/// own area. Breaks if a column takes the patch nearest to its top instead of
+/// the one its wall face lies on (3 % of a side here).
+#[test]
+fn patches_end_at_the_edge_between_them() {
+    let names: Vec<String> = (0..6).map(|i| format!("side{i}")).collect();
+    let n = 14;
+    let opt = stack(0.1 * 2.0 / n as f64, 4);
+    let l = cut_layered(&cubes(n, false), &Sides, &names, &opt).unwrap();
+    l.mesh.validate().unwrap();
+    let r = &l.report;
+    assert_eq!((r.bad_faces, r.bad_cells), (0, 0), "{r:#?}");
+    let exact = |i: usize| 4.0 * HALF[(i / 2 + 1) % 3] * HALF[(i / 2 + 2) % 3];
+    let off: Vec<f64> = (0..6)
+        .map(|i| (r.wall_area[i] / exact(i) - 1.0).abs())
+        .collect();
+    assert!(off.iter().all(|&o| o < 1e-9), "{off:?}");
+}
+
+/// The inside of a straight channel with a square section, along x.
+struct Channel {
+    half: f64,
+}
+
+impl ImplicitBody for Channel {
+    fn value(&self, x: [f64; 3]) -> f64 {
+        self.half - x[1].abs().max(x[2].abs())
+    }
+}
+
+/// Keep rule. Invariant: the small cut cells along an inner edge of the
+/// walls each join the cells beside them. They joined each other instead,
+/// into one cell as long as the edge, because such a union has only flat
+/// faces; the faces around it then stand at more than 80 degrees. No other
+/// test has walls that leave a thin row of cut cells on both sides of an
+/// edge.
+#[test]
+fn small_cells_along_an_inner_edge_stay_apart() {
+    let h = 0.1;
+    let lower = [0.0, -0.6, -0.6];
+    let m = mesh_cut::builder::cubes([12, 12, 12], lower, h);
+    let body = Channel { half: 0.52 };
+    let options = CutOptions {
+        min_fraction: 0.3,
+        ..Default::default()
+    };
+    let c = cut(&m, &body, &["wall".into()], &options).unwrap();
+    for cell in 0..c.mesh.n_cells {
+        let x = |f: usize| c.mesh.face(f).iter().map(|&n| c.mesh.points[n as usize][0]);
+        let all = || c.mesh.cell_face_iter(cell).flat_map(|(f, _)| x(f));
+        let long = all().fold(f64::MIN, f64::max) - all().fold(f64::MAX, f64::min);
+        assert!(long < 2.5 * h, "cell {cell} is {long} long");
+    }
 }

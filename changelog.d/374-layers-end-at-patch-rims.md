@@ -1,0 +1,1 @@
+- **Layers of the cut core end exactly at the edge of an opening.** In `mesh-cut` the layers are split along the rim of a patch inside a flat wall, and every wall face takes the name of the patch it lies on, so that openings and walls have their exact areas ([note](research/hex-core-cut.md)).

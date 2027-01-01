@@ -1,0 +1,1 @@
+- **Layers of the cut core go round inner edges of the walls.** In `mesh-cut` small cut cells along an inner edge no longer join into one long cell, and the face between two thin layers stays in pieces there, so that it does not cut through the cell beside it ([note](research/hex-core-cut.md)).

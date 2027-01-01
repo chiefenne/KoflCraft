@@ -430,6 +430,7 @@ version = "1.2.0"
 dependencies = [
  "block-smoother",
  "mesh-core",
+ "mesh-cut",
  "mesh-geometry",
  "mesh-layers",
  "mesh-query",

@@ -51,16 +51,18 @@ again: it needs FC-14. Every cell is closed, and the volume is within 0.003 %
 of the STL. The tube's area is 0.75 % small (chords of the circle; the median
 dual 1.3 %). No flow was solved on these meshes.
 
-**Two faults of the columns, both in FoehnCraft's code today:**
+**Two faults of the columns, both in FoehnCraft's code at that time:**
 
 - **Patch rims.** A column takes one patch for all its wall faces and is not
   split at a rim inside a flat wall, so the rim follows the cubes in steps.
   Remedy: split the tops along the rim, move points of the cut nearer than
   0.35 of an edge length onto it, and name every wall face by its own place.
+  Fixed in `mesh-cut`, see below.
 - **Bent side faces.** The side faces between two columns are joined into one
   where the top edge runs straight. Round a tube the feet bend below a
   straight top edge, and the joined face passes through its neighbours.
-  Remedy: join only where the feet run straight too.
+  Remedy: join only where the feet run straight too. Fixed in `mesh-cut`, see
+  below.
 
 **Left open by the trial.** With the chamber turned against the cubes by 17
 degrees no cell is tangled, 293 faces have a skewness above 0.9; at 30 degrees
@@ -108,6 +110,75 @@ box, turned box, fins and sphere, in backgrounds of cubes, tetrahedra and
 polyhedra, cut only or with layers, with and without the solid kept,
 `keep_first` 0 and 1. All points, faces, cells, layer numbers and reports are
 the same to the last bit. Nothing in KoflCraft calls the crate yet.
+
+### Tangled layer cells
+
+Measured on round bodies given by a formula (spheres and cylinders with round
+ends, turned by 0 to 40 degrees, 8 to 20 cubes across the box, five layers),
+with the test of CORE-09, each face as it is stored:
+
+| | Shapes | Shapes with tangled cells | Tangled cells in the worst shape |
+|---|---:|---:|---:|
+| As it came from FoehnCraft | 48 | 46 | 32 |
+| Side faces joined only where the feet run straight (1 degree) | 48 | 15 | 9 |
+| And no L-shaped columns on a bent wall | 48 | 1 | 5 |
+| The same on more sizes and angles | 175 | 3 | 5 |
+
+The second cause was not seen in the trial: a small column that joins a
+neighbour can make an L-shaped wall face. Such a face is a fan about the mean
+of its points, which lies outside the L; on a bent wall the fan cuts through
+the faces beside it. Small columns now stay alone there unless their cells
+would be poor. It also removes most faces above 70 degrees on these shapes.
+The three shapes left have one top that the cut itself made L-shaped. Cutting
+such tops in two was tried and not kept: it tangled cells on two other shapes.
+FoehnCraft's 30 tests of the cut and the layers pass with both changes.
+
+### Patch rims
+
+A body can name the rims of patches that end inside a flat wall
+(`WallBody::rims`), such as the opening of a duct in an end wall. The tops are
+split along them before the columns grow. A point of the cut that is moved onto
+a rim goes back if a cell there loses its shape, which was the open point of
+the trial. Circles of 32 and 48 sides and squares, straight and turned, on 9,
+14 and 20 cubes: opening and wall have their area to 1e-5 (before: a circle on
+9 cubes was 5 % too large), no bad face, full layers.
+
+Where two patches meet at an edge of the body, every wall face takes the patch
+it lies on and not the one nearest to its top. On a turned box with a name for
+each side, 14 cubes across, every side has its exact area (before: 3 % off).
+
+**Seen on the way, not fixed:** a stack thinner than about half a cube (here
+four layers, together 0.32 or 0.43 of one) cuts off sharp outer edges of a
+body: 2 to 9 % of a side on the turned box with 14 and 16 cubes. The octree has to be fine enough
+at such edges.
+
+### Inner edges of the walls
+
+Two faults found while the crate was put into `kofl mesh`:
+
+- **Rows of small cells.** Along an inner edge a small cut cell joined the next
+  small cell before a whole cube, and the row became one long cell. Other small
+  cells now come last.
+- **Bent faces between two layers.** Where a column goes round an inner edge,
+  the face between two of its layers was one bent face, a fan that cuts through
+  a thin cell beside it. It now stays in pieces where it lies off a plane by
+  more than half the height of the cell above it. The wall keeps one face.
+
+Measured on a room (the fluid inside a box) turned by 0 to 40 degrees, 10 to
+18 cubes across, five layers from 0.01, 0.03 and 0.1 of a cube, 36 cases:
+
+| | Cases with tangled cells | Tangled cells | Faces > 70° | Skewness > 0.9 |
+|---|---:|---:|---:|---:|
+| One bent face | 20 | 742 | 1,289 | 8,595 |
+| In pieces | 11 | 198 | 887 | 12,202 |
+
+Each piece counts as a skewed face of its own, which is where the higher last
+number comes from. On the 175 round shapes the tangled cells stay as they were
+(3 shapes), with skewed faces up from 4,190 to 5,161.
+
+**Open:** 11 cases still have tangled cells; their cause is not known. And where a
+sharp edge that stands into the fluid runs into a wall, columns fail once the
+cubes are about as small as the stack.
 
 ## Patents (LIC-16)
 

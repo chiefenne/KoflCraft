@@ -38,6 +38,7 @@ mod cleave;
 mod columns;
 mod inner;
 mod offset;
+mod rims;
 mod solid;
 mod thickness;
 mod unfold;
@@ -63,6 +64,23 @@ pub struct Foot {
 pub trait WallBody: ImplicitBody {
     /// The wall point nearest to `x`, `None` for a body without a wall.
     fn closest(&self, x: [f64; 3]) -> Option<Foot>;
+
+    /// The rims of patches that end inside a flat wall; the layers are split
+    /// along them.
+    fn rims(&self) -> Vec<Rim> {
+        Vec::new()
+    }
+}
+
+/// The closed line round a patch inside a flat wall: no edge of the body, but
+/// the place where one patch ends ([`ImplicitBody::patch`]) and another
+/// begins.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rim {
+    /// Its points in order, all in the plane of the wall.
+    pub points: Vec<[f64; 3]>,
+    /// Normal of the wall, out of the solid.
+    pub normal: [f64; 3],
 }
 
 impl WallBody for Sphere {
@@ -392,6 +410,7 @@ pub fn cut_layered_both(
 ) -> Result<LayeredMesh, String> {
     opt.check()?;
     let both = solid.iter().any(|&s| s);
+    let rims = body.rims();
     let full = opt.thickness();
     let mut th = thickness::rooms(mesh, body, full, opt);
     let limited = th.limits();
@@ -467,6 +486,9 @@ pub fn cut_layered_both(
         });
         if let Some(m) = columns::close_gaps(&c.mesh, first_wall)? {
             c.mesh = m;
+        }
+        if !rims.is_empty() {
+            c.mesh = rims::split(&c.mesh, body, &rims, first_wall)?;
         }
         let size =
             |cell: usize, n: [f64; 3]| columns::shadow(mesh, &geo0, c.parent[cell] as usize, n);
