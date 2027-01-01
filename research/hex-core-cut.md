@@ -109,7 +109,7 @@ Checked against FoehnCraft on 66 meshes: cylinder, two walls close together,
 box, turned box, fins and sphere, in backgrounds of cubes, tetrahedra and
 polyhedra, cut only or with layers, with and without the solid kept,
 `keep_first` 0 and 1. All points, faces, cells, layer numbers and reports are
-the same to the last bit. Nothing in KoflCraft calls the crate yet.
+the same to the last bit.
 
 ### Tangled layer cells
 
@@ -151,6 +151,52 @@ each side, 14 cubes across, every side has its exact area (before: 3 % off).
 four layers, together 0.32 or 0.43 of one) cuts off sharp outer edges of a
 body: 2 to 9 % of a side on the turned box with 14 and 16 cubes. The octree has to be fine enough
 at such edges.
+
+## The cut as a core of `kofl mesh` (step 5)
+
+Built 2027-01-01 as `mesher.core: hex_cut` (`mesh-algorithms/src/hexcut/`,
+`mesh-engine/src/hex_cut.rs`). An octree with 2:1 balance over faces, edges and
+corners; finer at curved walls (14 cubes round a circle, chord within the
+tolerance), at edges that stand into the fluid (cubes up to two stacks), in
+gaps and at size sources. Each flat patch without layers is cut first as an
+exact plane, continued beyond its border where the part ends there. Then
+`mesh-cut` makes the layers. If the volume or a patch area misses the limit,
+the cubes at curved walls are halved, twice at most. `rim_size` is not used.
+
+**Furnace, through `kofl mesh`** (real STL, one tube, `size.max` 0.0625, three
+layers from 4 mm, 4 processors, FoehnCraft's mesh check):
+
+| | Median dual | `hex_cut`, `size.min` 0.06 | `hex_cut`, `size.min` 0.03 |
+|---|---:|---:|---:|
+| Cells | 105,205 | 77,797 | 88,320 |
+| Worst non-orthogonality | 84° | 77° | 76° |
+| Faces above 70° | 163 | 15 | 12 |
+| Faces with skewness above 0.9 | 18 | 305 | 260 |
+| Tangled cells | 0 | 0 | 0 |
+| Tube area | -1.3 % | -2.2 % | -0.7 % |
+| Build | 46 s | 3.4 s | 4.1 s |
+
+All limits above are passed. FoehnCraft (branch of its pull request 675) reads
+the file and calls it valid. No flow was computed on it.
+
+**Not robust yet.** The pass does not hold for every setting of the furnace:
+of 9 values of `size.max` between 0.055 and 0.072, one has 6 tangled cells and
+one has 50 faces above 70°. With the default sizes of `kofl mesh` the elbow, the
+tee, the T-junction and the quick-start junction are refused at the coarse
+level for 3 to 96 tangled cells among 5,275 to 156,300.
+
+**Bent faces between two layers, fixed in `mesh-cut`.** Where a small piece of
+the top joined its neighbour round an inner edge, the face between two layers
+was one bent face, a fan that cut through the cell beside it. It now stays in
+pieces when it lies off a plane by more than half the height of the cell above.
+Elbow, cubes of 0.148, stack of 0.05, 0.1 and 0.15 of a cube: 96, 58 and 132
+tangled cells before, 2 in each after. Furnace with a first layer of 1 and 2 mm:
+116 and 232 before, 2 and 0 after. The pieces count as skewed faces one by one.
+
+**Open: the corner where an edge that stands into the fluid runs into a wall.**
+One top there bends round two inner edges and one outer edge. Its column fails
+or is tangled. Finer cubes do not help. The cut would have to split such a top
+along the bends.
 
 ## Patents (LIC-16)
 

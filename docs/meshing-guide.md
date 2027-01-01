@@ -50,6 +50,7 @@ route yet. **helper**: prepares input or checks.
 | &nbsp;&nbsp;core `median_dual` | dual of the tet scaffold; the most robust | | `mesher.core` | default |
 | &nbsp;&nbsp;core `voronoi` | clipped Voronoi cells relaxed by Lloyd; rounder cells | | `mesher.core` | opt-in |
 | &nbsp;&nbsp;core `hex_core` | octree cubes in the bulk | | `mesher.core` | experimental |
+| &nbsp;&nbsp;core `hex_cut` | octree cubes down to the wall, cut at the top of the layers | closed STL, MurmelCraft `.vtkhdf` without marked edges | `mesher.core` | experimental |
 | &nbsp;&nbsp;merge across poor faces | two or more cells become one where a face is more non-orthogonal than an angle | | `advanced.merge_cells_above` | opt-in |
 | Mesher auto | O-/H-grid hexahedra swept along pipes, polyhedra in boxes and junctions, joined at flat cuts | STL with inlet and outlet | `--mesher auto` (`--plan` previews) | opt-in |
 | Block-structured mesher | multi-block hexahedra; variational, elliptic or TFI grid; walls on cylinders, tori, STL or exact STEP faces | block topology `.json` | `block.template`, `block.*`, then `kofl mesh topo.json out` | opt-in |
@@ -178,6 +179,7 @@ kofl mesh model.stl out-2 --settings out/settings.json
 | `median_dual` (default) | first; it takes every option (shells, zones, all layer options) | high non-orthogonality possible at reentrant edges |
 | `voronoi` | rounder core cells, lower non-orthogonality (Manifold 74.5° against 89.6°) | no layer options, no zones; shells cut the finished cells |
 | `hex_core` | large bulk, cubes in the middle (furnace 26 s instead of 42 s) | 16 % more cells on the furnace (measured 2027-01-01); no `yield_on` |
+| `hex_cut` | large boxes with few sharp edges that stand into the flow, when the build must be fast (furnace 4 s, 16 % fewer cells, 12 faces above 70° instead of 163) | often refused on other parts because a few layer cells at corners are tangled; patches without layers must be flat; no STEP, shells, zones, domains, `yield_on`, opening layers, feature lines, cell merging or Gmsh file |
 
 ### Wall-layer options ([reference](nonconvex-duct.md#walls-without-layers))
 

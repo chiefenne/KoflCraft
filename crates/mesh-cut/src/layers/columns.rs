@@ -48,6 +48,9 @@ const FOOT_COS: f64 = 0.999_847_695_156_391;
 /// Feet that lie off one plane by less than this part of the height of the
 /// first cell are flat.
 const FLAT: f64 = 0.05;
+/// A face between two layers that lies off one plane by more than this part
+/// of the height of the cell above it stays in pieces.
+const BENT: f64 = 0.5;
 /// The wall between two feet may leave their chord by this fraction of its
 /// length (an arc of about 18°) before a point is put in between.
 const BEND: f64 = 0.04;
@@ -1464,6 +1467,23 @@ impl Builder<'_> {
         bent(&feet) && (folds(&feet) || folds(&tops))
     }
 
+    /// Whether the face over a ring at the height `lo` of the stack lies off
+    /// one plane by more than a part ([`BENT`]) of the height of the cell
+    /// above it, which ends at `hi`.
+    fn bent_at(&self, ring: &[u32], lo: f64, hi: f64) -> bool {
+        let at = |i: u32| {
+            let c = &self.corners[i as usize];
+            (add(c.p, scale(sub(c.x, c.p), lo)), norm(sub(c.x, c.p)))
+        };
+        let Some(n) = unit(self.area(ring, lo).0) else {
+            return false;
+        };
+        let w = 1.0 / ring.len() as f64;
+        let mid = (ring.iter()).fold([0.0; 3], |a, &i| add(a, scale(at(i).0, w)));
+        let high = ring.iter().map(|&i| at(i).1).fold(f64::INFINITY, f64::min);
+        (ring.iter()).any(|&i| dot(sub(at(i).0, mid), n).abs() > BENT * (hi - lo) * high)
+    }
+
     /// How often the feet of a ring turn round along the line through the
     /// two farthest apart.
     fn turns(&self, r: &[u32]) -> usize {
@@ -1910,24 +1930,33 @@ impl Builder<'_> {
             if first[c] == u32::MAX {
                 continue;
             }
+            let body = pieces[members[c][0] as usize].body;
+            let own: Vec<&[u32]> = (members[c].iter())
+                .map(|&i| pieces[i as usize].ring.as_slice())
+                .collect();
+            let whole = [rings[c].as_slice()];
             for k in 0..nl {
-                let mut r: Vec<u32> = Vec::new();
-                let q = &rings[c];
-                for i in 0..q.len() {
-                    r.push(at(q[i], k));
-                    if k == 0 {
-                        zip.between(at(q[i], 0), at(q[(i + 1) % q.len()], 0), &mut r);
-                    }
+                if k == 0 && (line[c] || kept(body)) {
+                    continue;
                 }
-                dedupe(&mut r);
-                if k > 0 {
-                    b.add_interior(&r, first[c] + k as u32, first[c] + k as u32 - 1);
-                } else if !line[c] && r.len() >= 3 {
-                    let body = pieces[members[c][0] as usize].body;
-                    if kept(body) {
-                        continue;
+                // One face over pieces that meet at an angle is a fan that
+                // cuts through the thin cells beside it: between two layers
+                // the pieces stay apart. The wall keeps one face: a piece
+                // at the edge of a wide first cell can lie behind its
+                // centre.
+                let split = k > 0 && own.len() > 1 && self.bent_at(&rings[c], s[k], s[k + 1]);
+                for &q in if split { own.as_slice() } else { &whole } {
+                    let mut r: Vec<u32> = if k == 0 {
+                        foot_ring(q, false)
+                    } else {
+                        q.iter().map(|&i| at(i, k)).collect()
+                    };
+                    dedupe(&mut r);
+                    if k > 0 {
+                        b.add_interior(&r, first[c] + k as u32, first[c] + k as u32 - 1);
+                    } else if r.len() >= 3 {
+                        b.add_boundary(&r, first[c], &m.boundaries[first_wall + body].name);
                     }
-                    b.add_boundary(&r, first[c], &m.boundaries[first_wall + body].name);
                 }
             }
         }
