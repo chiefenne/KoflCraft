@@ -412,10 +412,16 @@ fn other_face(mesh: &Mesh, c: usize, from: usize, u: u32, v: u32) -> Option<(usi
 
 /// Places (centre, extent along x, y and z) where the columns are left as
 /// they come: a mesh with a fault there is made again without the changes
-/// that only make the cells better, before its stacks are thinned.
-#[derive(Debug)]
+/// that only make the cells better, before its stacks are thinned. Where the
+/// only fault is a tangled cell, the feet still move onto the edges of the
+/// wall at first: that keeps the areas of the wall exact.
+#[derive(Debug, Clone)]
 pub(super) struct Calm {
     places: Vec<(P3, P3)>,
+    /// The places where the feet stay off the edges too.
+    bare: Vec<(P3, P3)>,
+    /// Whether tangled cells are the only fault of the round.
+    pub(super) tangled: bool,
     /// The round from which on stacks are thinned at once.
     last: usize,
 }
@@ -424,20 +430,30 @@ impl Calm {
     pub(super) fn new(rounds: usize) -> Self {
         Self {
             places: Vec::new(),
+            bare: Vec::new(),
+            tangled: false,
             last: rounds.saturating_sub(5),
         }
     }
 
-    fn has(&self, x: P3) -> bool {
-        self.places
+    fn within(places: &[(P3, P3)], x: P3) -> bool {
+        places
             .iter()
             .any(|(c, r)| (0..3).all(|i| (x[i] - c[i]).abs() <= r[i]))
     }
 
-    /// Whether a fault in `round` at `x` is the first there; it goes to `new`
-    /// then, with the extent `r`.
+    fn has(&self, x: P3) -> bool {
+        Self::within(&self.places, x)
+    }
+
+    fn bare(&self, x: P3) -> bool {
+        Self::within(&self.bare, x)
+    }
+
+    /// Whether the columns at a fault in `round` at `x` can still be left more
+    /// as they come; it goes to `new` then, with the extent `r`.
     pub(super) fn new_at(&self, round: usize, x: P3, r: P3, new: &mut Vec<(P3, P3)>) -> bool {
-        let first = round < self.last && !self.has(x);
+        let first = round < self.last && !self.bare(x);
         if first {
             new.push((x, r));
         }
@@ -445,6 +461,9 @@ impl Calm {
     }
 
     pub(super) fn add(&mut self, new: Vec<(P3, P3)>) {
+        let second = |p: &&(P3, P3)| !self.tangled || self.has(p.0);
+        let bare: Vec<_> = new.iter().filter(second).copied().collect();
+        self.bare.extend(bare);
         self.places.extend(new);
     }
 }
@@ -923,7 +942,7 @@ impl Builder<'_> {
         let mut out = Vec::new();
         for &i in ring {
             let c = &self.corners[i as usize];
-            if self.calm.has(c.x) {
+            if self.calm.bare(c.x) {
                 continue;
             }
             let far = HUG * size.min(norm(sub(c.x, c.p)));

@@ -176,9 +176,43 @@ Each piece counts as a skewed face of its own, which is where the higher last
 number comes from. On the 175 round shapes the tangled cells stay as they were
 (3 shapes), with skewed faces up from 4,190 to 5,161.
 
-**Open:** 11 cases still have tangled cells; their cause is not known. And where a
-sharp edge that stands into the fluid runs into a wall, columns fail once the
-cubes are about as small as the stack.
+### Tangled cells taken apart (2027-01-01)
+
+Sorting the tangled cells of the elbow, tee, T-junction, quick-start junction
+and Manifold gave three causes:
+
+- **A bent face that is not convex** in a thin cell, most of them wall faces
+  and faces between layers with an L shape. Its fan leaves the face and cuts
+  through the faces beside it. `untangle` takes such a face apart into flat
+  convex pieces, for both of its cells, and keeps the pieces only where fewer
+  cells are tangled. No point moves. Two cells may share several faces, which
+  the files say (FC-14).
+- **A foot that left a sharp edge.** Over the edge round a hole, the plane of
+  one side of the hole meets the plate beside the next side. Feet already on
+  the edge were moved there. They now move only to where the wall really ends.
+- **A wall face that runs back.** Round a slanted sharp edge the feet of one
+  top can run along the edge there and back. That spike of the wall face has no
+  area. It now closes, as the wedges over a straight edge always did.
+
+Where a tangled cell stays, its column is tried another way for up to six
+rounds. The feet stay on the edges of the wall at first: without that, the
+sides of a turned box lost up to 0.13 % of their area. Then the best mesh so far is taken, so a tangled cell never costs
+layers or the mesh: the first version without that way back lost the mesh on
+turned rods with thin layers.
+
+| | Tangled cells before | After |
+|---|---:|---:|
+| 36 rooms | 198 in 11 cases | 0 |
+| 175 round shapes | 27 in 6 cases | 0 |
+| 72 rods with flat ends, 8 to 24 sides, 10 and 14 cubes, first layer 0.1 of a cube | about 2,800 in 72 cases | 12 in 10 cases |
+
+The round shapes are a rebuilt set; the one of the first table was not kept.
+
+**Open:** a plate with a hole on 10 cubes across, the hole 7 to 10 cubes' half
+wide, keeps some tangled cells in most cases, and with first layers of 0.03 of
+a cube about half of the turned ones have no valid mesh, as before. The octree
+of `mesh-hexcut` makes the cubes at such edges finer, a uniform background does
+not.
 
 ## The cut as a core of `kofl mesh` (step 5)
 
@@ -197,100 +231,55 @@ layers from 4 mm, 4 processors, FoehnCraft's mesh check):
 | | Median dual | Hex core today | `hex_cut`, `size.min` 0.06 | `hex_cut`, `size.min` 0.03 |
 |---|---:|---:|---:|---:|
 | Cells | 105,205 | 122,468 | 77,797 | 88,320 |
-| Worst non-orthogonality | 84° | 89° | 77° | 76° |
-| Faces above 70° | 163 | 327 | 29 | 12 |
-| Faces with skewness above 0.9 | 18 | 39 | 739 | 260 |
+| Worst non-orthogonality | 84° | 89° | 70° | 60° |
+| Faces above 70° | 163 | 327 | 14 | 0 |
+| Faces with skewness above 0.9 | 18 | 39 | 0 | 0 |
 | Tangled cells | 0 | 0 | 0 | 0 |
 | Tube area | -1.3 % | not read | -2.2 % | -0.7 % |
-| Build | 46 s | 29 s | 3.3 s | 3.8 s |
+| Build | 44 s | 29 s | 2.9 s | 3.3 s |
 
-(The median dual was built beside another build.) With 0.03, one halving of
-the cubes round the tube, all limits above are passed. With 0.06, the value
-the median dual ran with, the faces above 70° miss the limit of 20; before
-bent faces between layers stayed in pieces (below) they were 15 and the skewed
-ones 305. FoehnCraft (branch of its pull request 675) reads the files and calls
-them valid. No flow was computed on them.
+Both reports now take several faces between two cells as one face, as
+FoehnCraft's solver does (it sums their area vectors). Counted one by one, as
+the first version of this table did, the last two columns had 77° and 76°, 29
+and 12 faces above 70°, and 739 and 260 skewed ones. All limits above are
+passed with both. No flow was computed on these meshes.
 
-**Not robust yet.** The pass does not hold for every setting of the furnace:
-of 9 values of `size.max` between 0.055 and 0.072, one has 6 tangled cells and
-one has 50 faces above 70°. With the default sizes of `kofl mesh` the elbow, the
-tee, the T-junction and the quick-start junction are refused at the coarse
-level for 3 to 100 tangled cells among 5,275 to 156,300, the Manifold for 259
-among 361,135.
+**The other parts**, default sizes of `kofl mesh`, coarse level. All were
+refused for tangled cells before; all files are valid in FoehnCraft's mesh
+check, whose numbers for interior and wall faces these are:
 
-**Open: the corner where an edge that stands into the fluid runs into a wall.**
-One top there bends round two inner edges and one outer edge. Its column fails
-or is tangled. Finer cubes do not help. The cut would have to split such a top
-along the bends.
+| Part | Core | Cells | Worst | Faces > 70° | Skewness > 0.9 |
+|---|---|---:|---:|---:|---:|
+| Elbow | median dual | 5,514 | 82° | 8 | 5 |
+| | `hex_cut` | 5,275 | 90° | 142 | 216 |
+| Tee | median dual | 6,868 | 87° | 9 | 31 |
+| | `hex_cut` | 11,163 | 90° | 415 | 881 |
+| T-junction | median dual | 43,052 | 84° | 34 | 191 |
+| | `hex_cut` | 115,041 | 69° | 0 | 0 |
+| Quick-start junction | median dual | 80,399 | 87° | 29 | 202 |
+| | `hex_cut` | 156,300 | 85° | 50 | 2 |
+| Manifold | median dual | 61,543 | 87° | 130 | 57 |
+| | `hex_cut` | 361,148 | 85° | 215 | 292 |
+| Furnace, coarse defaults | median dual | 46,553 | 85° | 9 | 7 |
+| | `hex_cut` | 200,262 | 90° | 227 | 371 |
 
-### Tangled layer cells
+The medium level of the first four and the furnace has no tangled cell either
+(the Manifold was not run there).
 
-Measured on round bodies given by a formula (spheres and cylinders with round
-ends, turned by 0 to 40 degrees, 8 to 20 cubes across the box, five layers),
-with the test of CORE-09, each face as it is stored:
+**Two to six times the cells on curved walls.** The first build with the
+default tolerance misses an area by 0.28 to 0.30 % where the limit is 0.2 %,
+and because cubes only halve, the next one has about three times the cells
+(T-junction 34,000, then 115,000). Asking for just as much finer as needed does
+not help for the same reason. A wall face that follows the wall better than the
+flat face of one cube would.
 
-| | Shapes | Shapes with tangled cells | Tangled cells in the worst shape |
-|---|---:|---:|---:|
-| As it came from FoehnCraft | 48 | 46 | 32 |
-| Side faces joined only where the feet run straight (1 degree) | 48 | 15 | 9 |
-| And no L-shaped columns on a bent wall | 48 | 1 | 5 |
-| The same on more sizes and angles | 175 | 3 | 5 |
+**Elbow and tee are poorer than the default.** Their stack is 0.05 of the
+largest cube and 0.4 of the smallest; the bad faces are where the edges of the
+branch or the corner stand into the fluid.
 
-The second cause was not seen in the trial: a small column that joins a
-neighbour can make an L-shaped wall face. Such a face is a fan about the mean
-of its points, which lies outside the L; on a bent wall the fan cuts through
-the faces beside it. Small columns now stay alone there unless their cells
-would be poor. It also removes most faces above 70 degrees on these shapes.
-The three shapes left have one top that the cut itself made L-shaped. Cutting
-such tops in two was tried and not kept: it tangled cells on two other shapes.
-FoehnCraft's 30 tests of the cut and the layers pass with both changes.
-
-### Patch rims
-
-A body can name the rims of patches that end inside a flat wall
-(`WallBody::rims`), such as the opening of a duct in an end wall. The tops are
-split along them before the columns grow. A point of the cut that is moved onto
-a rim goes back if a cell there loses its shape, which was the open point of
-the trial. Circles of 32 and 48 sides and squares, straight and turned, on 9,
-14 and 20 cubes: opening and wall have their area to 1e-5 (before: a circle on
-9 cubes was 5 % too large), no bad face, full layers.
-
-Where two patches meet at an edge of the body, every wall face takes the patch
-it lies on and not the one nearest to its top. On a turned box with a name for
-each side, 14 cubes across, every side has its exact area (before: 3 % off).
-
-**Seen on the way, not fixed:** a stack thinner than about half a cube (here
-four layers, together 0.32 or 0.43 of one) cuts off sharp outer edges of a
-body: 2 to 9 % of a side on the turned box with 14 and 16 cubes. The octree has to be fine enough
-at such edges.
-
-### Inner edges of the walls
-
-Two faults found while the crate was put into `kofl mesh`:
-
-- **Rows of small cells.** Along an inner edge a small cut cell joined the next
-  small cell before a whole cube, and the row became one long cell. Other small
-  cells now come last.
-- **Bent faces between two layers.** Where a column goes round an inner edge,
-  the face between two of its layers was one bent face, a fan that cuts through
-  a thin cell beside it. It now stays in pieces where it lies off a plane by
-  more than half the height of the cell above it. The wall keeps one face.
-
-Measured on a room (the fluid inside a box) turned by 0 to 40 degrees, 10 to
-18 cubes across, five layers from 0.01, 0.03 and 0.1 of a cube, 36 cases:
-
-| | Cases with tangled cells | Tangled cells | Faces > 70° | Skewness > 0.9 |
-|---|---:|---:|---:|---:|
-| One bent face | 20 | 742 | 1,289 | 8,595 |
-| In pieces | 11 | 198 | 887 | 12,202 |
-
-Each piece counts as a skewed face of its own, which is where the higher last
-number comes from. On the 175 round shapes the tangled cells stay as they were
-(3 shapes), with skewed faces up from 4,190 to 5,161.
-
-**Open:** 11 cases still have tangled cells; their cause is not known. And where a
-sharp edge that stands into the fluid runs into a wall, columns fail once the
-cubes are about as small as the stack.
+**Variants of the furnace.** Of 16 (cube 0.055 to 0.074, first layer 1 to 4 mm,
+turned by 0 to 45 degrees) 14 have no tangled cell. Cube 0.072, and a first
+layer of 1 mm, leave two each where the tube runs into the side walls.
 
 ## Patents (LIC-16)
 

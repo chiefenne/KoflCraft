@@ -179,7 +179,7 @@ kofl mesh model.stl out-2 --settings out/settings.json
 | `median_dual` (default) | first; it takes every option (shells, zones, all layer options) | high non-orthogonality possible at reentrant edges |
 | `voronoi` | rounder core cells, lower non-orthogonality (Manifold 74.5° against 89.6°) | no layer options, no zones; shells cut the finished cells |
 | `hex_core` | large bulk, cubes in the middle (furnace 26 s instead of 42 s) | 16 % more cells on the furnace (measured 2027-01-01); no `yield_on` |
-| `hex_cut` | large boxes with few sharp edges that stand into the flow, when the build must be fast (furnace 4 s, 16 % fewer cells, 12 faces above 70° instead of 163) | often refused on other parts because a few layer cells at corners are tangled; patches without layers must be flat; no STEP, shells, zones, domains, `yield_on`, opening layers, feature lines, cell merging or Gmsh file |
+| `hex_cut` | large boxes with few sharp edges that stand into the flow, when the build must be fast (furnace 3 s instead of 44 s, 16 % fewer cells, no face above 70° instead of 163) | two to six times the cells of the default on curved walls; poorer cells than the default on an elbow or a tee; patches without layers must be flat; no STEP, shells, zones, domains, `yield_on`, opening layers, feature lines, cell merging or Gmsh file |
 
 ### Wall-layer options ([reference](nonconvex-duct.md#walls-without-layers))
 

@@ -457,8 +457,10 @@ pub fn cut_layered_both(
     let nodes = std::sync::OnceLock::new();
     let mut calm = columns::Calm::new(opt.rounds);
     let mut round = 0;
+    let mut search = Search::default();
     loop {
         round += 1;
+        let state = (th.clone(), depth.clone(), calm.clone());
         let outer = OffsetBody {
             body,
             thickness: &th,
@@ -503,8 +505,15 @@ pub fn cut_layered_both(
             &size,
         ) {
             Ok(g) => g,
-            Err(f) if f.places.is_empty() || round >= opt.rounds => return Err(f.what),
+            Err(f) if f.places.is_empty() || round >= opt.rounds || search.over() => {
+                if let Some(s) = search.best() {
+                    (th, depth, calm) = s;
+                    continue;
+                }
+                return Err(f.what);
+            }
             Err(mut f) => {
+                calm.tangled = false;
                 let mut new = Vec::new();
                 f.places
                     .retain(|&(x, r)| !calm.new_at(round, x, r, &mut new));
@@ -539,19 +548,6 @@ pub fn cut_layered_both(
             }
         };
         let n_background = g.origin.len();
-        // faces of cells that pass through themselves are taken apart
-        let bad = crate::untangle::tangled(&g.mesh, &g.geo);
-        let mut left = Vec::new();
-        if !bad.is_empty() {
-            let (m, rest) = crate::untangle::untangle(&g.mesh, &g.geo, &bad)?;
-            if let Some(m) = m {
-                g.geo = Geometry::compute(&m);
-                g.mesh = m;
-            }
-            left = rest;
-        }
-        if std::env::var("UNT").is_ok() { eprintln!("round {round} tangled {} left {}", bad.len(), left.len()); }
-        let geo = &g.geo;
         // (a little more than the whole input cell: a merged one is longer
         // than the place that fails)
         let around = |i: usize| {
@@ -563,9 +559,33 @@ pub fn cut_layered_both(
                 .collect();
             scale(thickness::longest(&x), 2.4)
         };
-        // (a tangled cell is no reason to give a stack up)
-        let left = if round <= TANGLED { left } else { Vec::new() };
-        let faults = check(&g, geo, n_background, &around, &left);
+        let mut faults = check(&g, &g.geo, n_background, &around);
+        // faces of cells that pass through themselves are taken apart, where
+        // the discretisation takes the pieces
+        let mut left = crate::untangle::tangled(&g.mesh, &g.geo);
+        if !left.is_empty() {
+            let (m, rest) = crate::untangle::untangle(&g.mesh, &g.geo, &left)?;
+            if let Some(m) = m {
+                let old = (std::mem::replace(&mut g.mesh, m), g.geo.clone());
+                g.geo = Geometry::compute(&g.mesh);
+                let now = check(&g, &g.geo, n_background, &around);
+                if now.faces <= faults.faces && now.cells <= faults.cells {
+                    (faults, left) = (now, rest);
+                } else {
+                    (g.mesh, g.geo) = old;
+                }
+            }
+        }
+        let geo = &g.geo;
+        calm.tangled = faults.none();
+        match search.next(state, faults.none(), left.len()) {
+            Next::Take => {}
+            Next::Retry => faults.add(&g, geo, n_background, &around, &left),
+            Next::Back(s) => {
+                (th, depth, calm) = *s;
+                continue;
+            }
+        }
         let Faults {
             faces: bad_faces,
             cells: bad_cells,
@@ -573,7 +593,9 @@ pub fn cut_layered_both(
             mut bare,
             stacks,
         } = faults;
-        if round < opt.rounds && !(cols.is_empty() && bare.is_empty() && stacks.is_empty()) {
+        if (round < opt.rounds || search.best.is_some())
+            && !(cols.is_empty() && bare.is_empty() && stacks.is_empty())
+        {
             let mut new = Vec::new();
             let mut failed: Vec<Failure> = stacks
                 .iter()
@@ -752,6 +774,67 @@ fn open(mesh: &Mesh, n_fluid: usize, names: &[String], solid: &[bool]) -> Result
 /// Rounds in which columns with a tangled cell are built another way.
 const TANGLED: usize = 6;
 
+/// The stacks outside and inside and the places left as they come.
+type State = (thickness::Thickness, thickness::Thickness, columns::Calm);
+
+/// The search for a mesh without tangled cells among those without a fault:
+/// some rounds with other columns, then back to the best one. A tangled cell
+/// is no reason to lose a mesh or a stack.
+#[derive(Default)]
+struct Search {
+    best: Option<(usize, State)>,
+    rounds: usize,
+    done: bool,
+}
+
+/// What follows on a round.
+enum Next {
+    /// The mesh is taken, or its faults are worked on.
+    Take,
+    /// Other columns at the tangled cells.
+    Retry,
+    /// The best mesh so far is built again.
+    Back(Box<State>),
+}
+
+impl Search {
+    fn over(&self) -> bool {
+        !self.done && self.best.is_some() && self.rounds >= TANGLED
+    }
+
+    /// The state to go back to, once.
+    fn best(&mut self) -> Option<State> {
+        if self.done {
+            return None;
+        }
+        let b = self.best.take()?;
+        self.done = true;
+        Some(b.1)
+    }
+
+    /// After a round from `state` that is `clean` but for `tangled` cells.
+    fn next(&mut self, state: State, clean: bool, tangled: usize) -> Next {
+        if self.done || (clean && tangled == 0) || (!clean && self.best.is_none()) {
+            return Next::Take;
+        }
+        let better = clean && self.best.as_ref().is_none_or(|b| tangled < b.0);
+        let over = self.rounds >= TANGLED;
+        self.rounds += 1;
+        if better {
+            self.best = Some((tangled, state));
+        }
+        match (over, clean) {
+            (false, true) => Next::Retry,
+            (false, false) => Next::Take,
+            (true, _) => match self.best() {
+                Some(_) if better => Next::Take,
+                Some(s) => Next::Back(Box::new(s)),
+                None => Next::Take,
+            },
+        }
+    }
+}
+
 /// Background cells of a solid body to keep between the layers of two of its
 /// sides.
 const CORE: f64 = 1.0;
@@ -874,14 +957,45 @@ struct Faults {
     stacks: Vec<u32>,
 }
 
+impl Faults {
+    fn none(&self) -> bool {
+        self.cols.is_empty() && self.bare.is_empty() && self.stacks.is_empty()
+    }
+
+    /// The columns of the cells `more` too.
+    fn add(
+        &mut self,
+        g: &columns::Grown,
+        geo: &Geometry,
+        n_background: usize,
+        around: &dyn Fn(usize) -> [f64; 3],
+        more: &[usize],
+    ) {
+        for &c in more {
+            if c >= g.inner_start {
+                let count = (g.mesh.n_cells - g.inner_start) / g.inner_feet.len().max(1);
+                self.stacks
+                    .push(((c - g.inner_start) / count.max(1)) as u32);
+            } else if c < n_background {
+                self.bare.push((geo.cell_centroid[c], around(c)));
+            } else if g.column[c] != u32::MAX {
+                self.cols.push(g.column[c]);
+            }
+        }
+        for v in [&mut self.cols, &mut self.stacks] {
+            v.sort_unstable();
+            v.dedup();
+        }
+    }
+}
+
 /// What the discretisation would refuse. `around` gives the extent of the
-/// place at a background cell. The cells `tangled` get other columns too.
+/// place at a background cell.
 fn check(
     g: &columns::Grown,
     geo: &Geometry,
     n_background: usize,
     around: &dyn Fn(usize) -> [f64; 3],
-    tangled: &[usize],
 ) -> Faults {
     let m = &g.mesh;
     let ni = m.n_interior_faces();
@@ -982,7 +1096,7 @@ fn check(
     }));
     cells.sort_unstable();
     cells.dedup();
-    for &c in cells.iter().chain(tangled) {
+    for &c in &cells {
         if let Some(k) = stack(c) {
             stacks.push(k);
         } else if c < n_background {

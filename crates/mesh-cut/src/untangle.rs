@@ -197,7 +197,11 @@ fn pieces(
         let sides = [sub(p[j], p[i]), sub(p[l], p[j]), sub(p[i], p[l])].map(norm);
         let ahead = dot(s, n) / size;
         // (turned over or without area: only if nothing else is left)
-        let wrong = if ahead <= 1e-9 { 1e3 - 1e3 * ahead } else { 0.0 };
+        let wrong = if ahead <= 1e-9 {
+            1e3 - 1e3 * ahead
+        } else {
+            0.0
+        };
         wrong
             + match aim {
                 Aim::Short => sides.iter().sum::<f64>() / size.sqrt(),
@@ -252,9 +256,8 @@ fn pieces(
     cuts.sort_by(|a, b| length(b).total_cmp(&length(a)).then(a.cmp(b)));
     for (a, b) in cuts {
         let find = |u: usize, v: usize| {
-            (parts.iter()).position(|r| {
-                (0..r.len()).any(|i| r[i] == u && r[(i + 1) % r.len()] == v)
-            })
+            (parts.iter())
+                .position(|r| (0..r.len()).any(|i| r[i] == u && r[(i + 1) % r.len()] == v))
         };
         let (Some(i), Some(j)) = (find(a, b), find(b, a)) else {
             continue;
@@ -267,7 +270,10 @@ fn pieces(
         let mut joined = from(&parts[i], b);
         let other = from(&parts[j], a);
         joined.extend_from_slice(&other[1..other.len() - 1]);
-        if convex(&joined.iter().map(|&i| p[i]).collect::<Vec<_>>(), FLAT * height) {
+        if convex(
+            &joined.iter().map(|&i| p[i]).collect::<Vec<_>>(),
+            FLAT * height,
+        ) {
             parts[i.min(j)] = joined;
             parts.remove(i.max(j));
         }
@@ -383,7 +389,10 @@ pub(crate) fn untangle(
             || v.iter().all(|r| {
                 let p: Vec<P3> = r.iter().map(|&i| m.points[i as usize]).collect();
                 let s = area(&p);
-                let d = sub(middle(p.iter().copied()), geo.cell_centroid[m.owner[f] as usize]);
+                let d = sub(
+                    middle(p.iter().copied()),
+                    geo.cell_centroid[m.owner[f] as usize],
+                );
                 dot(d, s) > AHEAD * norm(d) * norm(s)
             })
     };
