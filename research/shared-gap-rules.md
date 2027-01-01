@@ -51,10 +51,21 @@ against the background. Tangled is the test of CORE-09.
   the corner and keep their height.
 - Tangled cells also appear where nothing limits the stack (tubes 0.3
   apart: 5 and 40). They have another cause, in the columns.
-- On finer background cells (0.033) the tubes gave mixed counts: tubes 0.1
-  apart had no tangled cells with FoehnCraft's rules and 162 with
-  KoflCraft's (two turns), tubes 0.2 apart 82 and none. These counts follow
-  the background cells more than the rule.
+- On finer background cells (0.033, four turns each) the grooves gain as
+  much, and the tubes come out about even:
+
+| Shape | Wall with layers: FoehnCraft's, shared | Skewness above 0.9 | Tangled cells |
+|---|---|---|---|
+| Groove 40 degrees | 93.0 %, 97.4 % | 1,299, 1,497 | 233, 102 |
+| Groove 50 degrees | 93.2 %, 100 % | 1,208, 380 | 243, 0 |
+| Groove 60 degrees | 92.9 %, 100 % | 1,317, 108 | 234, 0 |
+| Tubes 0.1 apart | 100 %, 100 % | 516, 488 | 298, 425 |
+| Tubes 0.15 apart | 100 %, 100 % | 978, 1,039 | 580, 655 |
+| Tubes 0.2 apart | 100 %, 100 % | 371, 263 | 232, 150 |
+
+- Layers inside a body kept as a solid keep the slope of 0.5. At 0.3 a
+  stack that fails at a corner of a turned box took the layers from half of
+  the inside (test `solid_bodies_share_the_wall_faces`).
 
 ## KoflCraft
 
