@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  New here? Take the <b><a href="docs/quickstart.md">quick start</a></b>: a mesh for a pipe junction in about 25 seconds.
+  New here? Take the <b><a href="https://github.com/chiefenne/Foehncraft/blob/main/docs/quickstart.md">FoehnCraft quick start</a></b>, from an STL file to a mesh and a picture of the flow in about half an hour. Then the <b><a href="docs/quickstart.md">KoflCraft quick start</a></b> shows how to understand and change that mesh.
 </p>
 
 <table>
@@ -533,7 +533,7 @@ Claude Code adds the server for the current folder only.
 
 | Kind | Where |
 |---|---|
-| **Quick start**: from an STL to a mesh, a flow and a picture, by hand and with an AI assistant | [docs/quickstart.md](docs/quickstart.md) |
+| **Quick start**: cell sizes, layers and mesh checks, with the pipe junction of the FoehnCraft quick start | [docs/quickstart.md](docs/quickstart.md) |
 | Install on macOS, Linux and Windows | [docs/install.md](docs/install.md) |
 | Requirements, decisions and status | [docs/requirements.md](docs/requirements.md) |
 | **Which meshing tool for what, how to call it, what combines** | [docs/meshing-guide.md](docs/meshing-guide.md) |

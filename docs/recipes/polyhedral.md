@@ -586,8 +586,8 @@ kofl mesh part.stl mesh_fine --settings mesh_fine.json
 ```
 
 `--level medium` and `--level fine` instead refine everything that the
-settings leave open. The [quick start](../quickstart.md) does this for a pipe
-junction and solves both meshes ([gallery 290](../gallery/polyhedral.md#quickstart-t-junction)).
+settings leave open. The [quick start](../quickstart.md) explains this for a pipe
+junction, and FoehnCraft solves both meshes ([gallery 290](../gallery/polyhedral.md#quickstart-t-junction)).
 
 <a id="opening-layers"></a>
 ## 362. Set the layers at each inlet and outlet
