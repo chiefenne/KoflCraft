@@ -378,7 +378,7 @@ from any folder, install it into `~/.cargo/bin`, which rustup puts on your
 
 ```
 cargo install --locked --path crates/mesh-cli
-kofl commands
+kofl --version
 ```
 
 To update, pull and build again:

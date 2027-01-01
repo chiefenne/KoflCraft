@@ -142,6 +142,7 @@ The verification grade of every feature (AG-17), how it was checked and what is 
 - `an_output_folder_that_exists_is_refused_before_the_work` in [crates/mesh-cli/tests/output.rs](../crates/mesh-cli/tests/output.rs)
 - `overwrite_replaces_a_mesh_once_the_new_one_is_done` in [crates/mesh-cli/tests/output.rs](../crates/mesh-cli/tests/output.rs)
 - `the_terminal_gets_text_and_a_pipe_gets_json` in [crates/mesh-cli/tests/output.rs](../crates/mesh-cli/tests/output.rs)
+- `version_help_and_mistyped_lines_answer_shortly` in [crates/mesh-cli/tests/output.rs](../crates/mesh-cli/tests/output.rs)
 - `kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it` in [crates/mesh-cli/tests/workflow.rs](../crates/mesh-cli/tests/workflow.rs)
 - `kofl_mesh_sizes_a_closed_cavity_from_the_domain` in [crates/mesh-cli/tests/workflow.rs](../crates/mesh-cli/tests/workflow.rs)
 - `written_settings_resolve_to_the_same_partition` in [crates/mesh-engine/tests/settings.rs](../crates/mesh-engine/tests/settings.rs)

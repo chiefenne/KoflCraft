@@ -7,8 +7,9 @@
 //! as before, and on failure an error object on standard error. `kofl call`
 //! prints the whole result envelope (`koflcraft.tool-result`). In a
 //! terminal both are short text instead ([`text`]); `--json` and `--text`
-//! choose, wherever the output goes.
+//! choose, wherever the output goes. The help pages are in [`help`].
 
+mod help;
 mod text;
 
 use std::ffi::OsString;
@@ -19,143 +20,6 @@ use std::sync::OnceLock;
 
 use mesh_tools::{Context, Diagnostic, Envelope, Journal, call_journaled};
 use serde_json::{Value, json};
-
-const USAGE: &str = "Usage: kofl [--journal FILE] [--check] COMMAND [--json|--text]
-  kofl commands [--markdown]
-  kofl call TOOL_ID [--input FILE|-]
-  kofl run --script JOURNAL [--keep-going]
-  kofl mcp --read-root DIR --write-root DIR [--journal FILE]
-  kofl diag codes
-  kofl info
-  kofl mesh GEOMETRY.stl|.step|.flow.toml|TOPOLOGY.json|PART.section.json|PLAN/blocks.json NEW_OUTPUT_DIR
-            [--settings FILE] [--patches FILE] [--dimension 2d|3d] [--cells triangles|quads]
-            [--level coarse|medium|fine] [--mesher polyhedral|auto|block]
-            [--min-size X] [--max-size X] [--units mm|cm|m|in] [--handoff vtu|vtkhdf] [--paraview] [--gmsh]
-            [--resolution coarse|normal|fine] [--space NAME] [--plan] [--confirm]
-            [--overwrite]
-  kofl section propose PART.step|.stl NEW_FILE.section.json [--units mm|cm|m|in]
-  kofl section set FILE.section.json NEW_FILE.section.json [--rename OLD=NEW]... [--role NAME=ROLE]...
-            [--moving NAME]... [--fixed NAME]... [--join NEW=A,B,...]... [--split NAME]... [--pick NAME=X,Y]...
-  kofl section set-blocks PLAN/blocks.json NEW_PLAN_DIR [--cells NUMBER=ALONGxACROSS]... [--move NUMBER=X,Y]...
-            [--split NUMBER=across|along[:SHARE]]... [--split-row NUMBER=across|along[:SHARE]]...
-            [--delete NUMBER]... [--settings FILE]
-  kofl heal SURFACE.stl|.vtkhdf [NEW_FILE.vtkhdf|.stl [--all]] [--patches FILE]
-            [--weld-tol X] [--cell-size X]
-  kofl inspect CONFIG.json
-  kofl generate CONFIG.json ARTIFACT.json
-  kofl check ARTIFACT.json
-  kofl report ARTIFACT.json
-  kofl export ARTIFACT.json vtu|gmsh|gmsh-2.2|foehncraft|foehncraft-vtkhdf OUTPUT
-  kofl export ARTIFACT.json openfoam NEW_OUTPUT_DIR
-  kofl motion build CONFIG.json NEW_OUTPUT_DIR [--work NEW_WORK_DIR]
-  kofl motion check BUNDLE_DIR
-  kofl motion transfer OLD_MESH NEW_MESH NEW_OUTPUT_DIR [--back] [--thickness M] [--closure LIMIT]
-  kofl flow find PART.step [--part NAME]... [--edge N|--face N] [--near X,Y,Z]
-            [--gaps ask|close|keep] [--gap-limit X]
-  kofl flow propose PART.step [NEW_FILE.flow.toml] [--part NAME]... [--resolution coarse|normal|fine]
-            [--gaps ask|close|keep] [--gap-limit X] [--solids]
-  kofl flow check PART.flow.toml
-  kofl porous new tpms|honeycomb OUTPUT.toml
-  kofl porous inspect STRUCTURE.toml
-  kofl porous cell STRUCTURE.toml OUTPUT.stl [--zone NAME] [--cells N|NX,NY,NZ]
-            [--resolution N] [--length X] [--report REPORT.toml]
-  kofl porous house STRUCTURE.toml HOUSING.stl|HOUSING.step OUTPUT.toml
-            [--units mm|cm|m|in] [--kind solid|flow] [--wall X]
-  kofl porous grade STRUCTURE.toml OUTPUT.toml [--zone NAME] [--around N]
-            [--wall AXIS=A..B:F..G[:smooth]]... [--wall-formula TEXT]
-            [--cell AXIS=A..B:F..G[:smooth]]... [--cell-formula TEXT]
-            [--blend TYPE:AXIS=A..B]
-  kofl porous body STRUCTURE.toml OUTPUT.stl [--zone NAME] [--resolution N]
-            [--report REPORT.toml]
-
-`kofl mesh` builds every mesh from a geometry and a settings file
-(`koflcraft.mesh-settings`, every key optional; see docs/mesh.md) and
-writes the solver mesh, report.json, mesh-evidence.json and the
-settings it used (every choice filled in) as settings.json; --paraview
-and --gmsh add the viewer files. `--resolution` says how finely the
-faces of a STEP file are cut into the start mesh the mesher reads the
-curvature from (own values: `resolution` in the settings file).
-`kofl flow propose` writes the flow space of the parts in a STEP file
-(by default all it shows, taken together) as a file to read and correct:
-the openings, the gaps between the parts to close or to keep, and the
-solid parts. `--space` names the one space to mesh where it holds
-several, as the air side and the water side of a heat exchanger.
-`--mesher auto` puts hexahedra where a
-sweep fits and polyhedra in the rest (polyhedral everywhere, with the
-reason, when that fails); it writes its plan (plan.svg, plan.json and
-mesher.regions in settings.json) beside the mesh, and `--plan` writes
-only the plan. A block topology (`block.template` writes one) as the
-geometry is meshed by the block mesher (mesher.block: the grid
-algorithm, the variational smoother by default); its cell counts and
-patches are set in the topology with the `block.*` tools.
-`kofl mesh PART.stl PLAN_DIR --mesher block --plan` proposes the blocks
-of a part (automatic rough blocking): it writes blocks.json (the
-proposal), blocks.svg (the block edges on the part, a line per region)
-and proposal.json, and no mesh. Look at the picture; then
-`kofl mesh PLAN_DIR/blocks.json MESH_DIR --confirm` confirms the
-proposal and grids it. Without --confirm a proposal is refused.
-A 2D part is meshed in 2D: a STEP file or a bare STL that is one section
-of a constant thickness, thinner than its section is wide, gets
-triangles with quad layers at its walls, pushed through the thickness
-(one layer of cells with a symmetry plane on either side unless
-mesh2d.extrude says otherwise). The answer says so; `--dimension 3d`
-meshes the part in 3D, `--dimension 2d` the section of a thicker part.
-`--cells quads` makes quads only in a 2D part: quad layers at the walls
-and blocks along the centre lines of the rest, hexahedra over the
-thickness. A place where a block fails gets free quads between the
-blocks that stay; the report lists these places with the reason and
-mesh.svg shows them in orange (the key mesh2d.quads set to free in the
-settings asks for free quads everywhere).
-`kofl mesh PART PLAN_DIR --cells quads --plan` shows these blocks before
-a mesh is made: it writes blocks.svg (the picture to open: the edges of
-the blocks, their cells, the places with free quads), blocks.json,
-section.json and settings.json, and no mesh. Then
-`kofl mesh PART MESH_DIR --settings PLAN_DIR/settings.json` meshes
-exactly the blocks shown. The picture shows two layouts, blocks from the
-centre lines (used unless you pick) and from the cross field, and the
-answer gives the numbers of both and names the better one; the key
-mesh2d.layout in settings.json (centre_lines or cross_field) picks.
-The names of the boundaries are proposed (inlet, outlet, walls, vane_1
-...); `kofl section propose` writes them as a section file with a
-picture to look at first, `kofl section set` renames them, sets roles
-(wall, inlet, outlet, symmetry), marks moving bodies, joins, splits and
-picks edges, and `kofl mesh FILE.section.json OUT` meshes the result.
-`kofl heal SURFACE` lists what is wrong with a surface: holes, crossing
-or duplicate triangles, wrong winding, loose pieces. With a new file it
-does the safe repairs there (near points joined, duplicates out, wound
-outward), with `--all` every default repair (fins and small loose pieces
-removed, holes filled, crossings cut). `kofl mesh` does the safe repairs
-itself when a surface needs them, and says so.
-`inspect`, `generate`, `check`, `report` and `export` are the M1 box
-reference of the acceptance run.
-A bundle hands its mesh to FoehnCraft as the blocked binary
-foehncraft.vtkhdf; `--handoff vtu` writes foehncraft.vtu instead.
-`--check` prints the estimate of a build command (`mesh.estimate`:
-cells, memory, output, files) instead of running it.
-`kofl motion build` writes a motion bundle (the meshes of one cycle
-of a moving piston or valve, with node weights and hand-over files;
-docs/motion-bundle.md) and `kofl motion check` replays one from its
-files (`motion.build`, `motion.check`). With case stl the
-build plans the meshes itself: it moves the STL with the bodies,
-meshes it with `kofl mesh` where the plan needs a mesh and keeps the
-moved STLs, their meshes and plan.json in NEW_OUTPUT_DIR-plan
-(`--work` names another directory). `kofl motion transfer` writes
-the hand-over between two meshes of the same domain (overlap volume
-and centroid of every pair of cells, `motion.transfer`); `--back` adds
-the way back, `--thickness` extrudes 2D SU2 meshes, `--closure` sets the
-limit of the closure measures.
-`kofl porous grade` makes walls and cells change across the part:
-`--wall z=0..30:2..1` lets the wall go from twice to once its thickness
-between z = 0 and z = 30 (axes x, y, z and r), `--cell` the same for the
-cells along that axis; `porous.grade` takes every other curve.
-Boundary patches are defined with the `patch.*` tools through
-`kofl call` (see docs/m2-stl.md); `--patches` meshes with their map.
-In a terminal a command prints a short text; the numbers are in the files
-it writes. `--json` prints the whole result as JSON, which a pipe or a
-file gets anyway; `--text` gives them the text too.
-`--journal FILE` (or `KOFL_JOURNAL`) appends every tool call to a
-journal that `kofl run --script` replays. `mesh-cli` accepts the same
-commands.";
 
 /// What a command line asks for.
 enum Request {
@@ -203,16 +67,32 @@ pub fn main(program: &str) -> ExitCode {
         check = true;
         args.remove(0);
     }
+    match args.first().and_then(|a| a.to_str()) {
+        Some("--version" | "-V" | "version") if args.len() == 1 => {
+            println!("{program} {}", env!("CARGO_PKG_VERSION"));
+            return ExitCode::SUCCESS;
+        }
+        _ => {}
+    }
+    if let Some(page) = help::asked(&args) {
+        return match page {
+            Ok(page) => {
+                print!("{}", page.replace("kofl ", &format!("{program} ")));
+                ExitCode::SUCCESS
+            }
+            Err(d) => fail(&d),
+        };
+    }
+    if args.is_empty() && as_text(io::stderr().is_terminal()) {
+        eprint!("{}", help::OVERVIEW);
+        return ExitCode::FAILURE;
+    }
     if args.first().is_some_and(|a| a == "mcp") {
         let mut rest = args.split_off(1);
         if let Some(j) = journal_flag {
             rest.extend([OsString::from("--journal"), j.into_os_string()]);
         }
         return mesh_mcp::main(rest);
-    }
-    if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
-        println!("{}", USAGE.replace("kofl ", &format!("{program} ")));
-        return ExitCode::SUCCESS;
     }
     mesh_tools::show_progress_on_stderr();
     let ctx = Context::cli();
@@ -233,6 +113,8 @@ pub fn main(program: &str) -> ExitCode {
         (_, r) => r,
     });
     match request {
+        // the parser says only that it does not fit, the help page why
+        Err(d) if d.name == "usage" => fail(&help::wrong(&args)),
         Err(d) => fail(&d),
         Ok(Request::Text(text)) => {
             print!("{text}");
@@ -302,7 +184,10 @@ fn fail(d: &Diagnostic) -> ExitCode {
 }
 
 fn usage() -> Diagnostic {
-    Diagnostic::new("usage", USAGE)
+    Diagnostic::new(
+        "usage",
+        "the command line is not one of the documented forms",
+    )
 }
 
 fn text(arg: &OsString) -> Result<&str, Diagnostic> {

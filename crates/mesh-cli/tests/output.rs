@@ -163,3 +163,43 @@ fn the_terminal_gets_text_and_a_pipe_gets_json() {
         assert!(v["result"]["version"].is_string());
     }
 }
+
+/// Keep rule: `--version` names the program and its version, every way to
+/// ask for help exits with success, and a mistyped line is answered with
+/// what is wrong in it. Before, `--version` was an error and any mistake
+/// printed the whole usage text of 130 lines.
+#[test]
+fn version_help_and_mistyped_lines_answer_shortly() {
+    let dir = fresh("help");
+    let said = |args: &[&str]| {
+        let out = kofl(&dir, args);
+        assert!(out.status.success(), "{args:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let version = format!("kofl {}\n", env!("CARGO_PKG_VERSION"));
+    for ask in ["--version", "-V", "version"] {
+        assert_eq!(said(&[ask]), version);
+    }
+    let overview = said(&["--help"]);
+    assert!(overview.contains("Usage: kofl COMMAND"));
+    assert_eq!(said(&["-h"]), overview);
+    assert_eq!(said(&["help"]), overview);
+    let mesh = said(&["mesh", "--help"]);
+    assert!(mesh.contains("--level coarse|medium|fine"));
+    assert_eq!(said(&["help", "mesh"]), mesh);
+    assert_eq!(said(&["mesh", "a.stl", "b", "-h"]), mesh);
+    assert!(said(&["mcp", "--help"]).contains("--read-root"));
+
+    let wrong = |args: &[&str]| error(&kofl(&dir, args));
+    let e = wrong(&["mehs", "a.stl", "b"]);
+    assert_eq!(e["message"], "there is no command `mehs`");
+    assert_eq!(e["code"], "usage");
+    let e = wrong(&["mesh", "a.stl", "b", "--levle", "fine"]);
+    assert_eq!(e["message"], "`kofl mesh` has no option --levle");
+    assert_eq!(e["fix"], "Run `kofl mesh --help`.");
+    let e = wrong(&["flow", "check"]);
+    let message = e["message"].as_str().unwrap();
+    assert!(message.contains("kofl flow check FILE.flow.toml"));
+    assert!(!message.contains("propose"), "{message}");
+    assert!(!kofl(&dir, &[]).status.success());
+}
