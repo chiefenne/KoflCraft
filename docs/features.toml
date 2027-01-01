@@ -211,6 +211,21 @@ commands = []
 gaps = "The median dual core can still fail a few cells where a tube meets a wall (six at 0.12 m on the gallery furnace); six layer prisms per wall triangle make layer-heavy meshes; openings that are neither caps nor flush (partly flush rims) are treated as caps"
 
 [[feature]]
+id = "first-layer-height"
+title = "The first layers keep their height where a stack is squeezed (`layers.keep_first`, BL-05)"
+requirements = ["BL-05"]
+grade = "partial"
+how = "The heights of a squeezed stack come from the shared crate `mesh-layers`: with `layers.keep_first` m the first m layers keep their height and the outer ones move towards the height of layer m, all by the same part, until the stack fits; below a stack of equal outer layers all shrink together. Off by default (every layer by the same share). Both the squeeze's collision rounds and the rows of the mesh use the rule. Square tee with six layers and one kept: the first cell is whole at 258 of 289 squeezed wall points (least share 0.51 instead of 0.24), 20 faces above 70 degrees between layer cells instead of 14; furnace with eight thick layers: 726 of 1,039 points, 55 faces instead of 115. Note: research/first-layer-height.md."
+tests = [
+  "crates/mesh-layers/src/lib.rs::kept_layers_stay_and_the_top_is_at_the_share",
+  "crates/mesh-layers/src/lib.rs::below_equal_heights_all_layers_shrink_together",
+  "crates/mesh-layers/src/lib.rs::distances_are_monotone_in_share_and_level",
+  "crates/mesh-engine/tests/layer_growth.rs::the_first_layer_keeps_its_height_where_the_stack_is_squeezed",
+]
+commands = []
+gaps = "Off by default; more tilted faces between layer cells on most cases; where the stack is lower than one of equal layers the first cell still gets thinner; opening layers and the 2D mesher keep the even squeeze; FoehnCraft does not use the crate yet."
+
+[[feature]]
 id = "smooth-layer-directions"
 title = "Wall layers turn towards concave corners by a smooth field (BL-12)"
 requirements = ["BL-12"]

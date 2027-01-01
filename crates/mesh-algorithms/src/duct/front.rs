@@ -158,6 +158,7 @@ pub(super) fn advance(
     passive: &[usize],
     giving: Rims,
     smooth: bool,
+    keep_first: usize,
 ) -> Result<Front, String> {
     let original = surface.vertices();
     if !twins.is_empty() && twins.len() != original.len() {
@@ -498,8 +499,10 @@ pub(super) fn advance(
         steps,
         limit,
         giving,
+        keep_first,
     )?;
     unify_min(&mut scale);
+    let stack = mesh_layers::Stack::new(steps, keep_first);
     if giving == Rims::CapsAndPlanes {
         for v in planes.points() {
             points[v] = original[v] + direction[v] * total;
@@ -511,11 +514,9 @@ pub(super) fn advance(
             points[v] = original[v] + direction[v] * (total * scale[v].clamp(0.0, 1.0));
         }
     }
-    let mut distance = 0.0;
-    for (level, &step) in steps.iter().enumerate() {
-        distance += step;
+    for level in 0..steps.len() {
         let displaced: Vec<_> = (0..original.len())
-            .map(|i| original[i] + direction[i] * (distance * scale[i]))
+            .map(|i| original[i] + direction[i] * stack.distance(level + 1, scale[i]))
             .collect();
         if crate::trace_enabled()
             && let Some(&(i, j)) =
@@ -583,8 +584,24 @@ pub(super) fn advance(
             scale[v] = rim.iter().map(|&u| scale[u]).fold(1.0, f64::min);
         }
     }
+    // the share of its height the first cell keeps at a wall vertex
+    let first_share = |v: usize| {
+        if steps.is_empty() {
+            1.0
+        } else {
+            stack.height(1, scale[v]) / steps[0]
+        }
+    };
     let growth = LayerGrowth {
         smooth,
+        kept_first: stack.kept(),
+        first_thinner: (0..original.len())
+            .filter(|&v| on_wall[v] && first_share(v) < 1.0 - 1e-12)
+            .count(),
+        least_first_share: (0..original.len())
+            .filter(|&v| on_wall[v])
+            .map(first_share)
+            .fold(1.0, f64::min),
         ..growth_of(surface, patches, &on_wall, &scale, slid)
     };
     let free = |v: usize| on_wall[v] && !port_vertex[v] && !slip_rim[v];
@@ -704,6 +721,9 @@ fn growth_of(
     let shares = || (0..points.len()).filter(|&v| on_wall[v]).map(|v| scale[v]);
     LayerGrowth {
         smooth: false,
+        kept_first: 0,
+        first_thinner: 0,
+        least_first_share: 1.0,
         vertices: shares().count(),
         squeezed: shares().filter(|&s| s < 1.0).count(),
         sliding,
@@ -1398,6 +1418,7 @@ fn squeeze(
     steps: &[f64],
     start: Option<&[f64]>,
     giving: Rims,
+    keep_first: usize,
 ) -> Result<Vec<f64>, String> {
     use crate::sizing::surface::SurfaceGeometry;
     use crate::sizing::thickness::OrientedSet;
@@ -1407,6 +1428,7 @@ fn squeeze(
     if steps.is_empty() {
         return Ok(scale);
     }
+    let stack = mesh_layers::Stack::new(steps, keep_first);
     let fixed_rims = giving == Rims::Fixed;
     let planes_give = giving == Rims::CapsAndPlanes;
     let free = |v: usize| on_wall[v] && !port_vertex[v] && (planes_give || !slip_rim[v]);
@@ -1573,14 +1595,13 @@ fn squeeze(
     loop {
         // every front must be embedded; fix the outermost first
         let mut hit = Vec::new();
-        let mut distance = total;
         if planes_give {
             planes.follow(on_wall, &scale, direction);
         }
         let mut folds = Vec::new();
         for level in (0..steps.len()).rev() {
             let displaced: Vec<_> = (0..original.len())
-                .map(|i| original[i] + direction[i] * (distance * scale[i]))
+                .map(|i| original[i] + direction[i] * stack.distance(level + 1, scale[i]))
                 .collect();
             hit = super::intersection::collisions(&displaced, contact, extent, usize::MAX);
             if planes_give {
@@ -1591,7 +1612,6 @@ fn squeeze(
             if !hit.is_empty() || !folds.is_empty() {
                 break;
             }
-            distance -= steps[level];
         }
         if hit.is_empty() && folds.is_empty() {
             break;

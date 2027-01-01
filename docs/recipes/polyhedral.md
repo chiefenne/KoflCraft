@@ -634,6 +634,10 @@ python3 -c "import json; print(json.dumps(json.load(open('mesh/report.json'))['l
 - `non_orthogonality.beside.above_70`: faces between neighbouring layer
   cells that a solver may complain about.
 
+- `first_thinner` of `squeezed`: where the stack is squeezed the first cell
+  is thinner too. To keep the first cell at its height there, set
+  `{"layers": {"keep_first": 1}}`; the outer layers take the loss.
+
 To compare with layers along the wall normals only, set
 `{"advanced": {"plain_layer_growth": true}}`. Gallery
 [352](../gallery/polyhedral.md#layer-corners).

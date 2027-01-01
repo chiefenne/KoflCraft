@@ -1,0 +1,8 @@
+[package]
+name = "mesh-layers"
+description = "Rules of wall layers: the heights of a stack and how they give way where the stack does not fit (shared by FoehnCraft and KoflCraft)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

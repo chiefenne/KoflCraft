@@ -89,6 +89,9 @@ pub struct Scaffold {
     /// Grow the wall layers along the plain mitres and wall normals, with
     /// no smooth field beside concave edges (BL-12).
     pub plain_growth: bool,
+    /// The first layers that keep their height where a stack is squeezed
+    /// ([`mesh_layers::Stack`]; 0: every layer takes its share).
+    pub keep_first_layers: usize,
     /// Moves of the wall corners of the cells onto the exact geometry
     /// (empty: none). The corners of every layer row over a surface edge
     /// or triangle move by the same vector, so the layers keep their
@@ -2137,6 +2140,7 @@ fn prepare_with(
         &scaffold.passive_sides,
         giving,
         !scaffold.plain_growth,
+        scaffold.keep_first_layers,
     )?;
     if !steps.is_empty() {
         let mut neighbours = vec![Vec::new(); scaffold.points.len()];
@@ -2217,6 +2221,7 @@ fn prepare_with(
                 &scaffold.passive_sides,
                 giving,
                 !scaffold.plain_growth,
+                scaffold.keep_first_layers,
             )?;
         }
     }
@@ -2999,6 +3004,7 @@ mod tests {
             &[],
             front::Rims::Caps,
             true,
+            0,
         )
         .unwrap();
         // the rim: the top corners 4..8; free walls: the bottom and the centres
@@ -3102,6 +3108,7 @@ mod tests {
                 &[],
                 giving,
                 true,
+                0,
             )
             .unwrap();
             front.points[front.inner[inside]] - points[inside]
@@ -3263,6 +3270,7 @@ mod tests {
             &[],
             front::Rims::Caps,
             true,
+            0,
         )
         .unwrap();
         let moved = |v: usize| front.points[front.inner[v]] - points[v];
@@ -3310,6 +3318,7 @@ mod tests {
             &[],
             front::Rims::Fixed,
             true,
+            0,
         )
         .unwrap();
         assert_eq!(fixed.scale[side[1][0][pieces - 1]], 1.0);

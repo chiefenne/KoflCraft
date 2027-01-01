@@ -24,6 +24,13 @@ pub struct LayerGrowth {
     /// With the smooth field of this module, or along the wall normals
     /// and mitres only ([`Scaffold::plain_growth`]).
     pub smooth: bool,
+    /// The first layers that keep their height where the stack is
+    /// squeezed ([`mesh_layers::Stack`]; 0: every layer takes its share),
+    /// the wall vertices whose first layer is thinner than asked all the
+    /// same, and the least share of the first height.
+    pub kept_first: usize,
+    pub first_thinner: usize,
+    pub least_first_share: f64,
     /// Wall vertices, and those with less than the full height.
     pub vertices: usize,
     pub squeezed: usize,

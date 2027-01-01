@@ -14,10 +14,18 @@ const PATCHES: &[u8] = include_bytes!("../../../test-fixtures/tee/tee.patches.js
 /// The square tee with a layer stack about as high as its wall edges are
 /// long: the settings that came back and the report.
 fn mesh(advanced: Value, name: &str) -> (MeshSettings, Value) {
+    mesh_with(
+        json!({"count": 6, "first_height": 0.01, "growth": 1.3}),
+        advanced,
+        name,
+    )
+}
+
+fn mesh_with(layers: Value, advanced: Value, name: &str) -> (MeshSettings, Value) {
     let patches: PatchMap = serde_json::from_slice(PATCHES).unwrap();
     let settings: MeshSettings = serde_json::from_value(json!({
         "size": {"min": 0.06, "max": 0.15},
-        "layers": {"count": 6, "first_height": 0.01, "growth": 1.3},
+        "layers": layers,
         "advanced": advanced,
     }))
     .unwrap();
@@ -66,4 +74,60 @@ fn layers_keep_their_height_beside_concave_edges() {
     );
     let poor = |v: &Value| number(&v["non_orthogonality"]["beside"]["above_70"]);
     assert!(2.0 * poor(s) < poor(p), "{s} {p}");
+}
+
+/// Keep rule (BL-05). Invariant: with `layers.keep_first` 1 the first cell
+/// at the wall keeps its height at most of the wall points where the stack
+/// is squeezed (on the square tee at nine of ten), the stack is as high as
+/// without it, and the setting comes back. Without the setting the first
+/// cell is thinner wherever the stack is. Breaks when the rows are placed
+/// by the even share again or the squeeze no longer sees the kept rows;
+/// the mesh stays valid then, so no validity test sees it. A count of kept
+/// layers that leaves none outside is refused. About 20 seconds.
+#[test]
+fn the_first_layer_keeps_its_height_where_the_stack_is_squeezed() {
+    let layers = |keep: Option<usize>| {
+        let mut l = json!({"count": 6, "first_height": 0.01, "growth": 1.3});
+        if let Some(k) = keep {
+            l["keep_first"] = json!(k);
+        }
+        l
+    };
+    let (even_settings, even) = mesh_with(layers(None), json!({}), "even");
+    let (kept_settings, kept) = mesh_with(layers(Some(1)), json!({}), "kept");
+    assert_eq!(even_settings.layers.keep_first, None);
+    assert_eq!(kept_settings.layers.keep_first, Some(1));
+    let (e, k) = (&even["layer_growth"], &kept["layer_growth"]);
+    let number = |v: &Value| v.as_f64().unwrap();
+    assert_eq!(e["kept_first"], 0, "{e}");
+    assert_eq!(k["kept_first"], 1, "{k}");
+    assert_eq!(e["first_thinner"], e["squeezed"], "{e}");
+    assert!(number(&e["squeezed"]) > 100.0, "{e}");
+    assert!(
+        5.0 * number(&k["first_thinner"]) < number(&k["squeezed"]),
+        "{k}"
+    );
+    assert!(
+        number(&k["least_first_share"]) > number(&e["least_first_share"]),
+        "{e} {k}"
+    );
+    assert!(
+        (number(&k["mean_share"]) - number(&e["mean_share"])).abs() < 0.01,
+        "{e} {k}"
+    );
+
+    let patches: PatchMap = serde_json::from_slice(PATCHES).unwrap();
+    let all: MeshSettings = serde_json::from_value(json!({
+        "size": {"min": 0.06, "max": 0.15},
+        "layers": layers(Some(6)),
+    }))
+    .unwrap();
+    let refused = match settings::resolve(STL, &patches, &all) {
+        Ok(_) => panic!("six kept layers of six must be refused"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        refused.contains("layers.keep_first (6) must be below layers.count (6)"),
+        "{refused}"
+    );
 }

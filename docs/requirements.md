@@ -122,7 +122,7 @@ The grade of every feature, how it was checked and its gaps are in the generated
 | BL-02 | L | Join the last prism face layer to a conformal general-polyhedral core. | After planar-wall demonstration |
 | BL-03 | L | Support curved walls and independently configured boundary patches. | Later |
 | BL-04 | L | Detect layer self-intersections, pinch-off, opposite-wall collisions, and inverted cells. | Before complex geometry support |
-| BL-05 | L | Provide strict vs adaptive behavior, local thickness reduction/termination, and achieved-coverage reporting. | Production BL milestone |
+| BL-05 | L | Provide strict vs adaptive behavior, local thickness reduction/termination, and achieved-coverage reporting. | Production BL milestone. Built 2027-01-01 as an option: `layers.keep_first` keeps the first layers at their height where a stack is squeezed and lets the outer ones take the loss (crate `mesh-layers`, the rule FoehnCraft is to share; [note](../research/first-layer-height.md)) |
 | BL-06 | P | Infer first-layer thickness from y+ and flow assumptions. | Convenience only |
 | BL-07 | X | Guarantee full boundary-layer coverage on every arbitrary, degenerate input without compromises. | Must report infeasible cases |
 | BL-08 | P | Offer near-wall anisotropic Voronoi refinement without explicit prism cells. | Evaluate especially for wall-modeled LES; keep true prism layers as committed future capability. |
@@ -569,6 +569,7 @@ koflcraft/
     L0 mesh-core/        # geometry and indexed cell/face data          (exists)
     L0 mesh-features/    # feature lines, keep/relax, small features; shared with MurmelCraft, on mesh-query only (FE-13) (exists)
     L0 mesh-query/       # exact orientation, search trees, nearest point, rays, winding number, signed distance, STL reader; shared with FoehnCraft and MurmelCraft, no dependencies (GQ-01..06) (exists)
+    L0 mesh-layers/      # rules of wall layers: the heights of a stack and how they give way in a squeeze; shared with FoehnCraft, no dependencies (2027-01-01) (exists)
     L0 block-smoother/   # plane block topologies, TFI, the variational energy and its L-BFGS minimiser; shared with FoehnCraft, no dependencies (2026-12-16)
     L0 mesh-step/        # STEP reader, exact CAD faces and edges, trimming; shared with MurmelCraft, only step-io as dependency (STP-01..06) (exists)
     L0 mesh-flow/        # the flow space of a CAD part: openings, caps, ducts, parts joined, gaps, koflcraft.flow-space; shared with MurmelCraft, on mesh-step only (FS-08..16) (exists)
