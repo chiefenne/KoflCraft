@@ -12,7 +12,6 @@ pub mod duct;
 pub mod exact_source;
 pub mod fields;
 pub mod hexcore;
-pub mod hexcut;
 pub mod mesh2d;
 pub mod neighbours;
 pub mod node_weights;

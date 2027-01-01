@@ -204,7 +204,7 @@ impl Part {
         // where two such planes meet on a wall, the corner between the strips
         for (&q, s) in &steps {
             if let [(p0, d0, patch), (p1, d1, _)] = s[..] {
-                let n = s_normal(&t, &normal, q, &bare);
+                let n = s_normal(t, &normal, q, &bare);
                 points.push(add(v[q], add(d0, d1)));
                 let c = points.len() as u32 - 1;
                 let (a, b) = (beyond[&(q, p0)], beyond[&(q, p1)]);

@@ -1,9 +1,9 @@
 //! The cubes cut at the top of the wall layers, on a straight channel.
 
-use mesh_algorithms::hexcut::{HexCut, Input, Layers, Options, build};
 use mesh_algorithms::tangle;
 use mesh_core::geometry::Vec3;
 use mesh_cut::Geometry;
+use mesh_hexcut::{HexCut, Input, Layers, Options, build};
 
 const SIZE: [f64; 3] = [1.3, 1.0, 1.0];
 

@@ -10,11 +10,11 @@
 pub mod octree;
 pub mod part;
 
-use crate::sizing::SizeField;
-use crate::sizing::surface::{
+use mesh_algorithms::sizing::SizeField;
+use mesh_algorithms::sizing::surface::{
     Primitive, SurfaceGeometry, Weighted, WeightedSet, normal_cycle_curvature,
 };
-use crate::sizing::thickness::{ThicknessOptions, thickness_primitives};
+use mesh_algorithms::sizing::thickness::{ThicknessOptions, thickness_primitives};
 use mesh_core::geometry::Vec3;
 use mesh_cut::cut::{CutOptions, cut};
 pub use mesh_cut::layers::LayerOptions as Layers;

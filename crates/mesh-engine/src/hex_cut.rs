@@ -1,7 +1,7 @@
 //! `mesher.core hex_cut`: cubes cut at the top of the wall layers
 //! (ALG-08, `research/hex-core-cut.md`), from the partition of a part to
 //! the files of a build. The mesher itself is
-//! [`mesh_algorithms::hexcut`]; it needs no remeshed wall and no scaffold,
+//! [`mesh_hexcut`]; it needs no remeshed wall and no scaffold,
 //! so this path leaves `duct.rs` right after the input is read.
 
 use crate::artifact::digest;
@@ -9,11 +9,11 @@ use crate::duct::{ExtraFiles, Partition, PatchMap};
 use crate::handoff::{HandoffFormat, export_error, stream_error};
 use crate::{EngineError, ErrorCode, MeshDirectory};
 use mesh_algorithms::duct;
-use mesh_algorithms::hexcut::{self, HexCut, Input, Layers, Options};
 use mesh_algorithms::sizing::thickness::ThicknessOptions;
 use mesh_core::geometry::Vec3;
 use mesh_core::units::Units;
 use mesh_geometry::ClosedSurface;
+use mesh_hexcut::{HexCut, Input, Layers, Options};
 use mesh_io::handoff::{HandoffMesh, PatchRole, patches_from_names, write_foehncraft_vtu};
 use serde_json::{Value, json};
 use std::ffi::OsStr;
@@ -171,7 +171,7 @@ fn build(part: Part<'_>, plan: &Partition) -> Result<Built, EngineError> {
                 ..Layers::default()
             },
         };
-        let cut = hexcut::build(&input, &options).map_err(invalid)?;
+        let cut = mesh_hexcut::build(&input, &options).map_err(invalid)?;
         let mesh = hand_off(&cut, names)?;
         let summary = (mesh.cell_volumes().iter().map(|v| v.0)).sum::<f64>();
         let mut areas = vec![0.0; names.len()];

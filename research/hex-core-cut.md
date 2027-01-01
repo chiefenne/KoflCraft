@@ -154,7 +154,7 @@ at such edges.
 
 ## The cut as a core of `kofl mesh` (step 5)
 
-Built 2027-01-01 as `mesher.core: hex_cut` (`mesh-algorithms/src/hexcut/`,
+Built 2027-01-01 as `mesher.core: hex_cut` (`crates/mesh-hexcut/`,
 `mesh-engine/src/hex_cut.rs`). An octree with 2:1 balance over faces, edges and
 corners; finer at curved walls (14 cubes round a circle, chord within the
 tolerance), at edges that stand into the fluid (cubes up to two stacks), in
@@ -166,24 +166,29 @@ the cubes at curved walls are halved, twice at most. `rim_size` is not used.
 **Furnace, through `kofl mesh`** (real STL, one tube, `size.max` 0.0625, three
 layers from 4 mm, 4 processors, FoehnCraft's mesh check):
 
-| | Median dual | `hex_cut`, `size.min` 0.06 | `hex_cut`, `size.min` 0.03 |
-|---|---:|---:|---:|
-| Cells | 105,205 | 77,797 | 88,320 |
-| Worst non-orthogonality | 84° | 77° | 76° |
-| Faces above 70° | 163 | 15 | 12 |
-| Faces with skewness above 0.9 | 18 | 305 | 260 |
-| Tangled cells | 0 | 0 | 0 |
-| Tube area | -1.3 % | -2.2 % | -0.7 % |
-| Build | 46 s | 3.4 s | 4.1 s |
+| | Median dual | Hex core today | `hex_cut`, `size.min` 0.06 | `hex_cut`, `size.min` 0.03 |
+|---|---:|---:|---:|---:|
+| Cells | 105,205 | 122,468 | 77,797 | 88,320 |
+| Worst non-orthogonality | 84° | 89° | 77° | 76° |
+| Faces above 70° | 163 | 327 | 29 | 12 |
+| Faces with skewness above 0.9 | 18 | 39 | 739 | 260 |
+| Tangled cells | 0 | 0 | 0 | 0 |
+| Tube area | -1.3 % | not read | -2.2 % | -0.7 % |
+| Build | 46 s | 29 s | 3.3 s | 3.8 s |
 
-All limits above are passed. FoehnCraft (branch of its pull request 675) reads
-the file and calls it valid. No flow was computed on it.
+(The median dual was built beside another build.) With 0.03, one halving of
+the cubes round the tube, all limits above are passed. With 0.06, the value
+the median dual ran with, the faces above 70° miss the limit of 20; before
+bent faces between layers stayed in pieces (below) they were 15 and the skewed
+ones 305. FoehnCraft (branch of its pull request 675) reads the files and calls
+them valid. No flow was computed on them.
 
 **Not robust yet.** The pass does not hold for every setting of the furnace:
 of 9 values of `size.max` between 0.055 and 0.072, one has 6 tangled cells and
 one has 50 faces above 70°. With the default sizes of `kofl mesh` the elbow, the
 tee, the T-junction and the quick-start junction are refused at the coarse
-level for 3 to 96 tangled cells among 5,275 to 156,300.
+level for 3 to 100 tangled cells among 5,275 to 156,300, the Manifold for 259
+among 361,135.
 
 **Bent faces between two layers, fixed in `mesh-cut`.** Where a small piece of
 the top joined its neighbour round an inner edge, the face between two layers

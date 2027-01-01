@@ -43,6 +43,9 @@ const LAYERS: &[(&str, u8)] = &[
     // shared with MurmelCraft (SW-21): the block file, check and edits on
     // mesh-core and mesh-algorithms alone (see ALLOWED)
     ("mesh-blocking", 2),
+    // the cubes cut at the top of the layers (ALG-08); apart from
+    // mesh-algorithms so that mesh-cut stays out of what MurmelCraft pins
+    ("mesh-hexcut", 2),
     ("mesh-io", 2),
     ("mesh-engine", 3),
     ("mesh-tools", 4),
@@ -55,6 +58,11 @@ const LAYERS: &[(&str, u8)] = &[
 
 /// Same-layer dependencies that are allowed, with the reason.
 const ALLOWED: &[(&str, &str, &str)] = &[
+    (
+        "mesh-hexcut",
+        "mesh-algorithms",
+        "the cubes take their sizes from the size field, curvature and gap rules of the other meshers",
+    ),
     (
         "mesh-features",
         "mesh-query",
