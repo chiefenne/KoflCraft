@@ -10,7 +10,5 @@ mesh-core.workspace = true
 mesh-geometry.workspace = true
 mesh-query.workspace = true
 mesh-layers.workspace = true
-mesh-step.workspace = true
-
-[dev-dependencies]
 mesh-cut.workspace = true
+mesh-step.workspace = true
