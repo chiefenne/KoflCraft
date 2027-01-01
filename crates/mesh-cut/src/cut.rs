@@ -2422,6 +2422,12 @@ fn merge_pass(
         let mut valid: [Option<Vec<usize>>; 6] = Default::default();
         let mut fallback: [Option<(f64, Vec<usize>)>; 2] = [None, None];
         for &(h, _) in &cand {
+            // (other small cells come last: with one of them instead of a
+            // whole cell, the small cells along an edge of the body join
+            // into one long cell)
+            if valid.iter().any(Option::is_some) && small_group(h) {
+                break;
+            }
             let mut un: Vec<usize> = members[g].clone();
             un.extend_from_slice(&members[h]);
             let gvm = |x: usize| gv(x, &members);

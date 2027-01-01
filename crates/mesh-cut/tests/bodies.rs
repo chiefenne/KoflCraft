@@ -362,3 +362,39 @@ fn patches_end_at_the_edge_between_them() {
         .collect();
     assert!(off.iter().all(|&o| o < 1e-9), "{off:?}");
 }
+
+/// The inside of a straight channel with a square section, along x.
+struct Channel {
+    half: f64,
+}
+
+impl ImplicitBody for Channel {
+    fn value(&self, x: [f64; 3]) -> f64 {
+        self.half - x[1].abs().max(x[2].abs())
+    }
+}
+
+/// Keep rule. Invariant: the small cut cells along an inner edge of the
+/// walls each join the cells beside them. They joined each other instead,
+/// into one cell as long as the edge, because such a union has only flat
+/// faces; the faces around it then stand at more than 80 degrees. No other
+/// test has walls that leave a thin row of cut cells on both sides of an
+/// edge.
+#[test]
+fn small_cells_along_an_inner_edge_stay_apart() {
+    let h = 0.1;
+    let lower = [0.0, -0.6, -0.6];
+    let m = mesh_cut::builder::cubes([12, 12, 12], lower, h);
+    let body = Channel { half: 0.52 };
+    let options = CutOptions {
+        min_fraction: 0.3,
+        ..Default::default()
+    };
+    let c = cut(&m, &body, &["wall".into()], &options).unwrap();
+    for cell in 0..c.mesh.n_cells {
+        let x = |f: usize| c.mesh.face(f).iter().map(|&n| c.mesh.points[n as usize][0]);
+        let all = || c.mesh.cell_face_iter(cell).flat_map(|(f, _)| x(f));
+        let long = all().fold(f64::MIN, f64::max) - all().fold(f64::MAX, f64::min);
+        assert!(long < 2.5 * h, "cell {cell} is {long} long");
+    }
+}
