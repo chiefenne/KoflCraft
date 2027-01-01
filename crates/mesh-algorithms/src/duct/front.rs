@@ -1474,8 +1474,11 @@ fn squeeze(
             .collect();
         OrientedSet::new(&SurfaceGeometry::from_triangles(original.to_vec(), moving))
     };
-    let wedge = 45f64.to_radians();
-    let reach = 1.01 * total / GAP_SHARE;
+    let env = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<f64>().ok());
+    let wedge = env("KOFL_X_WEDGE_DEG").unwrap_or(45.0).to_radians();
+    let core_cells = env("KOFL_X_CORE_CELLS");
+    let rate_x = env("KOFL_X_RATE").unwrap_or(HEIGHT_RATE);
+    let reach = 1.01 * total / GAP_SHARE * if core_cells.is_some() { 3.0 } else { 1.0 };
     // the neighbours along the wall, and those over every facet
     let mut neighbours = vec![Vec::new(); original.len()];
     let mut around = vec![Vec::new(); original.len()];
@@ -1516,7 +1519,21 @@ fn squeeze(
         .collect();
     for v in 0..original.len() {
         if gap[v].is_finite() && !tip[v] {
-            scale[v] = scale[v].min(GAP_SHARE * gap[v] / (total * way(v)));
+            let room = match core_cells {
+                // half the gap less half of the cells kept in its middle,
+                // a cell as wide as the wall edges at the vertex are long
+                Some(m) => {
+                    let n = neighbours[v].len().max(1) as f64;
+                    let h = neighbours[v]
+                        .iter()
+                        .map(|&u| (original[u] - original[v]).length())
+                        .sum::<f64>()
+                        / n;
+                    (0.5 * gap[v] - 0.5 * m * h).max(MIN_SCALE * total)
+                }
+                None => GAP_SHARE * gap[v],
+            };
+            scale[v] = scale[v].min(room / (total * way(v)));
         }
     }
     let beside: Vec<f64> = (0..original.len())
@@ -1577,9 +1594,9 @@ fn squeeze(
                 // let one pass the other
                 let rate = if slides(u) || slides(v) {
                     let longest = length[u].max(length[v]);
-                    HEIGHT_RATE.min(CAP_RATE / longest.max(1.0))
+                    rate_x.min(CAP_RATE / longest.max(1.0))
                 } else {
-                    HEIGHT_RATE
+                    rate_x
                 };
                 let bound = scale[v] + rate * (original[u] - original[v]).length() / total;
                 if scale[u] > bound {
