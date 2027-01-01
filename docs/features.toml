@@ -26,6 +26,7 @@ tests = [
   "crates/mesh-cli/tests/output.rs::an_output_folder_that_exists_is_refused_before_the_work",
   "crates/mesh-cli/tests/output.rs::overwrite_replaces_a_mesh_once_the_new_one_is_done",
   "crates/mesh-cli/tests/output.rs::the_terminal_gets_text_and_a_pipe_gets_json",
+  "crates/mesh-cli/tests/output.rs::version_help_and_mistyped_lines_answer_shortly",
   "crates/mesh-cli/tests/workflow.rs::kofl_mesh_keeps_the_polyhedral_route_and_its_settings_rebuild_it",
   "crates/mesh-cli/tests/workflow.rs::kofl_mesh_sizes_a_closed_cavity_from_the_domain",
   "crates/mesh-engine/tests/settings.rs::written_settings_resolve_to_the_same_partition",

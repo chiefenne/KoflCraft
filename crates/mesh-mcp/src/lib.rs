@@ -19,13 +19,26 @@ pub use crate::policy::{Policy, Rule};
 use crate::protocol::{Peer, Session, rpc_error};
 
 const MAX_REQUEST_BYTES: usize = 256 * 1024;
-pub const USAGE: &str = "Usage: kofl mcp --read-root DIR [--read-root DIR …] --write-root DIR [--write-root DIR …] [--policy FILE] [--journal FILE]
-       mesh-mcp --output-dir DIR   (the same as --read-root DIR --write-root DIR)
+pub const USAGE: &str = "\
+Let an AI assistant use KoflCraft (an MCP server on standard input/output).
 
-Relative paths in tool inputs resolve from the first write root. The
-policy file (TOML, outside the write roots) sets `allow`, `ask` or
-`refuse` for builds and changes the limits; without it, builds within
-the limits run and larger ones ask through the client (AG-15).";
+Usage:
+  kofl mcp --read-root FOLDER --write-root FOLDER [options]
+  mesh-mcp --output-dir FOLDER     the same folder for both
+
+The assistant's program starts this command; how to connect yours is in the
+README, \"Connect an AI assistant\".
+
+Options:
+  --read-root FOLDER     a folder it may read from; repeat it for more
+  --write-root FOLDER    a folder it may write to; repeat it for more.
+                         Relative paths start from the first one
+  --policy FILE          what runs at once, what asks you first and what is
+                         refused, and the limits (TOML, outside the write
+                         folders). Without it, builds within the limits run
+                         and larger ones ask you
+  --journal FILE         add every call to a journal
+";
 
 /// The server's options.
 #[derive(Debug, Default, PartialEq)]
@@ -68,13 +81,17 @@ pub fn parse(args: &[OsString]) -> Result<Options, String> {
 /// Run the server on standard input and output.
 pub fn main(args: Vec<OsString>) -> ExitCode {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
-        eprintln!("{USAGE}");
+        print!("{USAGE}");
+        return ExitCode::SUCCESS;
+    }
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        println!("mesh-mcp {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
     }
     let options = match parse(&args) {
         Ok(o) => o,
         Err(e) => {
-            eprintln!("mcp: {e}\n{USAGE}");
+            eprintln!("mcp: {e}\nRun it with --help for the options.");
             return ExitCode::FAILURE;
         }
     };
