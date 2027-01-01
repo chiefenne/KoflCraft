@@ -478,6 +478,9 @@ pub fn write_blocked_vtkhdf_with(
     for (name, value) in metadata {
         file.attr_str(vtkhdf, name, value);
     }
+    if !mesh.shared_by_several().is_empty() {
+        file.attr_i64(vtkhdf, crate::handoff::SEVERAL_FACES, 1);
+    }
     let assembly = file.group(vtkhdf, "Assembly");
     for name in
         std::iter::once("internal").chain(patches.iter().map(|&p| mesh.patches[p].name.as_str()))

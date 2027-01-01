@@ -487,6 +487,7 @@ dependencies = [
  "mesh-features",
  "mesh-flow",
  "mesh-geometry",
+ "mesh-hexcut",
  "mesh-io",
  "mesh-porous",
  "mesh-quality",
@@ -527,6 +528,16 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "mesh-hexcut"
+version = "1.2.0"
+dependencies = [
+ "mesh-algorithms",
+ "mesh-core",
+ "mesh-cut",
+ "mesh-query",
 ]
 
 [[package]]

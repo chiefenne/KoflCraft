@@ -21,6 +21,7 @@ pub mod geometry;
 pub mod layers;
 pub mod mesh;
 mod quality;
+mod untangle;
 mod walls;
 
 pub use builder::MeshBuilder;

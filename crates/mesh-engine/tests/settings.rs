@@ -361,6 +361,7 @@ fn default_opening_layers_give_way_and_asked_ones_are_refused() {
         "polygon": [[-0.1, 0.0, 0.1], [0.1, 0.0, 0.1], [0.0, 0.0, 0.2]]}]);
     for (key, with) in [
         ("hex_core", json!({"mesher": {"core": "hex_core"}})),
+        ("hex_cut", json!({"mesher": {"core": "hex_cut"}})),
         ("shells", json!({"shells": plate})),
     ] {
         let r = resolve(with.clone()).unwrap();

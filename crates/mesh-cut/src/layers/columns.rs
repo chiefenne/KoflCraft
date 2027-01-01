@@ -51,6 +51,8 @@ const FLAT: f64 = 0.05;
 /// A face between two layers that lies off one plane by more than this part
 /// of the height of the cell above it stays in pieces.
 const BENT: f64 = 0.5;
+/// A spike of a wall face narrower than this part of the first cell closes.
+const SPIKE: f64 = 0.1;
 /// The wall between two feet may leave their chord by this fraction of its
 /// length (an arc of about 18°) before a point is put in between.
 const BEND: f64 = 0.04;
@@ -410,10 +412,16 @@ fn other_face(mesh: &Mesh, c: usize, from: usize, u: u32, v: u32) -> Option<(usi
 
 /// Places (centre, extent along x, y and z) where the columns are left as
 /// they come: a mesh with a fault there is made again without the changes
-/// that only make the cells better, before its stacks are thinned.
-#[derive(Debug)]
+/// that only make the cells better, before its stacks are thinned. Where the
+/// only fault is a tangled cell, the feet still move onto the edges of the
+/// wall at first: that keeps the areas of the wall exact.
+#[derive(Debug, Clone)]
 pub(super) struct Calm {
     places: Vec<(P3, P3)>,
+    /// The places where the feet stay off the edges too.
+    bare: Vec<(P3, P3)>,
+    /// Whether tangled cells are the only fault of the round.
+    pub(super) tangled: bool,
     /// The round from which on stacks are thinned at once.
     last: usize,
 }
@@ -422,20 +430,30 @@ impl Calm {
     pub(super) fn new(rounds: usize) -> Self {
         Self {
             places: Vec::new(),
+            bare: Vec::new(),
+            tangled: false,
             last: rounds.saturating_sub(5),
         }
     }
 
-    fn has(&self, x: P3) -> bool {
-        self.places
+    fn within(places: &[(P3, P3)], x: P3) -> bool {
+        places
             .iter()
             .any(|(c, r)| (0..3).all(|i| (x[i] - c[i]).abs() <= r[i]))
     }
 
-    /// Whether a fault in `round` at `x` is the first there; it goes to `new`
-    /// then, with the extent `r`.
+    fn has(&self, x: P3) -> bool {
+        Self::within(&self.places, x)
+    }
+
+    fn bare(&self, x: P3) -> bool {
+        Self::within(&self.bare, x)
+    }
+
+    /// Whether the columns at a fault in `round` at `x` can still be left more
+    /// as they come; it goes to `new` then, with the extent `r`.
     pub(super) fn new_at(&self, round: usize, x: P3, r: P3, new: &mut Vec<(P3, P3)>) -> bool {
-        let first = round < self.last && !self.has(x);
+        let first = round < self.last && !self.bare(x);
         if first {
             new.push((x, r));
         }
@@ -443,6 +461,9 @@ impl Calm {
     }
 
     pub(super) fn add(&mut self, new: Vec<(P3, P3)>) {
+        let second = |p: &&(P3, P3)| !self.tangled || self.has(p.0);
+        let bare: Vec<_> = new.iter().filter(second).copied().collect();
+        self.bare.extend(bare);
         self.places.extend(new);
     }
 }
@@ -908,10 +929,20 @@ impl Builder<'_> {
         // (the side of a square of the same girth)
         let size = 0.25 * size;
         let tol = (1e-4 * size).max(self.wall.eps);
+        // whether the wall `w` really ends at `q` on the wall `v`: over a
+        // round wall its plane also meets `v` beside the edge
+        let ends = |q: P3, v: P3, w: P3| {
+            let step = 1e-2 * size;
+            unit(cross(cross(v, w), w)).is_none_or(|d| {
+                [step, -step]
+                    .iter()
+                    .any(|&s| self.wall.distance(add(q, scale(d, s))) <= 0.1 * step)
+            })
+        };
         let mut out = Vec::new();
         for &i in ring {
             let c = &self.corners[i as usize];
-            if self.calm.has(c.x) {
+            if self.calm.bare(c.x) {
                 continue;
             }
             let far = HUG * size.min(norm(sub(c.x, c.p)));
@@ -930,7 +961,11 @@ impl Builder<'_> {
                 let q = meet(&pl, c.p);
                 let d = norm(sub(q, c.p));
                 let there = pl.iter().all(|(p, n)| dot(*n, sub(q, *p)).abs() <= tol);
-                if d <= far && there && best.is_none_or(|b| d < b.0) && self.wall.distance(q) <= tol
+                if d <= far
+                    && there
+                    && best.is_none_or(|b| d < b.0)
+                    && self.wall.distance(q) <= tol
+                    && on.iter().all(|v| ends(q, v.1, w.1))
                 {
                     best = Some((d, q));
                 }
@@ -2234,7 +2269,10 @@ impl Builder<'_> {
         let at = |i: u32| pid[i as usize * (nl + 1)];
         let x = |i: u32| points[i as usize];
         let mut z = Zip::default();
-        for (_, r) in rings.iter().enumerate().filter(|(c, _)| line[*c]) {
+        // the points round a slanted edge of the body can have feet that run
+        // along it there and back: that spike of the wall face closes too
+        let thin = SPIKE * self.opt.fractions()[1] * self.full;
+        for (j, r) in rings.iter().enumerate() {
             let feet: Vec<u32> = r.iter().map(|&i| at(i)).collect();
             loop {
                 let mut q: Vec<u32> = Vec::new();
@@ -2253,6 +2291,10 @@ impl Builder<'_> {
                     let (p, n) = (q[(i + k - 1) % k], q[(i + 1) % k]);
                     let (a, b) = (sub(x(p), x(q[i])), sub(x(n), x(q[i])));
                     let (la, lb) = (norm(a), norm(b));
+                    let off = norm(cross(a, b)) / la.max(lb).max(f64::MIN_POSITIVE);
+                    if !line[j] && (off > thin || dot(a, b) < 0.9 * la * lb) {
+                        continue;
+                    }
                     let c = dot(a, b) / (la * lb).max(f64::MIN_POSITIVE);
                     let v = (1.0 - c).min(2.0) + 1e-3 * la.min(lb) / self.full;
                     if best.is_none_or(|b| v < b.0) {

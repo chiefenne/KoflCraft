@@ -9,7 +9,7 @@
 //! owner and then neighbour with the owner the lower cell, then the
 //! boundary faces patch by patch. A face is wound outward from its owner.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::io::{self, Write};
 
@@ -673,14 +673,45 @@ impl HandoffMesh {
         self.inverted_by(&self.cell_measures())
     }
 
-    /// [`Self::inverted_faces`] by measures already taken.
+    /// [`Self::inverted_faces`] by measures already taken. The faces that
+    /// two cells share count as one: their area vectors add up, as the
+    /// solver adds their fluxes.
     fn inverted_by(&self, m: &[Measures]) -> usize {
-        (0..self.neighbour.len())
-            .filter(|&f| {
-                let d = m[self.neighbour[f]].3 - m[self.owner[f]].3;
-                ring_area(&self.points, self.face(f)).dot(d) <= 0.0
-            })
-            .count()
+        let along = |f: usize| {
+            let d = m[self.neighbour[f]].3 - m[self.owner[f]].3;
+            ring_area(&self.points, self.face(f)).dot(d)
+        };
+        let alone = (0..self.neighbour.len()).filter(|&f| along(f) <= 0.0);
+        let shared = self.shared_by_several();
+        if shared.is_empty() {
+            return alone.count();
+        }
+        let in_pair: HashSet<usize> = shared.iter().flatten().copied().collect();
+        alone.filter(|f| !in_pair.contains(f)).count()
+            + (shared.iter())
+                .filter(|faces| faces.iter().map(|&f| along(f)).sum::<f64>() <= 0.0)
+                .count()
+    }
+
+    /// The faces of every two cells that share more than one. Only a mesh
+    /// made from faces ([`Self::from_faces`]) has such cells: the layer cut
+    /// keeps the pieces of a bent side face apart (FC-14), every other mesh
+    /// joins them.
+    pub fn shared_by_several(&self) -> Vec<Vec<usize>> {
+        let mut of: Vec<Vec<(usize, usize)>> = vec![Vec::new(); self.cell_count()];
+        for (f, (&a, &b)) in self.owner.iter().zip(&self.neighbour).enumerate() {
+            of[a.min(b)].push((a.max(b), f));
+        }
+        let mut out = Vec::new();
+        for mut faces in of {
+            faces.sort_unstable();
+            out.extend(
+                (faces.chunk_by(|x, y| x.0 == y.0))
+                    .filter(|same| same.len() > 1)
+                    .map(|same| same.iter().map(|x| x.1).collect()),
+            );
+        }
+        out
     }
 
     /// The tangled cells, rising: cells whose shell (every face fanned from
@@ -829,10 +860,7 @@ impl HandoffMesh {
                 role: patch.role,
                 foehncraft_type: patch.role.foehncraft_type(),
                 faces: self.patch_faces(p).len(),
-                area: self
-                    .patch_faces(p)
-                    .map(|f| ring_area(&self.points, self.face(f)).length())
-                    .sum(),
+                area: self.patch_area(p),
             })
             .collect();
         HandoffSummary {
@@ -851,6 +879,13 @@ impl HandoffMesh {
             zones,
             contacts: self.contacts(),
         }
+    }
+
+    /// The area of the faces of patch `p`.
+    pub fn patch_area(&self, p: usize) -> f64 {
+        self.patch_faces(p)
+            .map(|f| ring_area(&self.points, self.face(f)).length())
+            .sum()
     }
 
     /// Patches that are empty; FoehnCraft drops them, so they are reported.
@@ -959,6 +994,11 @@ fn cell_nodes(mesh: &HandoffMesh, cells: &CellFaceList, c: usize, nodes: &mut Ve
     nodes.dedup();
 }
 
+/// The mark of a file in which two cells may share several faces (FC-14):
+/// 1 in the field data of a VTU, an integer attribute of `/VTKHDF` in a
+/// VTKHDF file. Without it a reader takes such faces for an error.
+pub const SEVERAL_FACES: &str = "several_faces_per_cell_pair";
+
 /// Write the single-file VTU FoehnCraft reads (FC-02, its D192): every cell a
 /// polyhedron (type 42), every boundary face a polygon (type 7), the cell
 /// array `region` (zone index for cells, patch index for faces) and the
@@ -1014,6 +1054,9 @@ pub fn write_foehncraft_vtu(
     )?;
     for (name, value) in metadata {
         string_array(&mut t, name, std::slice::from_ref(value))?;
+    }
+    if !mesh.shared_by_several().is_empty() {
+        string_array(&mut t, SEVERAL_FACES, &["1".to_string()])?;
     }
     t.str("    </FieldData>\n    <Piece NumberOfPoints=\"");
     t.uint(mesh.points.len());

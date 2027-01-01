@@ -334,8 +334,8 @@ pub struct MesherSettings {
     /// topology.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default: Option<MesherKind>,
-    /// The polyhedral core: `median_dual` (default), `hex_core` or
-    /// `voronoi`.
+    /// The polyhedral core: `median_dual` (default), `hex_core`,
+    /// `hex_cut` (cubes cut at the top of the wall layers) or `voronoi`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub core: Option<CoreKind>,
     /// The swept sections of `auto`.
@@ -557,6 +557,7 @@ fn opening_layers_stop(s: &MeshSettings) -> Option<&'static str> {
     match s.mesher.core.unwrap_or_default() {
         CoreKind::MedianDual => {}
         CoreKind::HexCore => return Some("mesher.core hex_core"),
+        CoreKind::HexCut => return Some("mesher.core hex_cut"),
         CoreKind::Voronoi => return Some("mesher.core voronoi"),
     }
     if !s.layers.yield_on.is_empty() {

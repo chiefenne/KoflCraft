@@ -124,8 +124,14 @@ otherwise the export fails. The area vector of the merged face is the sum of
 the pieces, so volumes and fluxes are unchanged. `merged_faces` in the
 summary counts the pieces merged away.
 
-Planned (FC-14, decided 2027-01-01, not built): a file that says so may keep
-the pieces apart where the joined face would tangle a cell.
+**Several faces where a file says so (FC-14).** The core `hex_cut` keeps the
+pieces of a bent face between two layer cells apart, because the joined face
+would tangle a cell. Its file then carries the mark
+`several_faces_per_cell_pair` = 1: an integer attribute of `/VTKHDF` in a
+`.vtkhdf` file, a field-data string array in a `.vtu`. A mesh without such
+faces has no mark. FoehnCraft reads these files from its pull request 675 on;
+an older version stops with an error. The area vectors of the pieces add up,
+so `inverted_faces` counts them as one face.
 
 ## Patch names and roles (FC-04)
 

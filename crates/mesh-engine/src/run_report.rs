@@ -313,6 +313,8 @@ pub(crate) fn line_check(
 /// Quality of the interior faces: non-orthogonality (degrees) and
 /// skewness (distance of the face centre from where the line between the
 /// cell centres crosses the face plane, over the length of that line).
+/// Several faces between the same two cells are one face to the solver
+/// (FC-14): they are judged by the sum of their area vectors and count once.
 pub(crate) struct FaceQuality {
     pub non_orthogonality: Vec<f64>,
     pub skewness: Vec<f64>,
@@ -337,7 +339,17 @@ impl FaceQuality {
             centre,
             size,
         };
-        for f in 0..n {
+        let mut rest: HashMap<usize, Vec<usize>> = HashMap::new();
+        let mut follows = vec![false; n];
+        for faces in mesh.shared_by_several() {
+            for &f in &faces[1..] {
+                follows[f] = true;
+            }
+            rest.insert(faces[0], faces);
+        }
+        // area-weighted centre and normal of a face (fan from the mean of
+        // its corners), the normal out of its owner
+        let measure = |f: usize| {
             let ring: Vec<P> = mesh
                 .face(f)
                 .iter()
@@ -346,8 +358,6 @@ impl FaceQuality {
                     [p.x, p.y, p.z]
                 })
                 .collect();
-            // area-weighted centre and normal of the polygon (fan from the
-            // mean of its corners)
             let mut mean = [0.0; 3];
             for p in &ring {
                 for k in 0..3 {
@@ -370,6 +380,33 @@ impl FaceQuality {
             } else {
                 mean
             };
+            (normal, centre)
+        };
+        for f in (0..n).filter(|&f| !follows[f]) {
+            let (mut normal, mut centre) = measure(f);
+            if let Some(faces) = rest.get(&f) {
+                let parts: Vec<(P, P)> = (faces.iter())
+                    .map(|&g| {
+                        let (s, c) = measure(g);
+                        let turn = if mesh.owner[g] == mesh.owner[f] {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        (s.map(|x| turn * x), c)
+                    })
+                    .collect();
+                normal = [0, 1, 2].map(|k| parts.iter().map(|p| p.0[k]).sum());
+                let (mut sum, mut all) = ([0.0; 3], 0.0);
+                for (s, c) in &parts {
+                    let w = dot(*s, normal).max(0.0);
+                    sum = [0, 1, 2].map(|k| sum[k] + w * c[k]);
+                    all += w;
+                }
+                if all > 0.0 {
+                    centre = sum.map(|x| x / all);
+                }
+            }
             let (o, m) = (mesh.owner[f], mesh.neighbour[f]);
             let d = sub(q.centre[m], q.centre[o]);
             let (ln, ld) = (norm(normal), norm(d));
@@ -596,7 +633,7 @@ pub(crate) fn success(
         marks,
         mesh: Totals {
             cells,
-            interior_faces: q.owner.len(),
+            interior_faces: mesh.neighbour.len(),
             worst_non_orthogonality_deg: worst(&q.non_orthogonality),
             worst_skewness: worst(&q.skewness),
             faces_over_70_deg: q.non_orthogonality.iter().filter(|&&a| a > 70.0).count(),
@@ -715,6 +752,8 @@ pub(crate) fn failure(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use mesh_core::geometry::Vec3;
+    use mesh_io::handoff::patches_from_names;
 
     #[test]
     fn a_message_names_its_place() {
@@ -723,6 +762,60 @@ mod tests {
             Some([1.0, -2.5, 3.0])
         );
         assert_eq!(place_in("no place (here)"), None);
+    }
+
+    /// Keep rule (SW-18). Invariant: the several faces between two cells
+    /// are judged as the one face the solver takes them for (FC-14).
+    /// Failure: on the T-junction the hex cut core was reported with 115
+    /// degrees, 69 as the solver sees it. Other guard: none.
+    #[test]
+    fn faces_between_the_same_two_cells_are_one_face() {
+        // two cells over each other in the unit cube, the face between them
+        // stepped from z = 0.4 to z = 0.6 with a riser that leans back
+        let step = [(0.0, 0.4), (0.5, 0.4), (0.4, 0.6), (1.0, 0.6)];
+        let mut points = Vec::new();
+        for y in [0.0, 1.0] {
+            points.extend([Vec3::new(0.0, y, 0.0), Vec3::new(1.0, y, 0.0)]);
+            points.extend(step.map(|(x, z)| Vec3::new(x, y, z)));
+            points.extend([Vec3::new(0.0, y, 1.0), Vec3::new(1.0, y, 1.0)]);
+        }
+        let between = [2, 3, 4].map(|i| vec![i, i + 1, i + 9, i + 8]);
+        let below = vec![
+            vec![0, 1, 5, 4, 3, 2],
+            vec![10, 11, 12, 13, 9, 8],
+            vec![0, 8, 9, 1],
+            vec![1, 9, 13, 5],
+            vec![0, 2, 10, 8],
+        ];
+        let above = vec![
+            vec![2, 3, 4, 5, 7, 6],
+            vec![14, 15, 13, 12, 11, 10],
+            vec![5, 13, 15, 7],
+            vec![2, 6, 14, 10],
+            vec![6, 7, 15, 14],
+        ];
+        let owner = [vec![0; 3 + below.len()], vec![1; above.len()]].concat();
+        let rings = [between.to_vec(), below, above].concat();
+        let mut offsets = vec![0];
+        for r in &rings {
+            offsets.push(offsets[offsets.len() - 1] + r.len());
+        }
+        let mesh = HandoffMesh::from_faces(
+            points,
+            offsets,
+            rings.concat(),
+            owner,
+            vec![1; 3],
+            vec![0; 10],
+            vec![0; 2],
+            vec!["fluid".into()],
+            patches_from_names(&["side"]),
+        )
+        .unwrap();
+        let q = FaceQuality::of(&mesh);
+        assert_eq!(q.non_orthogonality.len(), 1);
+        // (the riser alone has more than 90 degrees)
+        assert!(q.non_orthogonality[0] < 30.0, "{:?}", q.non_orthogonality);
     }
 
     /// A kept line along an edge of a unit square of two triangles is

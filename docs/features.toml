@@ -2523,3 +2523,25 @@ tests = [
 ]
 commands = []
 gaps = "PL-35: the two sides are symmetry planes or walls; a periodic pair is not built. Turning the section round an axis is a later step (PL-42). One fluid region: several materials are kept in the data model (`regions` of the section file) and not meshed (PL-41). The FoehnCraft read-back and the flow solves on the channel were run by hand in the cloud; no test runs the solver. The ParaView and Gmsh files and the `vtu` hand-off are written by the shared writers and were tried by hand only."
+
+[[feature]]
+id = "hex-cut-core"
+title = "Experimental core of cubes cut at the top of the wall layers (`mesher.core: hex_cut`, ALG-08)"
+requirements = ["ALG-08", "FC-14"]
+grade = "partial"
+how = "An octree down to the wall is cut exactly at flat patches without layers and then at the top of the layer stack, and every cut face grows a column of layer cells to the wall (research/hex-core-cut.md). The one-tube furnace at size.max 0.0625: 88,320 cells, largest non-orthogonality 60 degrees, no face above 70 degrees, 3.3 s, against 105,205 cells, 84 degrees, 163 faces and 44 s with the default core. Elbow, tee, T-junction, quick-start junction, Manifold and furnace build at the default sizes of the coarse level with no tangled cell, and FoehnCraft's mesh check accepts all six (2027-01-01, Linux x86_64). 36 turned rooms and 175 round shapes have no tangled cell; the sides of a turned box keep their area to 1e-9. Several faces between two cells are judged as one face, as the solver sums them"
+tests = [
+  "crates/mesh-engine/tests/hex_cut.rs::the_furnace_is_cut_at_the_layer_top",
+  "crates/mesh-engine/tests/hex_cut.rs::what_the_core_cannot_do_yet_is_refused_by_name",
+  "crates/mesh-hexcut/tests/channel.rs::thin_layers_go_round_an_inner_edge",
+  "crates/mesh-hexcut/tests/channel.rs::three_planes_without_layers_meet_in_a_corner",
+  "crates/mesh-algorithms/tests/cut_layers.rs::layers_on_round_walls_are_not_tangled",
+  "crates/mesh-algorithms/tests/cut_layers.rs::bent_faces_of_thin_cells_are_taken_apart",
+  "crates/mesh-algorithms/tests/cut_layers.rs::a_wall_face_does_not_run_back_along_a_sharp_edge",
+  "crates/mesh-algorithms/tests/cut_layers.rs::feet_stay_on_the_edge_round_a_hole",
+  "crates/mesh-algorithms/tests/cut_layers.rs::a_tangled_cell_costs_no_layers",
+  "crates/mesh-cut/tests/bodies.rs::patches_end_at_the_edge_between_them",
+  "crates/mesh-engine/src/run_report.rs::faces_between_the_same_two_cells_are_one_face",
+]
+commands = []
+gaps = "Experimental, not the default. Two to six times the cells of the default core on curved walls; more steep and skewed faces than the default on the elbow and the tee; 2 of 16 furnace variants keep 2 tangled cells and are refused. Patches without layers must be flat; STEP, shells, zones, domains, layers.yield_on, opening layers, feature lines, cell merging and the Gmsh file are refused by name. No flow was computed on these meshes, and the Manifold was not built at the medium level"

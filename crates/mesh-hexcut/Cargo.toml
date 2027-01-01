@@ -1,0 +1,12 @@
+[package]
+name = "mesh-hexcut"
+description = "Octree cubes down to the wall, cut at flat patches without layers and at the top of the wall layers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mesh-algorithms.workspace = true
+mesh-core.workspace = true
+mesh-cut.workspace = true
+mesh-query.workspace = true
