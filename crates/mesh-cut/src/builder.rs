@@ -168,3 +168,56 @@ impl MeshBuilder {
         Ok((mesh, order))
     }
 }
+
+/// A box of equal cubes: `n` cells along x, y and z from the corner `lower`,
+/// edge length `h`. Its sides are the boundaries `xmin`, `xmax`, `ymin` and
+/// so on. A background to cut for tests and simple shapes.
+pub fn cubes(n: [usize; 3], lower: [f64; 3], h: f64) -> Mesh {
+    let mut points = Vec::with_capacity((n[0] + 1) * (n[1] + 1) * (n[2] + 1));
+    for k in 0..=n[2] {
+        for j in 0..=n[1] {
+            for i in 0..=n[0] {
+                let x = [i, j, k];
+                points.push([0, 1, 2].map(|d| lower[d] + h * x[d] as f64));
+            }
+        }
+    }
+    let p = |x: [usize; 3]| (x[0] + (n[0] + 1) * (x[1] + (n[1] + 1) * x[2])) as u32;
+    let c = |x: [usize; 3]| (x[0] + n[0] * (x[1] + n[1] * x[2])) as u32;
+    let mut b = MeshBuilder::new(points, n[0] * n[1] * n[2]);
+    for k in 0..=n[2] {
+        for j in 0..=n[1] {
+            for i in 0..=n[0] {
+                // the face at the lower end of this cell in each direction
+                let x = [i, j, k];
+                for d in 0..3 {
+                    let (u, v) = ((d + 1) % 3, (d + 2) % 3);
+                    if x[u] == n[u] || x[v] == n[v] {
+                        continue;
+                    }
+                    let mut ring = [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(a, e)| {
+                        let mut y = x;
+                        y[u] += a;
+                        y[v] += e;
+                        p(y)
+                    });
+                    let below = || {
+                        let mut y = x;
+                        y[d] -= 1;
+                        c(y)
+                    };
+                    let name = ["x", "y", "z"][d];
+                    if x[d] == 0 {
+                        ring.reverse();
+                        b.add_boundary(&ring, c(x), &format!("{name}min"));
+                    } else if x[d] == n[d] {
+                        b.add_boundary(&ring, below(), &format!("{name}max"));
+                    } else {
+                        b.add_interior(&ring, below(), c(x));
+                    }
+                }
+            }
+        }
+    }
+    b.finish().expect("a box of cubes is a mesh")
+}

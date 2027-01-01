@@ -3,7 +3,7 @@
 
 use mesh_cut::cut::{CutOptions, ImplicitBody, Sphere, cut, cut_both};
 use mesh_cut::layers::{Foot, LayerOptions, LayeredMesh, WallBody, cut_layered, cut_layered_both};
-use mesh_cut::{Geometry, Mesh, MeshBuilder};
+use mesh_cut::{Geometry, Mesh};
 use std::f64::consts::PI;
 
 type P = [f64; 3];
@@ -13,61 +13,7 @@ type P = [f64; 3];
 fn cubes(n: usize, flat: bool) -> Mesh {
     let h = 2.0 / n as f64;
     let (nz, z0) = if flat { (1, 0.0) } else { (n, -1.0) };
-    let at = |i: usize| -1.0 + 2.0 * i as f64 / n as f64;
-    let mut points = Vec::new();
-    for k in 0..=nz {
-        for j in 0..=n {
-            for i in 0..=n {
-                let z = if flat {
-                    k as f64 * h
-                } else {
-                    z0 + k as f64 * h
-                };
-                points.push([at(i), at(j), z]);
-            }
-        }
-    }
-    let p = |i: usize, j: usize, k: usize| (i + (n + 1) * (j + (n + 1) * k)) as u32;
-    let c = |i: usize, j: usize, k: usize| (i + n * (j + n * k)) as u32;
-    let mut b = MeshBuilder::new(points, n * n * nz);
-    // the face at the lower end of cell (i, j, k) in a direction, its normal
-    // towards that cell
-    let size = [n, n, nz];
-    for k in 0..=nz {
-        for j in 0..=n {
-            for i in 0..=n {
-                let x = [i, j, k];
-                for d in 0..3 {
-                    let (u, v) = ((d + 1) % 3, (d + 2) % 3);
-                    if x[u] == size[u] || x[v] == size[v] {
-                        continue;
-                    }
-                    let q = |a: usize, e: usize| {
-                        let mut y = x;
-                        y[u] += a;
-                        y[v] += e;
-                        p(y[0], y[1], y[2])
-                    };
-                    let mut ring = [q(0, 0), q(1, 0), q(1, 1), q(0, 1)];
-                    let below = || {
-                        let mut y = x;
-                        y[d] -= 1;
-                        c(y[0], y[1], y[2])
-                    };
-                    let name = ["x", "y", "z"][d];
-                    if x[d] == 0 {
-                        ring.reverse();
-                        b.add_boundary(&ring, c(i, j, k), &format!("{name}min"));
-                    } else if x[d] == size[d] {
-                        b.add_boundary(&ring, below(), &format!("{name}max"));
-                    } else {
-                        b.add_interior(&ring, below(), c(i, j, k));
-                    }
-                }
-            }
-        }
-    }
-    let m = b.finish().unwrap();
+    let m = mesh_cut::builder::cubes([n, n, nz], [-1.0, -1.0, z0], h);
     m.validate().unwrap();
     m
 }

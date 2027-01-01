@@ -51,7 +51,7 @@ again: it needs FC-14. Every cell is closed, and the volume is within 0.003 %
 of the STL. The tube's area is 0.75 % small (chords of the circle; the median
 dual 1.3 %). No flow was solved on these meshes.
 
-**Two faults of the columns, both in FoehnCraft's code today:**
+**Two faults of the columns, both in FoehnCraft's code at that time:**
 
 - **Patch rims.** A column takes one patch for all its wall faces and is not
   split at a rim inside a flat wall, so the rim follows the cubes in steps.
@@ -60,7 +60,8 @@ dual 1.3 %). No flow was solved on these meshes.
 - **Bent side faces.** The side faces between two columns are joined into one
   where the top edge runs straight. Round a tube the feet bend below a
   straight top edge, and the joined face passes through its neighbours.
-  Remedy: join only where the feet run straight too.
+  Remedy: join only where the feet run straight too. Fixed in `mesh-cut`, see
+  below.
 
 **Left open by the trial.** With the chamber turned against the cubes by 17
 degrees no cell is tangled, 293 faces have a skewness above 0.9; at 30 degrees
@@ -108,6 +109,28 @@ box, turned box, fins and sphere, in backgrounds of cubes, tetrahedra and
 polyhedra, cut only or with layers, with and without the solid kept,
 `keep_first` 0 and 1. All points, faces, cells, layer numbers and reports are
 the same to the last bit. Nothing in KoflCraft calls the crate yet.
+
+### Tangled layer cells
+
+Measured on round bodies given by a formula (spheres and cylinders with round
+ends, turned by 0 to 40 degrees, 8 to 20 cubes across the box, five layers),
+with the test of CORE-09, each face as it is stored:
+
+| | Shapes | Shapes with tangled cells | Tangled cells in the worst shape |
+|---|---:|---:|---:|
+| As it came from FoehnCraft | 48 | 46 | 32 |
+| Side faces joined only where the feet run straight (1 degree) | 48 | 16 | 9 |
+| And no L-shaped columns on a bent wall | 48 | 1 | 5 |
+| The same on more sizes and angles | 175 | 3 | 5 |
+
+The second cause was not seen in the trial: a small column that joins a
+neighbour can make an L-shaped wall face. Such a face is a fan about the mean
+of its points, which lies outside the L; on a bent wall the fan cuts through
+the faces beside it. Small columns now stay alone there unless their cells
+would be poor. It also removes most faces above 70 degrees on these shapes.
+The three shapes left have one top that the cut itself made L-shaped. Cutting
+such tops in two was tried and not kept: it tangled cells on two other shapes.
+FoehnCraft's 30 tests of the cut and the layers pass with both changes.
 
 ## Patents (LIC-16)
 

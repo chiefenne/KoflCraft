@@ -1,0 +1,1 @@
+- **Layers of the cut core on round walls no longer tangle.** In `mesh-cut` the side faces between two layer columns are one face only where the wall runs straight, and small columns do not join into an L shape on a bent wall. On 48 round test shapes 46 had tangled cells before and 1 has now ([note](research/hex-core-cut.md)).

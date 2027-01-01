@@ -18,6 +18,7 @@ block-smoother = { path = "crates/block-smoother" }
 mesh-core = { path = "crates/mesh-core" }
 mesh-features = { path = "crates/mesh-features" }
 mesh-query = { path = "crates/mesh-query" }
+mesh-cut = { path = "crates/mesh-cut" }
 mesh-layers = { path = "crates/mesh-layers" }
 mesh-porous = { path = "crates/mesh-porous" }
 mesh-step = { path = "crates/mesh-step" }
