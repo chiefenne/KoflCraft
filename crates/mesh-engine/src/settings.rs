@@ -122,6 +122,11 @@ pub struct LayerSettings {
     pub first_height: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub growth: Option<f64>,
+    /// The first layers that keep their height where a stack is squeezed
+    /// in a narrow gap or a corner; the layers outside them take the loss.
+    /// Absent or 0: every layer takes its share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_first: Option<usize>,
     /// Planar patches that grow no layers: the layers of the walls around
     /// run straight into them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -931,6 +936,7 @@ fn resolve_surface(
     scaffold.hex_core = a.hex_core;
     scaffold.merge_cells_above = a.merge_cells_above;
     scaffold.plain_layer_growth = a.plain_layer_growth.unwrap_or(false);
+    scaffold.keep_first_layers = s.layers.keep_first.unwrap_or(0);
     scaffold.flat_wall_faces = a.flat_wall_faces.unwrap_or(false);
     for (name, &v) in a.tolerance_of.iter().flatten() {
         if v > build.tolerance {
@@ -949,6 +955,14 @@ fn resolve_surface(
         }
     }
     partition.layers_yield = s.layers.yield_on.clone();
+    if let Some(keep) = s.layers.keep_first
+        && keep >= partition.layers
+    {
+        return Err(invalid(format!(
+            "layers.keep_first ({keep}) must be below layers.count ({}): the layers outside the kept ones take the loss where a stack is squeezed, so at least one must be left",
+            partition.layers
+        )));
+    }
     let mut notes = Vec::new();
     for name in &s.layers.yield_on {
         if partition.no_layers.contains(name) {
@@ -1517,6 +1531,7 @@ fn written_out(
             count: Some(p.layers),
             first_height: Some(p.first_thickness),
             growth: Some(p.growth),
+            keep_first: (scaffold.keep_first_layers > 0).then_some(scaffold.keep_first_layers),
             none_on: p.no_layers.clone(),
             yield_on: p.layers_yield.clone(),
             // version 3 keeps what was asked for: a default stays free to

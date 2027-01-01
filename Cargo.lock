@@ -400,6 +400,7 @@ dependencies = [
  "block-smoother",
  "mesh-core",
  "mesh-geometry",
+ "mesh-layers",
  "mesh-query",
  "mesh-step",
 ]
@@ -496,6 +497,10 @@ dependencies = [
  "mesh-quality",
  "serde",
 ]
+
+[[package]]
+name = "mesh-layers"
+version = "1.2.0"
 
 [[package]]
 name = "mesh-mcp"

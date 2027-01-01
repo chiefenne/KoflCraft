@@ -393,6 +393,10 @@ pub struct ScaffoldConfig {
     /// ([`duct::Scaffold::plain_growth`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub plain_layer_growth: bool,
+    /// The first layers that keep their height where a stack is squeezed
+    /// (`layers.keep_first`; 0: every layer takes its share).
+    #[serde(default, skip_serializing_if = "keeps_none")]
+    pub keep_first_layers: usize,
     /// Leave the corners of the cells' wall faces on the flat triangles of
     /// the surface mesh. Otherwise, with a STEP file, they are moved onto
     /// its faces and edge curves ([`duct::WallLift`]).
@@ -1785,6 +1789,7 @@ fn generate_run(
         }
         scaffold_report = Some(report);
         input.plain_growth = spec.plain_layer_growth;
+        input.keep_first_layers = spec.keep_first_layers;
         if let Some(above) = spec.merge_cells_above {
             if spec.core == CoreKind::Voronoi {
                 return Err(invalid(
@@ -2884,6 +2889,7 @@ pub(crate) fn mesh_surface(
         hex_core: None,
         merge_cells_above: None,
         plain_layer_growth: false,
+        keep_first_layers: 0,
         flat_wall_faces: false,
         tolerance_of: Default::default(),
     };
@@ -3331,6 +3337,7 @@ pub fn setup(
             hex_core: None,
             merge_cells_above: None,
             plain_layer_growth: false,
+            keep_first_layers: 0,
             flat_wall_faces: false,
             tolerance_of: Default::default(),
         }),
@@ -5441,9 +5448,16 @@ fn growth_json(g: &duct::LayerGrowth, faces: &duct::LayerFaces) -> serde_json::V
         "sliding": g.sliding,
         "mean_share": g.mean_share,
         "least_share": g.least_share,
+        "kept_first": g.kept_first,
+        "first_thinner": g.first_thinner,
+        "least_first_share": g.least_first_share,
         "largest_step": g.largest_step,
         "non_orthogonality": {"beside": angles(&faces.beside), "over": angles(&faces.over)},
     })
+}
+
+fn keeps_none(n: &usize) -> bool {
+    *n == 0
 }
 
 fn voronoi_json(v: &duct::VoronoiStats) -> Value {

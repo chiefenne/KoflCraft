@@ -428,6 +428,7 @@ used as it is or refused, never changed.
 | `size.min`, `size.max` | smallest and largest cell size, in the unit of the geometry (`--min-size`, `--max-size`) |
 | `size.sources` | local sizes from datum objects and coordinate regions, as `grading.add` writes them ([below](#editing-the-settings-with-tools)); `size.frames` names their frames |
 | `layers.count`, `layers.first_height`, `layers.growth` | the wall layers: how many, the height of the first cell at the wall, the growth from layer to layer |
+| `layers.keep_first` | how many of the first layers keep their height where the stack does not fit (a narrow gap, a tight corner); the layers outside them take the loss. Default 0: every layer gets thinner by the same share. Must be below `layers.count` ([details](nonconvex-duct.md#layers-in-corners)) |
 | `layers.none_on` | planar patches that grow no layers; the layers of the walls around run straight into them (symmetry-like side walls) |
 | `layers.yield_on` | planar patches whose layers yield to the walls that cross them |
 | `layers.openings.count`, `.first_height`, `.growth` | layers along the flow at the inlets and outlets: how many (default 3, 0 turns them off), the height of the first one, at the polyhedra (a length, or `"cell"`, the default: the average length of the cells there), the growth from there to the opening (default 1.2) ([below](#layers-at-the-openings)) |

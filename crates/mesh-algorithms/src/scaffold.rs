@@ -1336,6 +1336,7 @@ pub fn build_with_mirrors(
             layer_limit: Vec::new(),
             merge_above: None,
             plain_growth: false,
+            keep_first_layers: 0,
             lift: Default::default(),
             joined: Default::default(),
         },

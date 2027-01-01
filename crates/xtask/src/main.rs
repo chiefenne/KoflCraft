@@ -23,6 +23,8 @@ const LAYERS: &[(&str, u8)] = &[
     ("mesh-features", 0),
     // shared with FoehnCraft and MurmelCraft: no dependencies at all
     ("mesh-query", 0),
+    // shared with FoehnCraft: the rules of wall layers, no dependencies
+    ("mesh-layers", 0),
     ("mesh-step", 0),
     // shared with MurmelCraft (FS-01): the flow space of a CAD part, on
     // mesh-step alone (see ALLOWED)
@@ -104,6 +106,9 @@ const SHARED: &[(&str, &[&str])] = &[(
         "mesh-algorithms",
         "mesh-core",
         "mesh-geometry",
+        // through mesh-algorithms: the heights of a layer stack, no
+        // dependencies of its own
+        "mesh-layers",
         "mesh-query",
         "mesh-step",
         "serde",
@@ -117,6 +122,7 @@ const FRONT_ENDS: &[&str] = &["mesh-cli", "mesh-mcp"];
 const BELOW_TOOLS: &[&str] = &[
     "mesh-core",
     "mesh-query",
+    "mesh-layers",
     "mesh-flow",
     "mesh-porous",
     "mesh-geometry",
