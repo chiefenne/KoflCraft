@@ -1,0 +1,1 @@
+- **Layers in the shared crate `mesh-cut`: retries at tangled cells only where the program asks for them (`LayerOptions::untangle`).** The experimental core `hex_cut` of `kofl mesh` asks for them and keeps its meshes. A program whose solver takes such cells, like FoehnCraft, keeps its full layers and its run time.

@@ -162,6 +162,7 @@ pub(super) struct ColumnReport {
     pub solid_failed: usize,
 }
 
+#[derive(Clone)]
 pub(super) struct Grown {
     pub mesh: Mesh,
     /// The cell of the outer cut every cell of the background part comes
@@ -1660,19 +1661,25 @@ impl Builder<'_> {
         // below: there the pieces on a line close, and with them their
         // column
         let (mut on, mut close) = (Vec::new(), Vec::new());
+        // (a spike closes only against tangled cells: the rest of the face
+        // can come to lie behind the centre of its cell, or of one of its two
+        // cells between two regions)
+        let mut bare = Vec::new();
         for (c, v) in members.iter().enumerate() {
             if !kept(pieces[v[0] as usize].body) {
                 on.push(rings[c].as_slice());
                 close.push(line[c]);
+                bare.push(self.opt.untangle);
                 continue;
             }
             for p in v.iter().map(|&i| &pieces[i as usize]) {
                 let ((sb, _), (st, _)) = (self.area(&p.ring, 0.0), self.area(&p.ring, 1.0));
                 on.push(p.ring.as_slice());
                 close.push(line[c] || (first[c] != u32::MAX && self.on_line(&p.ring, sb, st)));
+                bare.push(false);
             }
         }
-        let zip = self.zip(&on, &close, &pid, &points);
+        let zip = self.zip(&on, (&close, &bare), &pid, &points);
         // a wall ring through `r` (corners), with the points of the zips
         let foot_ring = |r: &[u32], open: bool| {
             let mut q: Vec<u32> = Vec::new();
@@ -2264,13 +2271,19 @@ impl Builder<'_> {
     /// end of the shorter one, until nothing is left between the edges. The
     /// sides on both sides of an edge take its new points, so they close on
     /// the line without a wall face.
-    fn zip(&self, rings: &[&[u32]], line: &[bool], pid: &[u32], points: &[P3]) -> Zip {
+    fn zip(
+        &self,
+        rings: &[&[u32]],
+        (line, bare): (&[bool], &[bool]),
+        pid: &[u32],
+        points: &[P3],
+    ) -> Zip {
         let nl = self.opt.count;
         let at = |i: u32| pid[i as usize * (nl + 1)];
         let x = |i: u32| points[i as usize];
         let mut z = Zip::default();
         // the points round a slanted edge of the body can have feet that run
-        // along it there and back: that spike of the wall face closes too
+        // along it there and back: that spike of a `bare` wall closes too
         let thin = SPIKE * self.opt.fractions()[1] * self.full;
         for (j, r) in rings.iter().enumerate() {
             let feet: Vec<u32> = r.iter().map(|&i| at(i)).collect();
@@ -2292,7 +2305,7 @@ impl Builder<'_> {
                     let (a, b) = (sub(x(p), x(q[i])), sub(x(n), x(q[i])));
                     let (la, lb) = (norm(a), norm(b));
                     let off = norm(cross(a, b)) / la.max(lb).max(f64::MIN_POSITIVE);
-                    if !line[j] && (off > thin || dot(a, b) < 0.9 * la * lb) {
+                    if !line[j] && (!bare[j] || off > thin || dot(a, b) < 0.9 * la * lb) {
                         continue;
                     }
                     let c = dot(a, b) / (la * lb).max(f64::MIN_POSITIVE);

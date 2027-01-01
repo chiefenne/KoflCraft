@@ -244,6 +244,7 @@ fn stacked(n: usize, body: &dyn WallBody, first: f64) -> Result<LayeredMesh, Str
         first_height: first * h,
         growth: 1.3,
         count: 5,
+        untangle: true,
         ..Default::default()
     };
     let m = cubes([n; 3], [-1.0; 3], h);

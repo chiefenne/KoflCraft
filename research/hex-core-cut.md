@@ -194,11 +194,19 @@ and Manifold gave three causes:
   top can run along the edge there and back. That spike of the wall face has no
   area. It now closes, as the wedges over a straight edge always did.
 
-Where a tangled cell stays, its column is tried another way for up to six
-rounds. The feet stay on the edges of the wall at first: without that, the
-sides of a turned box lost up to 0.13 % of their area. Then the best mesh so far is taken, so a tangled cell never costs
-layers or the mesh: the first version without that way back lost the mesh on
-turned rods with thin layers.
+Where a tangled cell stays, `LayerOptions::untangle` decides. KoflCraft refuses
+such a mesh, so its core sets it: the spikes close, and the column is tried
+another way for up to six rounds, with a thinner stack if nothing else helps.
+The feet stay on the edges of the wall at first: without that, the sides of a
+turned box lost up to 0.13 % of their area. Then the best mesh so far is taken,
+so a tangled cell never costs the mesh. FoehnCraft's solver takes these cells
+and leaves it off: with it, a fin on a plate took 7 rounds in place of 1, 93 %
+of the wall in place of 100 % had the full stack, and another turned fin got a
+cell that gives back its own value in the explicit part of the diffusion (1.00,
+from where on the value grows, in place of 0.50).
+
+The faces are taken apart only once the mesh has no other fault, and the faces
+of a cell where the pieces make one stay whole.
 
 | | Tangled cells before | After |
 |---|---:|---:|

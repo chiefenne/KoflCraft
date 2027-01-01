@@ -100,6 +100,21 @@ impl Shell {
         side(s, a, t, b) || side(t, b, s, a)
     }
 
+    /// The number of pairs of triangles that pass through each other, one of
+    /// them at least in a face of `faces`.
+    fn crossings_of(&self, faces: &[usize]) -> usize {
+        let n = self.ids.len();
+        let own: Vec<bool> = self.face.iter().map(|f| faces.contains(f)).collect();
+        (0..n)
+            .filter(|&i| own[i])
+            .map(|i| {
+                (0..n)
+                    .filter(|&j| (j > i || !own[j]) && self.cross(i, j))
+                    .count()
+            })
+            .sum()
+    }
+
     /// The faces of every pair of triangles that pass through each other.
     fn crossings(&self) -> Vec<[usize; 2]> {
         let n = self.ids.len();
@@ -331,17 +346,20 @@ fn pinched(m: &Mesh, c: usize, parts: &Parts, more: &Parts) -> bool {
     edges.windows(2).any(|w| w[0] == w[1])
 }
 
-/// The state of some cells: how many are pinched or tangled, and how often.
+/// The state of some cells with the faces `set` in other pieces: how many
+/// are pinched or tangled, and how often. With each cell stand the crossings
+/// of its other faces.
 fn score(
     shell: &mut Shell,
     m: &Mesh,
-    cells: &BTreeSet<usize>,
+    cells: &[(usize, usize)],
+    set: &[usize],
     parts: &Parts,
     more: &Parts,
 ) -> (usize, usize) {
-    cells.iter().fold((0, 0), |(a, b), &c| {
+    cells.iter().fold((0, 0), |(a, b), &(c, rest)| {
         load(shell, m, c, parts, more);
-        let n = shell.crossings().len();
+        let n = rest + shell.crossings_of(set);
         let worst = if pinched(m, c, parts, more) { 1000 } else { 0 };
         (a + worst + usize::from(n > 0), b + n)
     })
@@ -360,13 +378,22 @@ pub(crate) fn tangled(m: &Mesh, geo: &Geometry) -> Vec<usize> {
         .collect()
 }
 
-/// Takes the faces apart that make the cells `bad` tangled, and returns the
-/// new mesh, if there is one, and the cells that stay tangled.
+/// What [`untangle`] makes.
+pub(crate) struct Untangled {
+    /// The new mesh, if there is one.
+    pub mesh: Option<Mesh>,
+    /// The cells that stay tangled.
+    pub left: Vec<usize>,
+}
+
+/// Takes the faces apart that make the cells `bad` tangled, but for those in
+/// `whole`.
 pub(crate) fn untangle(
     m: &Mesh,
     geo: &Geometry,
     bad: &[usize],
-) -> Result<(Option<Mesh>, Vec<usize>), String> {
+    whole: &HashSet<usize>,
+) -> Result<Untangled, String> {
     let ni = m.n_interior_faces();
     let none = Parts::new();
     let mut parts = Parts::new();
@@ -404,12 +431,14 @@ pub(crate) fn untangle(
             let mut faces: Vec<usize> = shell.crossings().into_iter().flatten().collect();
             faces.sort_unstable();
             faces.dedup();
-            faces.retain(|f| !parts.contains_key(f) && m.face(*f).len() > 3);
+            faces.retain(|f| !parts.contains_key(f) && !whole.contains(f) && m.face(*f).len() > 3);
             // each face alone, then all of them
             let mut sets: Vec<Vec<usize>> = faces.iter().map(|&f| vec![f]).collect();
             if faces.len() > 1 {
                 sets.push(faces);
             }
+            // the crossings of these cells as they are
+            let mut known: BTreeMap<usize, Vec<[usize; 2]>> = BTreeMap::new();
             let mut best: Option<((usize, usize), Parts)> = None;
             for set in sets {
                 let cells: BTreeSet<usize> = set.iter().flat_map(|&f| sides(f)).collect();
@@ -425,7 +454,17 @@ pub(crate) fn untangle(
                         Some(v) => v.iter().for_each(|r| add(r)),
                     }
                 }
-                let before = score(&mut shell, m, &cells, &parts, &none);
+                let cells: Vec<(usize, usize)> = (cells.into_iter())
+                    .map(|c| {
+                        let all = known.entry(c).or_insert_with(|| {
+                            load(&mut shell, m, c, &parts, &none);
+                            shell.crossings()
+                        });
+                        let rest = all.iter().filter(|p| !p.iter().any(|f| set.contains(f)));
+                        (c, rest.count())
+                    })
+                    .collect();
+                let before = score(&mut shell, m, &cells, &set, &parts, &none);
                 for aim in [Aim::Short, Aim::Flat, Aim::Round] {
                     let more: Parts = (set.iter())
                         .filter_map(|&f| {
@@ -436,7 +475,7 @@ pub(crate) fn untangle(
                     if more.is_empty() {
                         continue;
                     }
-                    let now = score(&mut shell, m, &cells, &parts, &more);
+                    let now = score(&mut shell, m, &cells, &set, &parts, &more);
                     if now >= before {
                         continue;
                     }
@@ -465,7 +504,7 @@ pub(crate) fn untangle(
         }
     }
     if parts.is_empty() {
-        return Ok((None, left));
+        return Ok(Untangled { mesh: None, left });
     }
     let mut b = MeshBuilder::new(m.points.clone(), m.n_cells);
     b.allow_shared_pairs();
@@ -488,5 +527,8 @@ pub(crate) fn untangle(
             }
         }
     }
-    Ok((Some(b.finish()?), left))
+    Ok(Untangled {
+        mesh: Some(b.finish()?),
+        left,
+    })
 }
