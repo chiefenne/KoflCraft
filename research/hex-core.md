@@ -51,4 +51,6 @@ At the fixture's own `max_size` 0.25 the median dual has 3,917 core cells (bulk 
 
 **Outcome (maintainer, card of 2026-11-25):** the hex core wins on build time and faces but not on cells, so it is merged as an opt-in expert setting (`"core": "hex_core"`) and does **not** join the region menu yet. Next lead to make it compete: a cheaper transition, either a coarser shell triangulation (cube faces as single polygons, fewer shell vertices) or a cut-cell boundary on the layer top (ALG-08, STAR trimmer style) in place of the dual gap.
 
+**Update 2027-01-01.** Measured again with today's layers (polygon prisms): 122,468 cells against 105,205 of the median dual, 16 % more, because the layer cells became fewer and the transition did not. The maintainer decided to cut the cubes at the layer top instead: [hex-core-cut.md](hex-core-cut.md).
+
 **Limits of the prototype.** One fluid region; median dual only (no Voronoi core, no `layers_yield`); built scaffold only; the octree does not follow the grading field's anisotropy; the inside test is ray parity (a ray along +x, nudged off the lattice); cubes at a non-manifold edge or corner of the shell are dropped (43 to 80 on the furnace) rather than added.
