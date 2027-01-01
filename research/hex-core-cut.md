@@ -1,7 +1,7 @@
 # Cutting the hex core at the layer top
 
-Design note for ALG-08 and MD-27 (rule ALG-16), 2027-01-01. Nothing of it is
-built in KoflCraft yet. It replaces the polyhedral transition of
+Design note for ALG-08 and MD-27 (rule ALG-16), 2027-01-01. Built so far: the
+shared crate, which no mesh of KoflCraft uses yet. It replaces the polyhedral transition of
 [hex-core.md](hex-core.md) once the cut core passes the limits below as a core
 of `kofl mesh`.
 
@@ -80,8 +80,7 @@ menu or replaces today's hex core.
 
 1. This note and the requirements.
 2. The shared crate: FoehnCraft's `cut.rs` and `layers/` move here with their
-   tests, same results. It starts after FoehnCraft's pull request 673 (gap
-   rule of `mesh-layers`) is merged and uses `mesh-layers`.
+   tests, same results. Built 2027-01-01 as `mesh-cut`, see below.
 3. FoehnCraft uses the crate; its meshes stay the same to the last bit.
 4. Both faults above fixed in the crate, each with a failing test first;
    several faces between two cells in the files of both programs (FC-14).
@@ -94,6 +93,21 @@ menu or replaces today's hex core.
 8. Guide, recipe, picture; today's transition goes if the cut wins.
 
 One fluid region, as the hex core today. The median dual stays the default.
+
+## The shared crate `mesh-cut`
+
+`cut.rs` and `layers/` come from FoehnCraft at c40724e (its pull request 673,
+so with the gap rule of `mesh-layers`). The crate has a small mesh of its own
+(faces with an owner and a neighbour, named boundaries, zones) instead of
+FoehnCraft's, which also carries periodic pairs and the parts of a mesh split
+over several computers; FoehnCraft copies its mesh in and out. Volumes, areas
+and centres are computed with the same arithmetic in the same order.
+
+Checked against FoehnCraft on 66 meshes: cylinder, two walls close together,
+box, turned box, fins and sphere, in backgrounds of cubes, tetrahedra and
+polyhedra, cut only or with layers, with and without the solid kept,
+`keep_first` 0 and 1. All points, faces, cells, layer numbers and reports are
+the same to the last bit. Nothing in KoflCraft calls the crate yet.
 
 ## Patents (LIC-16)
 

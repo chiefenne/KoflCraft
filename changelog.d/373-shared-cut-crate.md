@@ -1,0 +1,1 @@
+- **The cut at the layer top as a shared crate.** `mesh-cut` cuts a body out of a background mesh and grows the wall layers from the cut faces back to the wall. It comes from FoehnCraft, which is to use it from here, and gives the same meshes to the last bit. No mesh of KoflCraft uses it yet ([note](research/hex-core-cut.md)).

@@ -34,6 +34,9 @@ const LAYERS: &[(&str, u8)] = &[
     ("mesh-porous", 0),
     // shared with FoehnCraft (pinned by a tag): no dependencies at all
     ("block-smoother", 0),
+    // shared with FoehnCraft: the cut of a background mesh and the layers
+    // under it, on block-smoother, mesh-layers and mesh-query
+    ("mesh-cut", 1),
     ("mesh-geometry", 1),
     ("mesh-quality", 1),
     ("mesh-algorithms", 2),
@@ -123,6 +126,7 @@ const BELOW_TOOLS: &[&str] = &[
     "mesh-core",
     "mesh-query",
     "mesh-layers",
+    "mesh-cut",
     "mesh-flow",
     "mesh-porous",
     "mesh-geometry",

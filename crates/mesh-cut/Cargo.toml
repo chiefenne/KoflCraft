@@ -1,0 +1,13 @@
+[package]
+name = "mesh-cut"
+description = "Cuts a body out of a background mesh and grows wall layers from the cut faces back to the wall (shared by FoehnCraft and KoflCraft)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+block-smoother.workspace = true
+mesh-layers.workspace = true
+mesh-query.workspace = true
+rayon.workspace = true
+serde.workspace = true
