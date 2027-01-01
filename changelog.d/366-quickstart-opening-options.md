@@ -1,1 +1,1 @@
-- **The quick start shows how to set the layers for each opening** ([quick start](docs/quickstart.md#3-is-the-mesh-good)).
+- **The quick start shows how to set the layers for each opening** ([quick start](docs/quickstart.md#4-the-layers-at-the-openings)).

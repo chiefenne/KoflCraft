@@ -257,7 +257,8 @@ two inlets, one outlet. The two meshes differ only in the cell size inside
 (2 to 5 mm and 1.2 to 2.5 mm). The two wall layers stay the same, 1.2 mm
 and 1.44 mm, because the wall functions of the solver need a thick first
 cell (mean y⁺ 31 and 30). The [quick start](../quickstart.md) explains
-every step, and FoehnCraft solves both meshes.
+the settings, and the [FoehnCraft quick start](https://github.com/chiefenne/Foehncraft/blob/main/docs/quickstart.md)
+solves both meshes.
 
 ![A cut through the pipe on the coarse and the finer mesh: thin layers along the wall, polyhedral cells inside](../figures/quickstart/cut.jpg)
 

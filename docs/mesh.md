@@ -1,6 +1,6 @@
 # `kofl mesh`: one command for every mesh
 
-New here? The [quick start](quickstart.md) makes a first mesh step by step.
+New here? The [quick start](quickstart.md) explains a first mesh step by step.
 
 `kofl mesh` builds a mesh from a geometry file. How it meshes is a matter of
 settings, not of the command: there is one command and one settings file.
