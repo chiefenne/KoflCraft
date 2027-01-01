@@ -57,6 +57,7 @@ dual 1.3 %). No flow was solved on these meshes.
   split at a rim inside a flat wall, so the rim follows the cubes in steps.
   Remedy: split the tops along the rim, move points of the cut nearer than
   0.35 of an edge length onto it, and name every wall face by its own place.
+  Fixed in `mesh-cut`, see below.
 - **Bent side faces.** The side faces between two columns are joined into one
   where the top edge runs straight. Round a tube the feet bend below a
   straight top edge, and the joined face passes through its neighbours.
@@ -131,6 +132,25 @@ would be poor. It also removes most faces above 70 degrees on these shapes.
 The three shapes left have one top that the cut itself made L-shaped. Cutting
 such tops in two was tried and not kept: it tangled cells on two other shapes.
 FoehnCraft's 30 tests of the cut and the layers pass with both changes.
+
+### Patch rims
+
+A body can name the rims of patches that end inside a flat wall
+(`WallBody::rims`), such as the opening of a duct in an end wall. The tops are
+split along them before the columns grow. A point of the cut that is moved onto
+a rim goes back if a cell there loses its shape, which was the open point of
+the trial. Circles of 32 and 48 sides and squares, straight and turned, on 9,
+14 and 20 cubes: opening and wall have their area to 1e-5 (before: a circle on
+9 cubes was 5 % too large), no bad face, full layers.
+
+Where two patches meet at an edge of the body, every wall face takes the patch
+it lies on and not the one nearest to its top. On a turned box with a name for
+each side, 14 cubes across, every side has its exact area (before: 3 % off).
+
+**Seen on the way, not fixed:** a stack thinner than about half a cube (here
+four layers, together 0.32 or 0.43 of one) cuts off sharp outer edges of a
+body: 2 to 9 % of a side on the turned box with 14 and 16 cubes. The octree has to be fine enough
+at such edges.
 
 ## Patents (LIC-16)
 

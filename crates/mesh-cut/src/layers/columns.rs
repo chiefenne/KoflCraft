@@ -489,7 +489,7 @@ pub(super) fn grow(
         b.hug();
         b.bends();
         b.snap();
-        let pieces = b.split(&|c, n| cell_size(origin[c] as usize, n))?;
+        let pieces = b.split(below.is_none(), &|c, n| cell_size(origin[c] as usize, n))?;
         if pass < CLEAVE {
             let cut = b.wrapped(first_wall, &pieces);
             if !cut.is_empty() {
@@ -1095,6 +1095,7 @@ impl Builder<'_> {
     /// Cuts the tops along the edges of the body.
     fn split(
         &mut self,
+        by_place: bool,
         cell_size: &(dyn Fn(usize, P3) -> f64 + Sync),
     ) -> Result<Vec<Piece>, Fault> {
         let mut out = Vec::new();
@@ -1143,7 +1144,7 @@ impl Builder<'_> {
             let (f, body) = self.tops[t];
             let owner = self.mesh.owner[f];
             for r in parts {
-                let (sb, _) = self.area(&r, 0.0);
+                let (sb, foot) = self.area(&r, 0.0);
                 let (st, _) = self.area(&r, 1.0);
                 let (ab, at) = (norm(sb), norm(st));
                 let flat = r.iter().all(|&i| self.corners[i as usize].flat);
@@ -1157,6 +1158,13 @@ impl Builder<'_> {
                 } else {
                     scale(sb, -1.0 / ab)
                 };
+                // a patch may end at an edge below the top: each part takes
+                // the one it lies on
+                let own = || {
+                    let w = self.wall.body.closest(foot)?;
+                    (dot(w.normal, normal) > EDGE_COS).then(|| self.wall.body.patch(w.point))
+                };
+                let body = (by_place && !line).then(own).flatten().unwrap_or(body);
                 out.push(Piece {
                     size: cell_size(owner as usize, normal),
                     ring: r,
