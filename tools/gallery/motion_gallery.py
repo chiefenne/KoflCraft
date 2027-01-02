@@ -788,7 +788,7 @@ def draw_weights(entry, spec, folder):
         ax = fig.add_subplot(grid[1, k])
         ax.add_collection(PolyCollection(polys, facecolors="#eef2f7", edgecolors=INK, linewidths=0.3))
         frame(ax, zoom, title)
-    figure = FIGURES / spec["figure"]
+    figure = folder / spec["figure"]  # stays in the work folder, not in the docs
     fig.savefig(figure, dpi=150)
     plt.close(fig)
     return figure
@@ -861,7 +861,7 @@ def draw_plan(entry, spec, folder):
             ax.set_ylabel("x along the cylinder axis, mm", fontsize=8, color=MUTED)
         for side in ax.spines.values():
             side.set_color(GRID)
-    figure = FIGURES / spec["figure"]
+    figure = folder / spec["figure"]  # stays in the work folder, not in the docs
     fig.savefig(figure, dpi=150)
     plt.close(fig)
     return figure
@@ -1031,7 +1031,7 @@ def main():
             figure = draw_handover(name, spec, folder)
         else:
             figure = draw(name, spec, folder / spec["draw"])
-        print(f"{name}: {figure.relative_to(REPO)}")
+        print(f"{name}: {figure}")
 
 
 if __name__ == "__main__":

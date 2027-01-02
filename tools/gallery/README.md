@@ -103,7 +103,8 @@ The entry `engine-planner` copies `flat.stl`, its patch map and
 `settings.json` of `test-fixtures/engine-chamber/` into its folder, lets
 `motion.build` plan a valve cycle from the STL (`"case": "stl"`, about 15
 minutes) and draws the valve lift, the epochs with the angle of each mesh,
-and the cut of three of the meshes at the valve.
+and the cut of three of the meshes at the valve. The pictures of these two
+entries stay in the work folder; the gallery page does not show them.
 
 [finned_pipe_gallery.py](finned_pipe_gallery.py) draws the mesh and the
 temperature of the finned pipe (gallery 242) from FoehnCraft's result:

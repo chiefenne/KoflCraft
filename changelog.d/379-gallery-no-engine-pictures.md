@@ -1,0 +1,1 @@
+- The gallery page of the meshes that move no longer shows pictures of the engine chamber; its two entries keep their commands and numbers.

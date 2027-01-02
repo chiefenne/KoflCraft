@@ -1264,12 +1264,76 @@ engine geometry, and no flow has been computed on them yet.
 <a id="motion-engine-chamber-valve"></a>
 ### 140. A valve that moves in a mesh of kofl mesh
 
-[Picture and commands](gallery/motion.md#engine-chamber-valve)
+A motion bundle from a mesh file of any geometry: the engine chamber of
+[test-fixtures/engine-chamber](../test-fixtures/engine-chamber/README.md)
+(bore 86 mm, an offset valve with a 45 degree seat), meshed by `kofl mesh`
+and given to `motion.build` with `"case": "mesh"`. From the folder
+`examples/gallery/motion/engine-chamber-valve/`:
+
+```
+kofl mesh ../../../../test-fixtures/engine-chamber/chamber.stl chamber --settings ../../../../test-fixtures/engine-chamber/settings.json
+kofl motion build valve-chamber.json valve-chamber
+kofl motion check valve-chamber
+```
+
+`valve-chamber.json` names the mesh file, the angle where the valve stands
+as the file has it (`rest` 0, lift 8 mm), and the valve by its patches:
+`valve_head` moves with it, `valve_stem` slides along it in its guide, the
+`liner` is a wall the valve slides along; every other patch is fixed. The
+law is harmonic with `amplitude` 1.5 mm, so the valve closes by 1.5 mm at
+180 degrees and comes back.
+
+Every node gets a weight by radial basis functions (the default, 5.3 s for
+248,251 points): 1 on the valve, 0 on the fixed walls, blending in
+between. The mesh has faces of 86.4 degrees at rest, on top of the wall
+layers, so the limit of 75 degrees is raised to the stored mesh: its worst
+value plus 2 degrees (88.4), capped at 89.9. Moved, the worst face reaches
+87.3 degrees at 180 degrees, a face of 82.1 degrees at rest near the edge
+of the seat. The report names that face and its
+position; `motion check` replays the bundle with every check passed.
+
+One mesh lets the valve close by about 1.75 mm before a face passes the
+limit (it opens 8 mm, [research/motion-node-weights.md](../research/motion-node-weights.md)):
+a whole valve lift needs several meshes, each stored at its own angle, and
+the hand-over between them. Two meshes of this chamber from `kofl mesh`
+(lift 8 and 7.6 mm, stored at 0 and 180 degrees) hand over at both events
+to 1e-14 in rows and columns (about 297,000 overlaps each), and the bundle replays; that is a step
+of `python3 tools/checks/motion_weights.py`. Choosing those angles is the
+epoch planner of the next entry.
 
 <a id="motion-engine-planner"></a>
 ### 144. KoflCraft chooses the meshes of a valve cycle
 
-[Picture and commands](gallery/motion.md#engine-planner)
+The same chamber with the flat valve
+([test-fixtures/engine-chamber/flat.stl](../test-fixtures/engine-chamber/README.md)),
+but no mesh is given: `motion.build` with `"case": "stl"` gets the STL,
+the settings of `kofl mesh` and the valve, and plans the cycle itself.
+From the folder `examples/gallery/motion/engine-planner/`, with
+`flat.stl`, `flat.patches.json` and `settings.json` of the fixture beside
+it:
+
+```
+kofl motion build valve-plan.json valve-plan
+kofl motion check valve-plan
+```
+
+The planner moves the STL to an angle (the valve head rigid, the stem
+stretched along its axis), meshes it with `kofl mesh`, moves the mesh by
+its weights in steps of 2 degrees until a limit breaks, and makes the next
+mesh there. Each mesh is stored ahead of the start of its epoch, by what
+the last mesh lived backwards, so it serves both ways: 7 epochs from 12
+meshes built (5 did not reach back far enough and were built again
+nearer), 7 hand-overs, every one closed to 6e-14. Every epoch ended on
+the non-orthogonality of a face on top of the wall layers at the valve
+rim, raised to the stored mesh (its worst face plus 2 degrees).
+
+Every mesh the planner made, kept or not, is in `valve-plan-plan/` with
+its moved STL and `plan.json` (angle, cells, seconds, the epoch it serves
+and the limit that ended it, or why it was not kept). The build took 15.7
+minutes on four threads in the cloud; the hand-overs (about 75 s each)
+take most of it. Stored at the start of every epoch instead
+(`"placement": "start"`, the classic sequence), the same cycle needs 9
+epochs from 10 meshes in 15.5 minutes: [research/motion-epoch-planner.md](../research/motion-epoch-planner.md).
 
 <a id="motion-valve-closing"></a>
 ### 307. A valve that closes
