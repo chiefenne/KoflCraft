@@ -55,6 +55,11 @@ screenshots of its window and is not made by the script.
 rendering. All entries take about six minutes on four cores; the heat
 exchanger is the longest with two and a half.
 
+[all_examples.py](all_examples.py) copies the entries of all pages in
+`docs/gallery/` onto [docs/gallery.md](../../docs/gallery.md), so that they can
+be read in one scroll. Change an entry on its own page, then run
+`python3 tools/gallery/all_examples.py` (`--check` says whether it is needed).
+
 [app_gallery.py](app_gallery.py) makes the pictures of the
 [Application gallery](../../docs/applications.md): `MURMEL=/path/to/murmel python3 tools/gallery/app_gallery.py target/release/kofl target/gallery [heat-exchanger|furnace-7|airfoil]`.
 It reuses the machinery of the two scripts above and writes to
