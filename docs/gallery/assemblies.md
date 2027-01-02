@@ -88,5 +88,5 @@ kofl mesh test-fixtures/heat-exchanger/SHELL_TUBE_HX_closed_fluid_domains.step o
 
 Settings: [heat-exchanger.json](../../examples/gallery/assemblies/heat-exchanger.json).
 Check: 216,765 cells in 15 zones, 131 s at these coarse sizes. Recipe
-[254](../recipes/polyhedral.md#heat-exchanger); the same case with a flow
-solution: [Application gallery](../applications.md).
+[254](../recipes/polyhedral.md#heat-exchanger). The air side on its own, from
+its surface: [Application gallery](../applications.md#heat-exchanger).
