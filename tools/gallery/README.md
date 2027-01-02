@@ -37,6 +37,29 @@ planes. The seven-tube furnace needs `pip install gmsh numpy` (and, on a
 bare Linux, `libglu1-mesa`). `RENDER_ONLY=1` renders from the outputs of
 an earlier run without meshing again.
 
+[feature_gallery.py](feature_gallery.py) makes the pages
+[2D parts](../../docs/gallery/2d.md),
+[Proposed blocks](../../docs/gallery/proposed-blocks.md),
+[Blocking by hand](../../docs/gallery/blocking-by-hand.md),
+[STEP assemblies and flow spaces](../../docs/gallery/assemblies.md) and
+[Porous structures](../../docs/gallery/porous.md), the entries 257, 302, 362
+and 376 of the polyhedral page, the cards at the top of
+[the gallery](../../docs/gallery.md) and six squares of the README:
+`MURMEL=/path/to/murmel CHROME=/path/to/chromium python3 tools/gallery/feature_gallery.py target/release/kofl target/gallery [entry ...]`.
+It works like poly_gallery.py. Pictures that `kofl` draws itself (`mesh.svg`,
+`blocks.svg`) are turned into pixels by Chromium. The pictures of
+MurmelCraft's Blocking editor come from a MurmelCraft checkout
+(`MURMELCRAFT`, default beside this one); `hand_flat_view.jpg` is two
+screenshots of its window and is not made by the script.
+`RENDER_ONLY=1` renders without meshing, `RUN_ONLY=1` meshes without
+rendering. All entries take about six minutes on four cores; the heat
+exchanger is the longest with two and a half.
+
+[all_examples.py](all_examples.py) copies the entries of all pages in
+`docs/gallery/` onto [docs/gallery.md](../../docs/gallery.md), so that they can
+be read in one scroll. Change an entry on its own page, then run
+`python3 tools/gallery/all_examples.py` (`--check` says whether it is needed).
+
 [app_gallery.py](app_gallery.py) makes the pictures of the
 [Application gallery](../../docs/applications.md): `MURMEL=/path/to/murmel python3 tools/gallery/app_gallery.py target/release/kofl target/gallery [heat-exchanger|furnace-7|airfoil]`.
 It reuses the machinery of the two scripts above and writes to

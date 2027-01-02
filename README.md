@@ -12,38 +12,6 @@
   New here? Take the <b><a href="https://github.com/chiefenne/Foehncraft/blob/main/docs/quickstart.md">FoehnCraft quick start</a></b>, from an STL file to a mesh and a picture of the flow in about half an hour. Then the <b><a href="docs/quickstart.md">KoflCraft quick start</a></b> shows how to understand and change that mesh.
 </p>
 
-<table>
-  <tr>
-    <td><a href="docs/applications.md#furnace-7"><img src="assets/readme/hero_furnace_tube.jpg" alt="A cut through the seven-tube furnace next to one tube: prism layers in rings around the tube, Voronoi polyhedra growing larger away from it" width="300" height="300"></a></td>
-    <td><a href="docs/gallery/block.md#naca-cgrid"><img src="assets/readme/hero_naca_cgrid.jpg" alt="The block-structured C-grid around a NACA 2412 airfoil, each block in its own colour, the grid lines clustered towards the airfoil surface" width="300" height="300"></a></td>
-    <td><a href="docs/gallery/polyhedral.md#manifold"><img src="assets/readme/hero_manifold_bend.jpg" alt="A flat cut through the bend of the Manifold duct coloured by non-orthogonality: dark prism layers along both walls, light polyhedra in the core" width="300" height="300"></a></td>
-  </tr>
-  <tr>
-    <td><a href="docs/gallery/block.md#elbow"><img src="assets/readme/hero_elbow_blocks.jpg" alt="The block-structured 90 degree elbow exploded into its blocks, each block in its own colour, the O-grid core and the wall blocks pulled apart" width="300" height="300"></a></td>
-    <td><a href="docs/applications.md#heat-exchanger"><img src="assets/readme/hero_heat_exchanger.jpg" alt="A cut across the shell side of the shell-and-tube heat exchanger: polyhedral cells between the seven tube holes, the nozzle leaving to the side" width="300" height="300"></a></td>
-    <td><a href="docs/gallery/block.md#multi-element"><img src="assets/readme/hero_three_element.jpg" alt="The block layout around the three-element airfoil (slat, main element, flap), each block in its own colour" width="300" height="300"></a></td>
-  </tr>
-</table>
-
-<sub>KoflCraft meshes pictured with <a href="https://github.com/chiefenne/MurmelCraft">MurmelCraft</a>, each linked to its
-entry with the commands that made it: prism layers around a furnace tube; a
-C-grid around a NACA 2412; the Manifold bend in non-orthogonality; an elbow
-exploded into its blocks; the shell side of a heat exchanger; a three-element
-airfoil. The earlier Manifold slideshow is on the
-[tour page](docs/gallery/readme-tour.md); the pictures are made by
-[tools/readme-hero](tools/readme-hero/make_heroes.py).</sub>
-
-<p align="center">
-  <b><a href="docs/quickstart.md">Quick start</a></b> ·
-  <b><a href="#install">Install</a></b> ·
-  <b><a href="docs/gallery.md">Example gallery</a></b> ·
-  <b><a href="docs/recipes.md">Recipes</a></b> ·
-  <b><a href="docs/applications.md">Application gallery</a></b> ·
-  <b><a href="docs/chats.md">Example chats</a></b> ·
-  <b><a href="docs/status.md">What works today</a></b> ·
-  <b><a href="#documentation">Documentation</a></b>
-</p>
-
 ---
 
 > **Status: release 1.2.0 (tag `v1.2.0`).** New in 1.2.0: the layers at the
@@ -69,6 +37,82 @@ airfoil. The earlier Manifold slideshow is on the
 [![Release](https://img.shields.io/github/v/release/chiefenne/KoflCraft)](https://github.com/chiefenne/KoflCraft/releases)
 [![Rust 1.88+](https://img.shields.io/badge/rust-1.88%2B-orange.svg)](#install)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+<p align="center">
+  <b><a href="docs/quickstart.md">Quick start</a></b> ·
+  <b><a href="#install">Install</a></b> ·
+  <b><a href="docs/gallery.md">Example gallery</a></b> ·
+  <b><a href="docs/recipes.md">Recipes</a></b> ·
+  <b><a href="docs/applications.md">Application gallery</a></b> ·
+  <b><a href="docs/chats.md">Example chats</a></b> ·
+  <b><a href="#what-works-today">What works today</a></b> ·
+  <b><a href="#connect-an-ai-assistant-claude-chatgpt-others">Connect an assistant</a></b> ·
+  <b><a href="#documentation">Documentation</a></b>
+</p>
+
+## Gallery
+
+<table>
+  <tr>
+    <td><a href="docs/applications.md#furnace-7"><img src="assets/readme/hero_furnace_tube.jpg" alt="A cut through the seven-tube furnace next to one tube: prism layers in rings around the tube, Voronoi polyhedra growing larger away from it" width="300" height="300"></a></td>
+    <td><a href="docs/gallery/block.md#naca-cgrid"><img src="assets/readme/hero_naca_cgrid.jpg" alt="The block-structured C-grid around a NACA 2412 airfoil, each block in its own colour, the grid lines clustered towards the airfoil surface" width="300" height="300"></a></td>
+    <td><a href="docs/gallery/polyhedral.md#manifold"><img src="assets/readme/hero_manifold_bend.jpg" alt="A flat cut through the bend of the Manifold duct coloured by non-orthogonality: dark prism layers along both walls, light polyhedra in the core" width="300" height="300"></a></td>
+  </tr>
+  <tr>
+    <td><a href="docs/gallery/block.md#elbow"><img src="assets/readme/hero_elbow_blocks.jpg" alt="The block-structured 90 degree elbow exploded into its blocks, each block in its own colour, the O-grid core and the wall blocks pulled apart" width="300" height="300"></a></td>
+    <td><a href="docs/applications.md#heat-exchanger"><img src="assets/readme/hero_heat_exchanger.jpg" alt="A cut across the shell side of the shell-and-tube heat exchanger: polyhedral cells between the seven tube holes, the nozzle leaving to the side" width="300" height="300"></a></td>
+    <td><a href="docs/gallery/block.md#multi-element"><img src="assets/readme/hero_three_element.jpg" alt="The block layout around the three-element airfoil (slat, main element, flap), each block in its own colour" width="300" height="300"></a></td>
+  </tr>
+  <tr>
+    <td><a href="docs/gallery/assemblies.md#finned-tube"><img src="assets/readme/hero_finned_tube.jpg" alt="A finned tube across a duct, cut open: water in the tube, air round the fins and the metal parts, each in its own colour, their cells meeting node to node" width="300" height="300"></a></td>
+    <td><a href="docs/gallery/2d.md#channel-yplus"><img src="assets/readme/hero_2d_vanes.jpg" alt="Three vanes of a flue gas channel meshed in 2D: each wrapped in 22 thin layers, triangles between them" width="300" height="300"></a></td>
+    <td><a href="docs/gallery/blocking-by-hand.md"><img src="assets/readme/hero_by_hand.jpg" alt="MurmelCraft with a see-through square tee and the blocks drawn on it by hand" width="300" height="300"></a></td>
+  </tr>
+  <tr>
+    <td><a href="docs/gallery/proposed-blocks.md#swept-vane-passage"><img src="assets/readme/hero_swept_wheel.jpg" alt="A wheel with swept-back vanes meshed with hexahedra whose blocks KoflCraft proposed" width="300" height="300"></a></td>
+    <td><a href="docs/gallery/assemblies.md#flow-space"><img src="assets/readme/hero_valve_body.jpg" alt="The flow space of a valve body cut open: polyhedra in a channel with a stepped branch" width="300" height="300"></a></td>
+    <td><a href="docs/gallery/porous.md#porous-cells"><img src="assets/readme/hero_gyroid.jpg" alt="A block of gyroid, a smoothly curved sheet" width="300" height="300"></a></td>
+  </tr>
+</table>
+
+<sub>KoflCraft's own meshes, each picture linked to its entry with the
+commands that made it. **Polyhedra and layers:** a furnace tube, the
+Manifold bend, a heat exchanger. **Blocks:** a NACA 2412, an elbow pulled
+apart, a three-element airfoil, blocks drawn by hand in MurmelCraft, blocks
+proposed for a vaned wheel. **CAD and more:** a finned tube with water, air
+and metal in one mesh, a channel in 2D, the flow space of a valve body, a
+gyroid. Pictured with
+[MurmelCraft](https://github.com/chiefenne/MurmelCraft).</sub>
+
+**[The whole gallery, sorted by feature →](docs/gallery.md)** ·
+[engineering cases](docs/applications.md) · [recipes](docs/recipes.md)
+
+## Quick start
+
+Hot water mixes into cold water in a pipe junction. The
+[FoehnCraft quick start](https://github.com/chiefenne/Foehncraft/blob/main/docs/quickstart.md)
+takes you from the STL to a picture of the flow in about half an hour. The
+[KoflCraft quick start](docs/quickstart.md) then shows in about 20 minutes
+how to understand and change the mesh.
+
+<p align="center">
+  <a href="docs/quickstart.md"><img src="docs/figures/quickstart/cut.jpg" alt="A cut through the pipe on the coarse and the finer mesh: thin layers along the wall, polyhedral cells inside" width="800"></a>
+</p>
+
+| Step | What you learn |
+|---|---|
+| [1](docs/quickstart.md#1-look-at-the-mesh) | what a mesh of KoflCraft looks like |
+| [2](docs/quickstart.md#2-the-settings-one-by-one) | the settings: unit, cell size, accuracy |
+| [3](docs/quickstart.md#3-the-layers-at-the-wall) | how thick the first layer at the wall must be |
+| [4](docs/quickstart.md#4-the-layers-at-the-openings) | layers for each inlet and outlet |
+| [5](docs/quickstart.md#5-is-the-mesh-good) | how to judge a mesh |
+| [6](docs/quickstart.md#6-your-own-cell-size) | a finer mesh, and the estimate before you make it |
+
+With a part of your own it is one command, after the [install](#install):
+
+```sh
+kofl mesh part.stl mesh        # or part.step; mesh/foehncraft.vtkhdf opens in MurmelCraft
+```
 
 ## From one sentence to a FoehnCraft case
 
@@ -125,33 +169,6 @@ whose join failed (an open gap):
 replay it are in
 [examples/agent/heat-exchanger-shell](examples/agent/heat-exchanger-shell/).</sub>
 
-## What it is for
-
-KoflCraft makes the volume meshes that a cell-centred finite-volume solver
-needs: general polyhedral cells, prism layers at walls, named boundary
-patches and several cell zones for conjugate heat transfer. Its first
-user is [Foehncraft](https://github.com/chiefenne/Foehncraft), which reads
-the meshes directly.
-
-The guiding targets are:
-
-- **Correct before fast.** Every mesh is checked before it is written:
-  closed cells, matching interior faces, positive volumes, and conservation
-  of the total volume and of every patch area. A failed check is never
-  reported as success.
-- **Polyhedral and layered.** Clipped Voronoi cells in the core, prism layers
-  at walls that end cleanly at inlets and outlets, and conformal joins
-  between them.
-- **Agent-ready.** One Rust engine behind a command line and an MCP server,
-  JSON in and out, every result with its evidence: input digests, algorithm,
-  version, timings and validation.
-- **Graphics-grade geometry.** Algorithms come first from the computer
-  graphics and geometry processing community, above all the work of Keenan
-  Crane (CMU), Bruno Lévy (INRIA) and Leif Kobbelt (RWTH Aachen), and are
-  benchmarked before they are adopted.
-- **Clean room.** Algorithms implemented from published papers and documented
-  formats, MIT licensed, no copyleft code.
-
 ## What works today
 
 One command, `kofl mesh`, builds every mesh; the settings choose polyhedral
@@ -160,7 +177,6 @@ auto`), or a block-structured grid from a block topology. Which tool fits
 which geometry, how to call each one and which of them combine (with
 combination matrices) is in the
 **[meshing tools guide](docs/meshing-guide.md)**.
-
 
 - **Box meshes (M1, verified).** Clipped Voronoi cells from 16 to 256,000
   sites, clipped by their nearest sites with a completeness test, every
@@ -193,14 +209,17 @@ combination matrices) is in the
   solid and every closed space of a STEP file becomes a cell zone, contacts
   share their faces, walls lie on the exact CAD faces, thin plates and tube
   walls are swept prisms, and a table of regions sets kind, material and
-  mesher per part ([recipes](docs/recipes/polyhedral.md)).
+  mesher per part ([gallery](docs/gallery/assemblies.md), [recipes](docs/recipes/polyhedral.md)).
 - **Flow spaces (partial).** `kofl flow` finds the space inside metal parts
   from their openings, one per fluid, and keeps it in a readable file that
   `kofl mesh` takes.
 - **Automatic rough blocking (B4, partial).** `kofl mesh PART PLAN --mesher
   block --plan` proposes the blocks of ducts, closed coils, parts of
   revolution and their sectors, stepped chambers and vaned wheel passages;
-  you look at the picture and confirm ([recipes](docs/recipes/block.md)).
+  you look at the picture and confirm ([gallery](docs/gallery/proposed-blocks.md), [recipes](docs/recipes/block.md)).
+- **Blocking by hand (partial).** Draw and change blocks with the mouse in
+  MurmelCraft, or change 2D blocks by number with `kofl section set-blocks`;
+  both use the same file ([gallery](docs/gallery/blocking-by-hand.md)).
 - **2D parts (step 1 of four and the quads of step 2, partial).** A
   thin part that is one section of a constant thickness, as STEP or STL,
   is found and meshed in 2D by `kofl mesh`: triangles with quad layers at
@@ -210,10 +229,10 @@ combination matrices) is in the
   them; `--plan` shows the blocks before a mesh is made), names proposed
   for inlet, outlet, walls and vanes, layers by y+,
   zones, pushed through the thickness for FoehnCraft
-  ([recipes](docs/recipes/2d.md)).
+  ([gallery](docs/gallery/2d.md), [recipes](docs/recipes/2d.md)).
 - **Porous structures (partial).** TPMS lattices and honeycombs, graded
   across the part and joined into a housing as one closed solid
-  ([docs/porous.md](docs/porous.md)).
+  ([gallery](docs/gallery/porous.md), [docs/porous.md](docs/porous.md)).
 - **From other programs (partial).** `mesh.connect` joins Fluent part
   meshes, `icem.import` takes over ICEM CFD blockings.
 - **Hand-off.** `foehncraft.vtkhdf` (blocked VTKHDF, default) or
@@ -236,6 +255,33 @@ combination matrices) is in the
 - **For agents.** One tool registry behind `kofl` and the MCP server (read
   and write roots), JSON in and out, journal and replay, an exact estimate
   before every build and approvals for large ones ([docs/tools.md](docs/tools.md)).
+
+## Goal
+
+KoflCraft makes the volume meshes that a cell-centred finite-volume solver
+needs: general polyhedral cells, prism layers at walls, named boundary
+patches and several cell zones for conjugate heat transfer. Its first
+user is [Foehncraft](https://github.com/chiefenne/Foehncraft), which reads
+the meshes directly.
+
+The guiding targets are:
+
+- **Correct before fast.** Every mesh is checked before it is written:
+  closed cells, matching interior faces, positive volumes, and conservation
+  of the total volume and of every patch area. A failed check is never
+  reported as success.
+- **Polyhedral and layered.** Clipped Voronoi cells in the core, prism layers
+  at walls that end cleanly at inlets and outlets, and conformal joins
+  between them.
+- **Agent-ready.** One Rust engine behind a command line and an MCP server,
+  JSON in and out, every result with its evidence: input digests, algorithm,
+  version, timings and validation.
+- **Graphics-grade geometry.** Algorithms come first from the computer
+  graphics and geometry processing community, above all the work of Keenan
+  Crane (CMU), Bruno Lévy (INRIA) and Leif Kobbelt (RWTH Aachen), and are
+  benchmarked before they are adopted.
+- **Clean room.** Algorithms implemented from published papers and documented
+  formats, MIT licensed, no copyleft code.
 
 ## Install
 
@@ -561,6 +607,13 @@ KoflCraft is developed in the way of the
 like Foehncraft: Rust, one engine with thin front ends, built step by step
 with a coding agent in a study, plan, build, check loop, with every decision
 written down in the requirements.
+
+## Contributing
+
+KoflCraft has one maintainer. Comments on the
+[requirements](docs/requirements.md) and reports of parts that do not mesh
+are welcome as [GitHub issues](https://github.com/chiefenne/KoflCraft/issues).
+[AGENTS.md](AGENTS.md) has the rules every pull request follows.
 
 ## License
 

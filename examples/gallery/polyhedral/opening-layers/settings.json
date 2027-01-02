@@ -1,0 +1,8 @@
+{"format": "koflcraft.mesh-settings", "format_version": 3, "units": "mm",
+ "size": {"min": 2.0, "max": 5.0},
+ "layers": {"count": 2, "first_height": 1.2, "growth": 1.2,
+            "openings": {"patches": {
+              "outlet":    {"count": 5, "growth": 1.3},
+              "inlet_hot": {"count": 2, "first_height": 2}}}},
+ "advanced": {"tolerance": 0.1, "max_wall_deviation": 0.15,
+              "max_relative_geometry_error": 0.006}}
