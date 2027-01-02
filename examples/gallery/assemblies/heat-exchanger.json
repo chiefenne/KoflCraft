@@ -1,0 +1,13 @@
+{
+  "size": {"min": 0.0015, "max": 0.0055},
+  "advanced": {"tolerance": 0.00027, "max_wall_deviation": 0.0006,
+               "max_relative_geometry_error": 0.012},
+  "domains": {"regions": [
+    {"name": "tube_*", "material": "copper"},
+    {"name": "tube_sheet_*", "material": "steel"},
+    {"name": "baffle_*", "material": "steel"},
+    {"name": "housing", "material": "steel"},
+    {"name": "water", "material": "water"},
+    {"name": "air", "material": "air"}
+  ]}
+}

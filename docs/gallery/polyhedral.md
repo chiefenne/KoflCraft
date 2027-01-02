@@ -39,6 +39,10 @@ went with the one meshing command (2026-11-30).
 | 70 | [Baffle, plate and probe in a pipe](#pipe-shells) | `patch.propose`, `bc.skeleton`, `shell.add`, `grading.add` | 36,311, 21 s |
 | 290 | [The T-junction of the quick start, coarse and finer](#quickstart-t-junction) | `size`, `layers`, a MurmelCraft surface file or a patch map | 21,966 and 70,838, 25 and 66 s |
 | 352 | [Wall layers in the corners of a square tee](#layer-corners) | `layers`, `advanced.plain_layer_growth` | 36,686, 9 s |
+| 257 | [A STEP part on its exact faces](#step-elbow) | `kofl mesh part.step` | 28,267, 12 s |
+| 302 | [A broken STL repaired](#heal) | `kofl heal` | surface |
+| 362 | [Own layers at each inlet and outlet](#opening-layers) | `layers.openings` | 21,467, 42 s |
+| 376 | [Cubes cut at the wall layers (experimental)](#hex-cut) | `mesher.core: hex_cut` | 88,937, 11 s |
 
 Every mesh below has no inverted face and no tangled cell and passes the
 solver rules KoflCraft checks before it writes the hand-off
@@ -305,3 +309,77 @@ picture is made by
 more parts are in the
 [research note](../../research/smooth-layer-growth.md). Recipe
 [352](../recipes/polyhedral.md#layer-heights).
+
+<a id="step-elbow"></a>
+## 257. A STEP part on its exact faces
+
+<img src="../figures/gallery/poly_step_elbow.jpg" alt="A pipe bend meshed from its STEP file: the patches in their colours, and the bend cut open with polyhedra inside and prism layers at the wall." width="800" height="250">
+
+The same elbow as [M3](#elbow), from CAD instead of an STL: the wall
+follows the exact cylinder and torus, not the facets of a file.
+
+```
+mkdir -p out/step-elbow && cp test-fixtures/block-bench/elbow.step examples/gallery/polyhedral/step-elbow/*.json out/step-elbow/
+cd out/step-elbow
+kofl call patch.propose --input propose.json     # opening_1, opening_2, walls
+kofl call patch.set_role --input inlet.json
+kofl call patch.set_role --input outlet.json     # -> elbow.patches.json
+kofl mesh elbow.step mesh --handoff vtu
+```
+
+Check: 28,267 cells. Recipe: [Mesh a STEP part](../recipes/polyhedral.md#step).
+
+<a id="heal"></a>
+## 302. A broken STL repaired
+
+<img src="../figures/gallery/poly_heal.jpg" alt="The Manifold duct from below. Left, with a round hole in its wall; right, the hole is closed." width="800" height="250">
+
+A small script breaks the Manifold duct on purpose: a hole in the wall,
+triangles turned round, triangles doubled. `kofl heal` lists what is wrong
+with the place of each, and `--all` repairs it into a new file.
+
+```
+mkdir -p out/heal && cd out/heal
+python3 ../../examples/gallery/polyhedral/heal/break_stl.py ../../test-fixtures/manifold/manifold.stl broken.stl
+kofl heal broken.stl                              # what is wrong, and where
+kofl heal broken.stl healed.vtkhdf --all          # repaired into a new file
+```
+
+Check: 1 hole, 2,173 turned and 25 doubled triangles found, all repaired.
+Recipe: [Repair a broken STL](../recipes/polyhedral.md#heal).
+
+<a id="opening-layers"></a>
+## 362. Own layers at each inlet and outlet
+
+<img src="../figures/gallery/poly_opening_layers.jpg" alt="A T-junction cut in half: on the left the whole cut; on the right, close up, the outlet with five straight rows of cells that grow towards it, over the wall layers." width="800" height="250">
+
+Straight rows of cells at an opening give a clean inflow and a calm
+outlet. Here the outlet gets five growing rows, the hot inlet two thin
+ones, and the cold inlet the default.
+
+```
+J=test-fixtures/quickstart-junction
+kofl mesh $J/t_junction.stl out/opening-layers --patches $J/patches_ready.json \
+  --settings examples/gallery/polyhedral/opening-layers/settings.json --handoff vtu
+```
+
+Settings: [settings.json](../../examples/gallery/polyhedral/opening-layers/settings.json).
+Check: 21,467 cells. Recipe [362](../recipes/polyhedral.md#opening-layers).
+
+<a id="hex-cut"></a>
+## 376. Cubes cut at the wall layers (experimental)
+
+<img src="../figures/gallery/poly_hex_cut.jpg" alt="The furnace cut open: cubes fill the chamber, finer towards the walls and the tube, and are cut where the thin wall layers begin; on the right a close-up of the ring of layers round the tube." width="800" height="250">
+
+FoehnCraft's furnace once more, filled with cubes that are cut where the
+wall layers begin. It suits large boxes with few curved walls; the
+[meshing guide](../meshing-guide.md) says when to use it.
+
+```
+F=test-fixtures/furnace
+kofl mesh $F/furnace.stl out/hex-cut --patches $F/furnace.patches.json \
+  --settings examples/gallery/polyhedral/hex-cut/settings.json --handoff vtu
+```
+
+Settings: [settings.json](../../examples/gallery/polyhedral/hex-cut/settings.json).
+Check: 88,937 cells.
