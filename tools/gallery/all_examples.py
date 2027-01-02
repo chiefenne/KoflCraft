@@ -16,8 +16,6 @@ from pathlib import Path
 DOCS = Path(__file__).resolve().parents[2] / "docs"
 START = "<!-- examples:start -->"
 PAGES = ["polyhedral", "assemblies", "2d", "block", "proposed-blocks", "blocking-by-hand", "motion", "porous"]
-# entries whose picture stays on their own page; here only a link
-LINK_ONLY = {("motion", "engine-chamber-valve"), ("motion", "engine-planner")}
 ENTRY = re.compile(r'<a id="([\w-]+)"></a>\n## (\w+)\. (.+)\n')
 
 
@@ -63,10 +61,7 @@ def build():
         out.append(f'---\n\n<a id="all-{page}"></a>\n## {title}\n\n'
                    f"[Only these examples, and how to run them →](gallery/{page}.md) · [to the top](#example-gallery)\n")
         for anchor, number, name, body in entries:
-            if (page, anchor) in LINK_ONLY:
-                body = f"[Picture and commands](gallery/{page}.md#{anchor})"
-            else:
-                body = relink(body, page, anchors)
+            body = relink(body, page, anchors)
             out.append(f'<a id="{page}-{anchor}"></a>\n### {number}. {name}\n\n{body}\n')
     return "\n".join(out)
 

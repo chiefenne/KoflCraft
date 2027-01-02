@@ -206,8 +206,6 @@ engine geometry, and no flow has been computed on them yet.
 <a id="engine-chamber-valve"></a>
 ## 140. A valve that moves in a mesh of kofl mesh
 
-<img src="../figures/gallery/motion-engine-chamber-weights.png" alt="Top left: a cut through an engine chamber with a port, a valve stem and a valve head with a 45 degree seat, coloured by node weight: yellow at the valve, blending through green into dark blue at the head, the liner and the piston. Top right: a line chart over the crank angle; the worst face of the moved mesh stays between 86 and 87.3 degrees, below the dashed limit at 88.4 degrees that was raised to the stored mesh and far above the dotted asked limit of 75 degrees; a grey curve shows the valve travel down to 1.5 mm. Bottom: the polyhedral mesh with three thin wall layers around the valve, stored at 8 mm lift and moved 1.5 mm towards the seat; the layers keep their shape and the cells below the valve are squeezed." width="100%">
-
 A motion bundle from a mesh file of any geometry: the engine chamber of
 [test-fixtures/engine-chamber](../../test-fixtures/engine-chamber/README.md)
 (bore 86 mm, an offset valve with a 45 degree seat), meshed by `kofl mesh`
@@ -249,8 +247,6 @@ epoch planner of the next entry.
 
 <a id="engine-planner"></a>
 ## 144. KoflCraft chooses the meshes of a valve cycle
-
-<img src="../figures/gallery/motion-engine-planner.png" alt="Top: the valve lift over one cycle, from 8 mm at 0 degrees down to 2 mm at 180 degrees and back. Middle: a bar over the crank angle split into seven numbered epochs of 16 to 108 degrees, with a triangle above each at the angle its mesh was made: the first at 0, the others ahead of the start of their epoch. Bottom: cuts through the valve axis of three of the meshes, made at lift 8, 4.7 and 2.1 mm, each a fresh polyhedral mesh of kofl mesh with three thin wall layers around the valve head and the stem." width="100%">
 
 The same chamber with the flat valve
 ([test-fixtures/engine-chamber/flat.stl](../../test-fixtures/engine-chamber/README.md)),
